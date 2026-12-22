@@ -54,6 +54,18 @@ class ExternalShaderTest {
         org.junit.Assume.assumeTrue(paths.any { java.io.File(it, System.mapLibraryName("pockethle_jni")).isFile })
     }
 
+    @Test fun graphicsPackIsLimitedToItsGame() {
+        requireHostBridge()
+        val root = folder.root.canonicalPath
+        val file = java.io.File("../../../examples/shaders/ChicaneBlue.phgfx")
+        ExternalShader.install(root, file.name, file.readBytes())
+        assertEquals(file.name, ExternalShader.files(root, "GZGA200016").single().name)
+        assertTrue(ExternalShader.files(root, "other").isEmpty())
+        assertTrue(runCatching { ExternalShader.install(root, "bad.phgfx", "{}".toByteArray()) }.isFailure)
+        ExternalShader.remove(root, file.name)
+        assertTrue(ExternalShader.files(root).isEmpty())
+    }
+
     @Test fun savedGameSettingsDriveTheInstalledEffectAndRemoval() {
         requireHostBridge()
         val root = folder.root.canonicalPath

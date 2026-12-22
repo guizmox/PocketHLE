@@ -98,7 +98,7 @@ Lanczos, Bilinear and Nearest.
 | Platform | Where to change it |
 | --- | --- |
 | Desktop | While the application is running, choose **Features → Filter** or press **F9** to cycle filters. |
-| Android | Open the entry's **Settings → Graphics → Filter** to choose a filter. Returning to the game applies the saved filter and shader together. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
+| Android | Open the entry's **Settings → Graphics → Filter** to choose a filter. Returning to the game applies the saved filter and display shader together. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
 
 For PocketPC and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 also cycle the current entry's filter. See [filter choices and rendering cost](GPU.md#display-size-and-filters).
@@ -106,23 +106,32 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
 ## Shaders
 
 Open **Emulator Options → Shaders → Import shader**. Select a PocketHLE
-`.glsl` effect or a Libretro `.glslp` preset from a trusted, extracted pack.
+`.glsl` effect, a Libretro `.glslp` preset or a game-specific `.phgfx` file
+from a trusted source. Extract any archive first.
 For a preset, keep the source files in place. Desktop reads them automatically.
 Android asks you to select each distinct source in order. Existing names
 cannot be overwritten. See [examples and limits](../examples/shaders/README.md).
 
 Select a game and open **Game Options → Shaders**. Choose **Off** or one
 installed effect. Sliders appear only for parameters declared by the preset.
-On Desktop, **Save** applies the choice and **Cancel** keeps the previous
+For display effects, Desktop **Save** applies the choice and **Cancel** keeps the previous
 setting. Android saves the choice immediately and applies it when you return
 to play. During a session use **Menu → Settings → Shaders** on Android.
+
+A [3D graphics pack](../examples/shaders/README.md#game-specific-graphics-packs)
+appears only for the matching library ID. It occupies the same slot as a
+display effect. **Restart the game** after selecting, changing, disabling
+or deleting a pack. Its colors are applied as the game draws geometry,
+so there is no still preview or parameter panel. The upscale filter remains
+independent. If the file is unavailable or incompatible at launch, the
+game keeps its original materials.
 
 Games can use the same shader with different slider values. Each game
 remembers only its current shader and settings. **Reset shader parameters**
 restores the preset defaults. Selecting another shader or **Off** clears the
 previous adjustments for that game.
 
-After selecting an effect, open **Preview shader**. During a session the
+After selecting a display effect, open **Preview shader**. During a session the
 preview shows a still image from that game. If the game is not running or
 the frame is unavailable, you see a sample scene instead. **Show without
 shader** temporarily bypasses the effect while keeping the filter and slider
@@ -147,7 +156,7 @@ Remove an installed shader in **Emulator Options → Shaders**. Confirming
 sets affected games to **Off** and clears their adjustments. The original
 files and presentation filters stay intact.
 
-If a replacement cannot compile or allocate its images, the previous
+If a replacement display effect cannot compile or allocate its images, the previous
 working effect stays active. At launch or after a failed resize, the selected
 filter takes over.
 

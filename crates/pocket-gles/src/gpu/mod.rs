@@ -6,6 +6,7 @@ pub(crate) mod geometry;
 pub use geometry::VideoBuffer;
 mod attachments;
 mod material;
+pub mod pack;
 pub use material::{MaterialKey, TextureKey};
 mod platform;
 mod surface_snapshot;
@@ -1870,6 +1871,7 @@ impl Renderer {
                     }
                 );
             }
+            pack::apply(&mut r);
             Ok(r)
         }
     }

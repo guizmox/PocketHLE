@@ -912,6 +912,22 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGameSettings<'loc
     }
 }
 
+/// Empty for invalid packs. The same parser runs again at game launch.
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_graphicsPackTarget<'local>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    bytes: jni::objects::JByteArray<'local>,
+) -> jstring {
+    let game = env
+        .get_array_length(&bytes)
+        .ok()
+        .filter(|&n| n as usize <= pocket_core::winceapi::gles::pack::LIMIT)
+        .and_then(|_| env.convert_byte_array(&bytes).ok())
+        .and_then(|data| pocket_session::graphics_pack::target(&data).ok());
+    new_jstring(&env, game.unwrap_or_default())
+}
+
 // Empty sources request the document list for Android's storage picker.
 // A complete set validates parameters and produces the same plan as desktop.
 #[no_mangle]

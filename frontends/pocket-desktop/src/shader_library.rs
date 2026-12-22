@@ -1,10 +1,11 @@
 //! Installed shaders are private copies. Never remove an import source by path.
 use crate::{
     controller_ui,
-    external_shader::{read_file, valid_name, validate},
+    external_shader::{read_file, validate},
 };
 use eframe::egui;
 use pocket_library::shader_preset::{copy_name, Parameter, Values, MAX_PASSES};
+use pocket_session::graphics_pack::{is_pack, target, valid_name};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -18,7 +19,7 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
         .and_then(|n| n.to_str())
         .ok_or("Invalid shader name")?;
     if !valid_name(name) {
-        return Err("Use a simple .glsl or .glslp filename (up to 64 characters)".into());
+        return Err("Use a simple .glsl, .glslp or .phgfx filename (up to 64 characters)".into());
     }
     if !dir.exists() {
         std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
@@ -54,7 +55,11 @@ pub(super) fn install(root: &Path, path: &Path) -> Result<String, String> {
             return Err(e);
         }
     } else {
-        validate(&bytes)?;
+        if is_pack(name) {
+            target(&bytes)?;
+        } else {
+            validate(&bytes)?;
+        }
         write_new(&destination, &bytes)?;
     }
     Ok(format!(
@@ -126,6 +131,7 @@ fn remove(root: &Path, name: &str) -> Result<PathBuf, String> {
 pub struct ShaderLibrary {
     pub preview: crate::shader_preview::Preview,
     names: Vec<String>,
+    targets: std::collections::HashMap<String, String>,
     controls: Option<(String, Result<Vec<Parameter>, String>)>,
     confirm: Option<String>,
     error: Option<String>,
@@ -140,8 +146,14 @@ impl ShaderLibrary {
     pub fn refresh(&mut self, root: &Path) {
         self.confirm = None;
         self.names.clear();
+        self.targets.clear();
         self.controls = None;
         self.error = installed(root).map(|files| self.names = files).err();
+        for name in self.names.iter().filter(|n| is_pack(n)) {
+            if let Ok(game) = read_file(&root.join("shaders").join(name)).and_then(|b| target(&b)) {
+                self.targets.insert(name.clone(), game);
+            }
+        }
     }
 
     pub fn import(&mut self, root: &Path, path: &Path) -> String {
@@ -153,6 +165,7 @@ impl ShaderLibrary {
     pub fn choose(
         &mut self,
         ui: &mut egui::Ui,
+        id: &str,
         root: &Path,
         selection: &mut String,
         values: &mut Values,
@@ -165,7 +178,9 @@ impl ShaderLibrary {
             ui.label(error);
             return;
         }
-        if !self.names.contains(selection) {
+        let available =
+            |name: &String| !is_pack(name) || self.targets.get(name).is_some_and(|game| game == id);
+        if !self.names.contains(selection) || !available(selection) {
             selection.clear();
         }
         let label = if selection.is_empty() {
@@ -177,16 +192,21 @@ impl ShaderLibrary {
             .selected_text(label)
             .show_ui(ui, |ui| {
                 controller_ui::selectable_value(ui, selection, String::new(), "Off");
-                for name in &self.names {
+                for name in self.names.iter().filter(|n| available(n)) {
                     controller_ui::selectable_value(ui, selection, name.clone(), name.as_str());
                 }
             });
-        if self.names.is_empty() {
+        if !self.names.iter().any(available) {
             ui.weak("Import files in Emulator Options → Shaders.");
         }
         if before != *selection {
             values.clear();
             self.controls = None;
+        }
+        if is_pack(selection) {
+            self.preview.close(ui.ctx());
+            ui.weak("3D graphics pack · Restart the game to apply or remove. No still preview.");
+            return;
         }
         if let Some(filter) = preview_filter {
             self.preview.show(ui, root, selection, values, filter, game);
@@ -291,6 +311,29 @@ impl ShaderLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graphics_pack_is_private_and_filtered_by_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let name = "ChicaneBlue.phgfx";
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/shaders")
+            .join(name);
+        install(root, &path).unwrap();
+        let mut ui = ShaderLibrary::default();
+        ui.refresh(root);
+        assert_eq!(ui.targets[name], "GZGA200016");
+        assert!(install(root, &path).is_err());
+        remove(root, name).unwrap();
+        ui.refresh(root);
+        assert!(ui.targets.is_empty() && path.is_file());
+        let bad = root.join(name);
+        fs::write(&bad, b"{}").unwrap();
+        assert!(install(root, &bad).is_err());
+        assert!(installed(root).unwrap().is_empty());
+    }
+
     #[test]
     fn incomplete_or_conflicting_preset_leaves_no_partial_install() {
         let dir = tempfile::tempdir().unwrap();

@@ -422,6 +422,7 @@ pub struct PocketLauncher {
     running_game_id: Option<String>,
     /// True while the current title is a Gizmondo game.
     running_is_gizmondo: bool,
+    launched_with_pack: bool,
     running_windows_ce: bool,
     direct_keyboard: bool,
     running_gizmondo_presentation_policy: u8,
@@ -1194,6 +1195,7 @@ impl PocketLauncher {
             game_rotation: RotationPref::None,
             running_game_id: None,
             running_is_gizmondo: false,
+            launched_with_pack: false,
             running_windows_ce: false,
             direct_keyboard: false,
             running_gizmondo_presentation_policy: 1,
@@ -3667,7 +3669,13 @@ impl PocketLauncher {
                 let active = self.reconstruction.as_ref().is_some_and(|r| {
                     r.lock().unwrap_or_else(|e| e.into_inner()).external.forget(&file)
                 });
-                let message = if active { "Shader removed. Restored the selected filter." } else { "Shader removed." };
+                let message = if active {
+                    "Shader removed. Restored the selected filter."
+                } else if file.to_str().is_some_and(pocket_session::graphics_pack::is_pack) {
+                    "Pack removed. Restart any game using it."
+                } else {
+                    "Shader removed."
+                };
                 self.control_notice = Some((message.into(), Instant::now() + Duration::from_secs(4)));
             }
             None => {}
@@ -4245,6 +4253,7 @@ impl PocketLauncher {
         });
         self.shader_library.choose(
             ui,
+            &id,
             self.library.root(),
             &mut draft.display_shader,
             &mut draft.shader_parameters,
@@ -4372,7 +4381,7 @@ impl PocketLauncher {
                 self.game_settings_draft = Some((id, draft, display));
                 return;
             } else {
-                if shader_changed {
+                if shader_changed && !self.launched_with_pack {
                     if let (Some(renderer), Some(game)) =
                         (&self.reconstruction, self.library.get(&id))
                     {
@@ -4387,7 +4396,15 @@ impl PocketLauncher {
                             );
                     }
                 }
-                self.status = "Application settings saved.".to_string();
+                self.status = if shader_changed
+                    && (self.launched_with_pack
+                        || pocket_session::graphics_pack::is_pack(&draft.display_shader))
+                {
+                    "Settings saved. Restart the game to apply graphics pack changes."
+                } else {
+                    "Application settings saved."
+                }
+                .to_string();
             }
             self.screen = if self.running_game.is_some() {
                 Screen::Run
@@ -7776,6 +7793,7 @@ impl PocketLauncher {
         // landscape title is unplayable until it is turned, and the user
         // should not have to re-pick that on every launch.
         self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
+        self.launched_with_pack = pocket_session::graphics_pack::is_pack(&game.settings.display_shader);
         self.direct_keyboard = !self.running_is_gizmondo
             && game
                 .settings

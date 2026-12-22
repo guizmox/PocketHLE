@@ -12,7 +12,7 @@ internal object ExternalShader {
                       val values: Map<String, Float> = emptyMap())
 
     private const val LIMIT = 16 * 1024
-    private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.[gG][lL][sS][lL][pP]?")
+    private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.(?:[gG][lL][sS][lL][pP]?|[pP][hH][gG][fF][xX])")
     private val forbidden = Regex("""\b(for|while|do|discard|uniform|gl_FragDepth|out_color)\b""")
 
     private fun readBytes(input: InputStream, limit: Int = LIMIT): ByteArray {
@@ -82,11 +82,18 @@ internal object ExternalShader {
         }
     }
 
-    fun files(root: String): List<File> {
+    fun isPack(name: String) = name.endsWith(".phgfx", true)
+
+    fun files(root: String, gameId: String? = null): List<File> {
         val dir = directory(root)
         if (!dir.exists()) return emptyList()
         return checkNotNull(dir.listFiles()) { "Shader directory unavailable" }
             .filter { filename.matches(it.name) && it.isFile && it.canonicalFile == it }
+            .filter { file ->
+                gameId == null || !isPack(file.name) || runCatching {
+                    file.inputStream().use { NativeBridge.graphicsPackTarget(readBytes(it)) } == gameId
+                }.getOrDefault(false)
+            }
             .sortedBy { it.name.lowercase() }
     }
 
@@ -103,7 +110,7 @@ internal object ExternalShader {
 
     fun install(root: String, name: String, source: ByteArray, documents: List<Document> = emptyList()): String {
         require(source.size <= LIMIT)
-        require(filename.matches(name)) { "Use a simple .glsl or .glslp filename" }
+        require(filename.matches(name)) { "Use a simple .glsl, .glslp or .phgfx filename" }
         val dir = directory(root)
         require(dir.isDirectory || dir.mkdir()) { "Shader directory unavailable" }
         val file = File(dir, name)
@@ -132,7 +139,9 @@ internal object ExternalShader {
                 throw e
             }
         } else {
-            validate(source)
+            if (isPack(name)) {
+                require(NativeBridge.graphicsPackTarget(source).isNotEmpty()) { "Invalid graphics pack" }
+            } else validate(source)
             writeNew(file, source)
         }
         return name

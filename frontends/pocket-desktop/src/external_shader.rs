@@ -2,24 +2,13 @@
 use crate::libretro::Chain;
 use eframe::glow::{self, HasContext};
 use pocket_library::shader_preset::{Preset, Values, MAX_SOURCE};
+use pocket_session::graphics_pack::{is_pack, valid_name};
 use std::{
     io::Read,
     path::{Path, PathBuf},
 };
 
 const LIMIT: usize = 16 * 1024;
-
-pub(super) fn valid_name(name: &str) -> bool {
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return false;
-    };
-    (ext.eq_ignore_ascii_case("glsl") || ext.eq_ignore_ascii_case("glslp"))
-        && (1..=64).contains(&stem.len())
-        && !stem.starts_with(' ')
-        && stem
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
-}
 
 pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     read_bounded(path, LIMIT)
@@ -154,7 +143,7 @@ pub struct ExternalShader {
 impl ExternalShader {
     pub fn select(&mut self, root: &Path, name: &str, values: &Values) {
         let dir = root.join("shaders");
-        if name.is_empty() {
+        if name.is_empty() || is_pack(name) {
             self.disable();
         } else if valid_name(name) && !dir.is_symlink() {
             let file = dir.join(name);

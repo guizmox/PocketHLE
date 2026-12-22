@@ -1,6 +1,7 @@
-# PocketHLE display shaders
+# PocketHLE shaders
 
 See [shader controls](../../docs/OPTIONS.md#shaders) for import and preview.
+For 3D materials, see [game-specific graphics packs](#game-specific-graphics-packs).
 Before launching a game, try [PocketLCD.glsl](PocketLCD.glsl) on the sample
 sky and road markings. Toggle **Show without shader** to compare grid lines
 without losing settings.
@@ -126,3 +127,32 @@ resolution in supported games, see [internal resolution](../../docs/GPU.md#inter
 Adaptive Sharpen works in its single-pass form. Its multipass variant uses
 token pasting (`##`), which the adapter rejects for GLES portability, and
 requires intermediate values outside the RGBA8 range.
+
+## Game-specific graphics packs
+
+Import [ChicaneBlue.phgfx](ChicaneBlue.phgfx) in **Emulator Options → Shaders**.
+Select it under **Game Options → Shaders** for Chicane Shizmo (`GZGA200016`),
+save and restart. In the starting grid sequence the orange car turns blue.
+Select **Off** and restart to compare. The example contains no game assets.
+A different release or texture can give a different result.
+
+Version 1 uses one UTF-8 JSON file up to 16 KiB with the same filename
+rules as display shaders and the extension `.phgfx`. It targets one
+[fixed-function material](../../docs/GPU.md#native-draw-shaders).
+It requires GPU rendering. Software and guest GLES 2.0 draws are unaffected.
+
+- `game` is the exact library entry ID from `game.json`, independent of the file name.
+- `material.texture` stores base width, height, numeric GL format and unsigned
+  decimal CRC-32. Use the retained compressed blocks when available or
+  decoded RGBA8 bytes otherwise. The author supplies the signature.
+- `material.unit` is 0–3. Supply the texture environment (e.g. `Modulate`),
+  alpha-test and blend flags. All matching objects share the edit.
+- The three rows of `color` multiply the incoming RGB vector to produce
+  red, green and blue. The optional `mask` holds three weights and a width.
+  The mix factor is `smoothstep(0, width, dot(rgb, weights))`. The example
+  swaps red and blue where red exceeds blue, retaining neutral highlights.
+  Without a mask the matrix applies fully. Coefficients range from −8 to 8
+  and width from 0.001 to 8. Alpha is unchanged.
+
+The pack has no external files or executable shader source. The existing
+`.glsl` and Libretro `.glslp` formats remain display effects.

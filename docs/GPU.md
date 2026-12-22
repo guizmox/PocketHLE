@@ -205,6 +205,15 @@ the renderer. Reapply after recreation. The native test
 blending, fog, exclusions, failed replacement and restoration on desktop
 GL and GLES.
 
+The [session loader](../crates/pocket-session/src/graphics_pack.rs) checks
+the installed file and game ID at launch. A thread-local scope supplies
+one [numeric color transform](../crates/pocket-gles/src/gpu/pack.rs) to
+each new fixed-function renderer, including native snapshot restoration.
+The renderer compiles the expression once. Only validated numbers enter
+the source. Missing files and compile failures leave stock rendering active.
+Snapshots retain captured pixels, so a change can first appear on redraw.
+See the [pack format](../examples/shaders/README.md#game-specific-graphics-packs).
+
 #### Material matching
 
 [`MaterialKey`](../crates/pocket-gles/src/gpu/material.rs) selects one active

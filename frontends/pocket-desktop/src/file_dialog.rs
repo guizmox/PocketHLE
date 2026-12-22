@@ -65,7 +65,7 @@ impl Purpose {
             Self::SendFolder => "Send Files · Choose a device folder",
             #[cfg(feature = "unicorn")]
             Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
-            Self::ImportShader => "Import a trusted shader (.glsl or .glslp)",
+            Self::ImportShader => "Import a trusted shader (.glsl, .glslp or .phgfx)",
             Self::Import => "Import an application or installer",
             Self::AddData => "Add/Replace Data — select a file",
             Self::GtshellSms => "Import an SMS Backup & Restore XML export",
@@ -84,7 +84,7 @@ impl Purpose {
         }
         let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
         let extensions: &[&str] = match self {
-            Self::ImportShader => &["glsl", "glslp"],
+            Self::ImportShader => &["glsl", "glslp", "phgfx"],
             Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
             #[cfg(feature = "unicorn")]
             Self::SyncImport => &["vcf", "ics", "eml"],

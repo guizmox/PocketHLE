@@ -902,6 +902,7 @@ fn run_process_inner(
             || image
                 .as_ref()
                 .is_ok_and(pocket_library::uses_programmable_gles));
+    let _pack = pocket_session::graphics_pack::enter(library_root, entry);
     emu.set_gpu_renderer(launcher_config.gpu_renderer);
     emu.set_gizmondo_goforce_driver(is_gizmondo);
     emu.set_programmable_gles(programmable);

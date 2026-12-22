@@ -61,7 +61,7 @@ class GameSettingsActivity : HostKeyActivity() {
             findPreference<ListPreference>("display_shader")?.apply {
                 isEnabled = false
                 lifecycleScope.launch {
-                    val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(rootDir) } }
+                    val files = withContext(Dispatchers.IO) { runCatching { ExternalShader.files(rootDir, gameId) } }
                     val names = files.getOrElse {
                         summary = "Shader directory unavailable"
                         return@launch
@@ -82,7 +82,16 @@ class GameSettingsActivity : HostKeyActivity() {
                     if (newValue == previous.displayShader) return@setOnPreferenceChangeListener true
                     current = current.copy(displayShader = newValue.toString(), shaderParameters = emptyMap())
                     val saved = writeGameSettings()
-                    if (!saved) current = previous else refreshParameters()
+                    if (!saved) {
+                        current = previous
+                    } else {
+                        refreshParameters()
+                        if (ExternalShader.isPack(previous.displayShader) &&
+                            requireActivity().intent.getBooleanExtra(EXTRA_IN_SESSION, false)
+                        ) {
+                            android.widget.Toast.makeText(context, "Restart the game to remove the previous pack.", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
                     saved
                 }
             }
@@ -487,6 +496,14 @@ class GameSettingsActivity : HostKeyActivity() {
             val group = findPreference<androidx.preference.PreferenceCategory>("shaders_category") ?: return
             while (group.preferenceCount > 1) group.removePreference(group.getPreference(1))
             val name = current.displayShader
+            if (ExternalShader.isPack(name)) {
+                group.addPreference(androidx.preference.Preference(requireContext()).apply {
+                    title = "3D graphics pack"
+                    summary = "Restart the game to apply or remove. No still preview."
+                    isSelectable = false
+                })
+                return
+            }
             if (name.isEmpty()) return
             group.addPreference(androidx.preference.Preference(requireContext()).apply {
                 title = "Preview shader"

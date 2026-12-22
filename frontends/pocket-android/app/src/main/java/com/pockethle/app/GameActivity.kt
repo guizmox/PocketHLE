@@ -46,6 +46,7 @@ import kotlinx.coroutines.withContext
  * worker to stop on Back / `onDestroy`.
  */
 class GameActivity : AppCompatActivity() {
+    private var launchedWithPack = false
     private var displayRefresh: kotlinx.coroutines.Job? = null
 
     // Apply the filter and shader from the same saved entry, even on a retained frame.
@@ -63,7 +64,7 @@ class GameActivity : AppCompatActivity() {
                 Toast.makeText(this@GameActivity, "Could not read game settings.", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val effect = if (settings.displayShader.isEmpty()) null else withContext(Dispatchers.IO) {
+            val effect = if (launchedWithPack || settings.displayShader.isEmpty() || ExternalShader.isPack(settings.displayShader)) null else withContext(Dispatchers.IO) {
                 runCatching { ExternalShader.load(gameRoot, settings.displayShader, settings.shaderParameters) }
             }.getOrElse {
                 Toast.makeText(this@GameActivity, "Shader unavailable. Using the selected filter.", Toast.LENGTH_LONG).show()
@@ -539,6 +540,7 @@ class GameActivity : AppCompatActivity() {
             rotationDegrees = settings.optInt("presentation_rotation_degrees", 0)
             GameSettings.fromJson(settings)
         }.getOrDefault(GameSettings.default())
+        launchedWithPack = ExternalShader.isPack(launchSettings.displayShader)
         supportsActSync = intent.getBooleanExtra(EXTRA_SUPPORTS_ACT_SYNC, false)
         windowsCeImage = intent.getBooleanExtra(EXTRA_WINDOWS_CE, false) || launchSettings.windowsCe != null
         directKeyboard = !gizmondoGame && launchSettings.directKeyboard(windowsCeImage)

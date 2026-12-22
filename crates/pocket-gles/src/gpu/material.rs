@@ -1,7 +1,8 @@
 //! Optional draw selection. Never decode, read back or copy pixels to identify a texture.
 use super::{HashMap, HashSet, PipelineState, TexEnvMode, Texture, TextureStage, GL_RGBA};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TextureKey {
     pub width: u32,
     pub height: u32,
@@ -35,7 +36,8 @@ impl TextureKey {
 }
 
 /// A draw signature, not a unique object ID. Other texture units may be active.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MaterialKey {
     pub texture: TextureKey,
     pub unit: usize,
