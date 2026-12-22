@@ -198,13 +198,17 @@ open **Shaders → Capture materials**. Select a thumbnail.
    for matching textures. The game still shades them. A shared texture can
    mark several objects. A mask or normal map may look different or show no
    visible change.
-2. Choose **Edit original colors** to add the captured image to the draft,
-   or **Replace texture…** to use a PNG. Choose a finish and adjust its
-   colors. **Reset colors** keeps the draft image. Replacing the PNG keeps
-   the current settings. The game and source thumbnails stay unchanged.
-3. **Create graphics pack** applies each edit once to its image, preserving
-   alpha. **Save** and restart to see the result. Capture can remain off.
-   An edited copy starts from the saved pixels with neutral controls.
+2. **Edit original colors** adds the captured image to the draft.
+   **Replace texture…** supplies a PNG and keeps existing adjustments.
+   Pick a finish. **Reset colors** keeps the draft image.
+3. With **Graphics pack** off, select **Tune material** to adjust one draft
+   texture during play. The preview fits within 256 × 256 pixels. **Original**
+   shows the game's own texture even when the draft uses a replacement.
+   **Defaults** resets the sliders for the chosen finish. **Apply** updates
+   the draft. **Cancel** discards slider changes. Both end the preview.
+4. **Create graphics pack** applies each edit once to the full-size image,
+   preserving alpha. **Save** and restart to play with the pack. Capture can
+   remain off. Copies start from the saved pixels with neutral controls.
    The original slider positions are not stored in the pack.
 
 **GLES 1.x** — Capture directly in play.

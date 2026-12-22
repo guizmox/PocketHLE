@@ -656,7 +656,15 @@ pub fn original_pixels(key: pack::TextureKey) -> Result<Vec<u8>, String> {
     with_ctx(|ctx| ctx.original_pixels(key))
 }
 
-pub fn tune_material(rule: pack::Rule) -> Result<pack::LiveControl, String> {
+pub const MATERIAL_PREVIEW_SIDE: u32 = 256;
+
+pub fn tune_material(
+    rule: pack::Rule,
+    image: Option<(u32, u32, Vec<u8>)>,
+) -> Result<pack::LiveControl, String> {
+    if rule.material.gles2 {
+        return crate::gles2::tune_texture(rule, image.ok_or("Missing draft image.")?);
+    }
     with_ctx(|ctx| {
         ctx.attachment_renderer()
             .ok_or("No active GLES 1.x GPU context")?

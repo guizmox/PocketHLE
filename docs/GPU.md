@@ -500,12 +500,16 @@ targets and partial updates are excluded. Deleting or redefining a texture
 invalidates the previous match. Rejected calls and empty subimage writes
 leave it intact. Reading sampler parameters does not invalidate the sampler.
 
-Desktop [Highlight](OPTIONS.md#material-inspector-desktop) temporarily uses
-the replacement bindings with a 1×1 magenta texture per matching live name.
-It requires capture and no active GLES 2.0 replacements. Presentation checks
-the four-second deadline and removes the markers. The originals stay available.
+Desktop [previews](OPTIONS.md#material-inspector-desktop) require capture
+with the pack off. **Highlight** binds magenta for four seconds. **Tune
+material** uses one draft image scaled once to fit 256 × 256. Presentation
+coalesces slider events and applies changed values at most 15 times per
+second. The preview uses the PNG color transform and GPU-generated mipmaps.
+Bypass or closing the editor restores guest textures. Losing the last
+matching capture ends tuning on the renderer.
 
-During normal play only matching pack PNGs add replacement bindings. The host texture uses the pack's generated mip chain and the game's
+During normal play only matching pack PNGs add replacement bindings.
+The host texture uses the pack's generated mip chain and the game's
 filter and wrap modes. Guest bindings are restored after each draw.
 Snapshots keep the original images. Restore rebuilds the unit bindings
 and framebuffer exclusions. Textures need a fresh upload to match again.

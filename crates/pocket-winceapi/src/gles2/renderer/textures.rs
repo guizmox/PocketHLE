@@ -1,14 +1,16 @@
 //! Optional static 2D textures. Guest storage, queries and snapshots always see the original.
 use super::*;
+use crate::gles::MATERIAL_PREVIEW_SIDE;
 use pocket_gles::gpu::pack::{self, Sample, TextureKey};
 use pocket_gles::{
     GL_ATC_RGBA_EXPLICIT_ALPHA_AMD, GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD, GL_ATC_RGB_AMD,
 };
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Textures {
     capture: bool,
-    highlight_until: Option<std::time::Instant>,
+    preview: Option<Preview>,
     targets: HashSet<u32>,
     // One guest texture may already be bound to several units when its base changes.
     units: Vec<u32>,
@@ -19,6 +21,22 @@ pub(super) struct Textures {
     // Only units currently using a replaced texture. No scan of all units per draw.
     bound: Vec<(u32, u32, u32)>,
 }
+enum Preview {
+    Highlight(Instant),
+    Tune(Box<Tuning>),
+}
+
+struct Tuning {
+    key: TextureKey,
+    source: pocket_gles::Texture,
+    updates: std::sync::mpsc::Receiver<Option<pack::Rule>>,
+    applied: Option<pack::Rule>,
+    pending: Option<pack::Rule>,
+    next: Instant,
+}
+
+const INTERVAL: Duration = Duration::from_nanos(66_666_667);
+
 struct Replacement {
     name: u32,
     bytes: usize,
@@ -134,8 +152,14 @@ impl Renderer {
         let Some(e) = &mut self.edits else {
             return Ok(());
         };
-        if let Some((_, data)) = e.originals.remove(&id) {
+        if let Some((key, data)) = e.originals.remove(&id) {
             e.captured -= data.len();
+            // The game can reuse this name for unrelated pixels mid-drag.
+            if matches!(&e.preview,Some(Preview::Tune(t)) if t.key==key)
+                && !e.originals.values().any(|(k, _)| *k == key)
+            {
+                e.preview = None;
+            }
         }
         if let Some(old) = e.replacements.remove(&id) {
             e.allocated -= old.bytes;
@@ -145,15 +169,9 @@ impl Renderer {
         Ok(())
     }
 
-    // Highlight and installed packs are mutually exclusive. Retain the captured
-    // pixels and guest bindings so the same texture remains editable afterwards.
-    fn clear_highlight(&mut self) -> Result<()> {
-        let Some(e) = &mut self.edits else {
-            return Ok(());
-        };
-        if e.highlight_until.take().is_none() {
-            return Ok(());
-        }
+    // A preview owns all replacements only when no installed pack is active.
+    fn clear_preview_images(&mut self) -> Result<()> {
+        let e = self.edits.as_mut().unwrap();
         e.bound.clear();
         e.allocated = 0;
         for entry in std::mem::take(&mut e.replacements).into_values() {
@@ -162,27 +180,34 @@ impl Renderer {
         Ok(())
     }
 
-    pub(super) fn expire_highlight(&mut self) -> Result<()> {
-        if self
-            .edits
-            .as_ref()
-            .and_then(|e| e.highlight_until)
-            .is_some_and(|until| std::time::Instant::now() >= until)
-        {
-            self.clear_highlight()?;
+    fn start_preview(
+        &mut self,
+        key: TextureKey,
+        image: &pocket_gles::Texture,
+        preview: Preview,
+    ) -> Result<()> {
+        if pack::with_programmable_images(|_, images| !images.is_empty()) {
+            return Err(error(
+                "Disable the graphics pack and restart before previewing.",
+            ));
         }
+        let Some(e) = &mut self.edits else {
+            return Err(error("Enable GLES 2.0 capture before launch."));
+        };
+        self.host.make_programmable_current().map_err(error)?;
+        if e.preview.take().is_some() {
+            self.clear_preview_images()?;
+        }
+        if let Err(err) = self.show_preview(key, image) {
+            self.clear_preview_images()?;
+            return Err(err);
+        }
+        self.edits.as_mut().unwrap().preview = Some(preview);
         Ok(())
     }
 
-    pub(in crate::gles2) fn highlight(&mut self, key: TextureKey) -> Result<()> {
-        if pack::with_programmable_images(|_, images| !images.is_empty()) {
-            return Err(error(
-                "Disable the graphics pack and restart before highlighting.",
-            ));
-        }
-        let Some(e) = &self.edits else {
-            return Err(error("Enable GLES 2.0 capture before launch."));
-        };
+    fn show_preview(&mut self, key: TextureKey, image: &pocket_gles::Texture) -> Result<()> {
+        let e = self.edits.as_ref().unwrap();
         let ids: Vec<_> = e
             .originals
             .iter()
@@ -191,24 +216,103 @@ impl Renderer {
         if ids.is_empty() {
             return Err(error("Texture no longer available. Capture again."));
         }
-        self.host.make_programmable_current().map_err(error)?;
-        self.clear_highlight()?;
+        let bytes = image.rgba.len() * 2; // Conservative bound including rectangular mip chains.
+        if bytes * ids.len() > pack::IMAGE_BUDGET {
+            return Err(error("Preview exceeds texture budget."));
+        }
         let restore = self.image_binding(TEXTURE_2D)?;
-        let mut marker = pocket_gles::Texture::default();
-        marker.set_level(0, 1, 1, vec![255, 0, 255, 255]);
-        self.edits.as_mut().unwrap().highlight_until =
-            Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
         for id in ids {
-            if let Err(err) = self.install_edit(id, restore, &marker, 4) {
-                self.clear_highlight()?;
-                return Err(err);
-            }
+            self.install_edit(id, restore, image, bytes)?;
             if !self.edits.as_ref().unwrap().replacements.contains_key(&id) {
-                self.clear_highlight()?;
-                return Err(error("Could not upload highlight texture."));
+                return Err(error("Could not upload preview texture."));
             }
         }
         Ok(())
+    }
+
+    pub(in crate::gles2) fn highlight(&mut self, key: TextureKey) -> Result<()> {
+        let mut marker = pocket_gles::Texture::default();
+        marker.set_level(0, 1, 1, vec![255, 0, 255, 255]);
+        self.start_preview(
+            key,
+            &marker,
+            Preview::Highlight(Instant::now() + Duration::from_secs(4)),
+        )
+    }
+
+    pub(in crate::gles2) fn tune(
+        &mut self,
+        rule: pack::Rule,
+        (w, h, rgba): (u32, u32, Vec<u8>),
+    ) -> Result<pack::LiveControl> {
+        if !(1..=MATERIAL_PREVIEW_SIDE).contains(&w)
+            || !(1..=MATERIAL_PREVIEW_SIDE).contains(&h)
+            || rgba.len() != (w * h * 4) as usize
+        {
+            return Err(error("Invalid preview image."));
+        }
+        let mut source = pocket_gles::Texture::default();
+        source.set_level(0, w, h, rgba);
+        let mut image = source.clone();
+        rule.bake_rgb(&mut image.rgba);
+        let (control, updates) = std::sync::mpsc::channel();
+        let tune = Tuning {
+            key: rule.material.texture,
+            source,
+            updates,
+            applied: Some(rule),
+            pending: Some(rule),
+            next: Instant::now() + INTERVAL,
+        };
+        self.start_preview(rule.material.texture, &image, Preview::Tune(Box::new(tune)))?;
+        Ok(control)
+    }
+
+    // Poll once per presentation, never per draw. Dropping the editor cancels
+    // pending changes immediately, even while the next upload is throttled.
+    pub(super) fn poll_preview(&mut self) {
+        let Some(mut preview) = self.edits.as_mut().and_then(|e| e.preview.take()) else {
+            return;
+        };
+        match self.update_preview(&mut preview) {
+            Ok(true) => {
+                self.edits.as_mut().unwrap().preview = Some(preview);
+                return;
+            }
+            Ok(false) => (),
+            Err(err) => log::warn!("Preview ended: {err}"),
+        }
+        if let Err(err) = self.clear_preview_images() {
+            log::warn!("Preview cleanup: {err}");
+        }
+    }
+
+    fn update_preview(&mut self, preview: &mut Preview) -> Result<bool> {
+        use std::sync::mpsc::TryRecvError;
+        let now = Instant::now();
+        let t = match preview {
+            Preview::Highlight(until) => return Ok(now < *until),
+            Preview::Tune(t) => t,
+        };
+        loop {
+            match t.updates.try_recv() {
+                Ok(rule) => t.pending = rule,
+                Err(TryRecvError::Disconnected) => return Ok(false),
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        if t.pending == t.applied || (t.pending.is_some() && now < t.next) {
+            return Ok(true);
+        }
+        self.clear_preview_images()?;
+        if let Some(rule) = t.pending {
+            let mut image = t.source.clone();
+            rule.bake_rgb(&mut image.rgba);
+            self.show_preview(t.key, &image)?;
+            t.next = now + INTERVAL;
+        }
+        t.applied = t.pending;
+        Ok(true)
     }
 
     pub(super) fn sampler_changed(&mut self, target: u32) {
@@ -334,6 +438,9 @@ impl Renderer {
             .chain(image.mipmaps.iter().map(|(&l, (w, h, v))| (l, *w, *h, v)))
         {
             invoke!(self,"glTexImage2D",(TEXTURE_2D=>u32,level as i32=>i32,RGBA as i32=>i32,w as i32=>i32,h as i32=>i32,0=>i32,RGBA=>u32,UNSIGNED_BYTE=>u32,rgba.as_ptr().cast()=>*const c_void),());
+        }
+        if image.mipmaps.is_empty() && (image.width > 1 || image.height > 1) {
+            invoke!(self,"glGenerateMipmap",(TEXTURE_2D=>u32),());
         }
         invoke!(self,"glPixelStorei",(0x0cf5=>u32,self.unpack as i32=>i32),());
         invoke!(self,"glBindTexture",(TEXTURE_2D=>u32,restore=>u32),());
@@ -498,11 +605,73 @@ mod tests {
         assert!(r.edits.as_ref().unwrap().bound.is_empty());
         r.deleted_texture(ids[0])?;
         r.highlight(key)?;
-        r.edits.as_mut().unwrap().highlight_until = Some(std::time::Instant::now());
-        r.expire_highlight()?;
+        r.edits.as_mut().unwrap().preview = Some(Preview::Highlight(Instant::now()));
+        r.poll_preview();
         assert!(r.edits.as_ref().unwrap().replacements.is_empty());
         assert_eq!(r.pixels(key).unwrap(), data);
         assert_eq!(r.image_binding(TEXTURE_2D)?, ids[2]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires native OpenGL"]
+    fn tune_coalesces_updates_restores_original_and_cancels_pending_edits() -> Result<()> {
+        let mut r = Renderer::new(16, 16, 1)?;
+        r.enable_capture();
+        let data = [121u8; 64];
+        let key = TextureKey::from_bytes(4, 4, RGBA, &data);
+        let mut rule = pack::Rule {
+            material: pack::MaterialKey::programmable(key),
+            color: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            mask: None,
+            highlights: None,
+            highlight_tuning: None,
+            adjustments: None,
+        };
+        let mut id = 0u32;
+        invoke!(r,"glGenTextures",(1=>i32,&mut id=>*mut u32),());
+        invoke!(r,"glBindTexture",(TEXTURE_2D=>u32,id=>u32),());
+        invoke!(r,"glTexImage2D",(TEXTURE_2D=>u32,0=>i32,RGBA as i32=>i32,4=>i32,4=>i32,0=>i32,RGBA=>u32,UNSIGNED_BYTE=>u32,data.as_ptr().cast()=>*const c_void),());
+        r.static_image(4, 4, RGBA, Some(&data))?;
+        assert!(r.tune(rule, (257, 1, vec![0; 257 * 4])).is_err());
+        let control = r.tune(rule, (4, 4, data.to_vec()))?;
+        let tuning = |r: &mut Renderer, next: Instant| {
+            let Some(Preview::Tune(t)) = &mut r.edits.as_mut().unwrap().preview else {
+                panic!()
+            };
+            t.next = next;
+            t.applied
+        };
+        let later = Instant::now() + Duration::from_secs(60);
+        let initial = tuning(&mut r, later);
+        for i in 1..=12 {
+            rule.color[0][0] = i as f32 / 20.;
+            control.send(Some(rule)).unwrap();
+        }
+        r.poll_preview();
+        assert_eq!(tuning(&mut r, Instant::now()), initial);
+        r.poll_preview();
+        assert_eq!(tuning(&mut r, later), Some(rule));
+        r.edited_draw(|gl| {
+            assert_ne!(gl.image_binding(TEXTURE_2D)?, id);
+            Ok(())
+        })?;
+        control.send(None).unwrap();
+        r.poll_preview();
+        assert!(r.edits.as_ref().unwrap().bound.is_empty());
+        assert_eq!(r.image_binding(TEXTURE_2D)?, id);
+        control.send(Some(rule)).unwrap();
+        drop(control);
+        r.poll_preview();
+        let e = r.edits.as_ref().unwrap();
+        assert!(e.preview.is_none() && e.replacements.is_empty());
+        assert_eq!(e.allocated, 0);
+        assert_eq!(r.pixels(key).unwrap(), data);
+        let control = r.tune(rule, (4, 4, data.to_vec()))?;
+        r.invalidate_image()?;
+        assert!(control.send(Some(rule)).is_err());
+        assert!(r.edits.as_ref().unwrap().bound.is_empty());
+        assert_eq!(invoke!(r, "glGetError", (), u32), 0);
         Ok(())
     }
 

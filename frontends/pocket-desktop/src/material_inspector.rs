@@ -6,6 +6,7 @@ use crate::{
 };
 use eframe::egui;
 use pocket_core::winceapi::gles::pack::{self, MaterialKey, Rule, Sample};
+use pocket_core::winceapi::gles::MATERIAL_PREVIEW_SIDE;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
@@ -109,7 +110,17 @@ fn effect_index(rule: &Rule) -> Option<usize> {
         .position(|&(_, color, highlights)| color == rule.color && highlights == rule.highlights)
 }
 
-// Draft-only controls. Work on pixels is deferred until Create graphics pack.
+// Resize once on entry, never while dragging or saving the full-resolution draft.
+fn preview_image(image: &image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = image.dimensions();
+    let side = w.max(h);
+    if side <= MATERIAL_PREVIEW_SIDE {
+        return image.clone();
+    }
+    let scale = |n: u32| ((n * MATERIAL_PREVIEW_SIDE + side / 2) / side).max(1);
+    image::imageops::thumbnail(image, scale(w), scale(h))
+}
+
 fn texture_colors(ui: &mut egui::Ui, rule: &mut Rule) {
     let mut index = effect_index(rule).unwrap_or(0);
     ui.horizontal_wrapped(|ui| {
@@ -155,7 +166,7 @@ fn texture_colors(ui: &mut egui::Ui, rule: &mut Rule) {
     });
     rule.adjustments = (values != defaults).then_some(values);
     rule.highlight_tuning = highlights.and_then(|h| (light != [1., h[3]]).then_some(light));
-    ui.weak("Colors are baked into the PNG when you create the pack. Restart to see changes.");
+    ui.weak("Tune material previews the draft. Create a pack and restart to keep the result.");
 }
 
 fn create(
@@ -486,23 +497,6 @@ impl Inspector {
                     {
                         self.assign(key);
                     }
-                    if let Some(input) = input {
-                        if let Some(i) = assigned {
-                            if pad::button(ui, "Tune material")
-                                .on_hover_text(
-                                    "Preview the assigned effect. Update the base first if needed.",
-                                )
-                                .clicked()
-                            {
-                                let (tx, rx) = mpsc::channel();
-                                let rule = self.rules[i];
-                                self.pending = Some((rule, rx));
-                                let _ = input.send(InputCommand::TuneMaterial(Box::new(rule), tx));
-                                self.message.clear();
-                                ui.ctx().request_repaint();
-                            }
-                        }
-                    }
                 });
             } else if let Some(i) = assigned {
                 texture_colors(ui, &mut self.rules[i]);
@@ -516,6 +510,20 @@ impl Inspector {
             }
             ui.horizontal_wrapped(|ui| {
                 if let Some(input) = input {
+                    if let Some(i) = assigned {
+                        if pad::button(ui, "Tune material")
+                            .on_hover_text("Preview the draft in play. GLES 2.0 previews use up to 256 pixels per side.")
+                            .clicked()
+                        {
+                            let (tx, rx) = mpsc::channel();
+                            let rule = self.rules[i];
+                            let image = self.images.get(&key).filter(|_| key.gles2).map(preview_image);
+                            self.pending = Some((rule, rx));
+                            let _ = input.send(InputCommand::TuneMaterial(Box::new((rule, image)), tx));
+                            self.message.clear();
+                            ui.ctx().request_repaint();
+                        }
+                    }
                     if pad::button(ui, "Highlight (4 s)").clicked() {
                         let (tx, rx) = mpsc::channel();
                         self.highlight = Some(rx);
@@ -767,6 +775,23 @@ mod tests {
         let baked = texture_pack::read(&root.join("shaders").join(edited), &rules).unwrap();
         assert_eq!(baked[&key].get_pixel(0, 0).0, [3, 2, 1, 200]);
         assert_eq!(editor.images[&key], pixels);
+    }
+
+    #[test]
+    fn preview_is_bounded_and_leaves_the_draft_intact() {
+        for (size, expected) in [
+            ((128, 64), (128, 64)),
+            ((1024, 256), (256, 64)),
+            ((1, 2048), (1, 256)),
+        ] {
+            let source = image::RgbaImage::from_pixel(size.0, size.1, image::Rgba([1, 2, 3, 111]));
+            let mut preview = preview_image(&source);
+            assert_eq!(preview.dimensions(), expected);
+            assert_eq!(preview.get_pixel(0, 0), source.get_pixel(0, 0));
+            preview.as_mut()[0] = 200;
+            assert_eq!(source.as_raw()[0], 1);
+            assert_eq!(source.dimensions(), size);
+        }
     }
 
     #[test]
