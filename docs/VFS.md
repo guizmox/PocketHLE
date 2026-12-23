@@ -29,7 +29,8 @@ PocketHLE-Reborn creates files and folders as needed.
 
 Each GTShell profile or CE image has its own `saves/registry.json` and
 `saves/cedb-contacts.json`. Applications running on that device share them.
-Android's app-wide `sync/` folder is a separate file exchange area.
+On Android, **Receive Files** and **Export library** save to the location
+chosen in the system picker, separate from the profile’s internal `sync/` data.
 
 Catalogue updates wait for `.pockethle-catalogue.lock`. ActSync reports
 a busy library if another operation holds that profile's `sync.lock`.

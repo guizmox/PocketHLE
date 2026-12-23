@@ -53,8 +53,11 @@ restarts and advances only when nothing was skipped or in conflict
 (UTC on Desktop, local time on Android).
 
 Desktop uses the built-in browser. Android uses the system picker for
-**Send Files** and **Import to library**. Browse the emulated device in
-PocketHLE-Reborn. Android receives and exports files to the [exchange folder](VFS.md).
+**Send Files** and **Import to library**. For **Receive Files**, select a file
+on the emulated device, then choose its name and location in Android’s save
+dialog. For **Export library**, select the format, then use the same Android
+dialog. For multiple messages, choose a parent folder in Android instead.
+PocketHLE-Reborn creates a new `library.mail` folder there.
 
 - **Import to library** accepts UTF-8 `.vcf`, `.ics` and `.eml` files up to
   8 MiB and 5,000 items per file. It syncs immediately when connected, except after a snapshot restore.
@@ -66,8 +69,8 @@ PocketHLE-Reborn. Android receives and exports files to the [exchange folder](VF
   changes. The ZIP is unencrypted and cannot be imported directly.
   For individual collections choose `.vcf`, `.ics`, `.eml` (one message)
   or `.mail` (a new folder of messages).
-- **Send Files** and **Receive Files** copy a file to a destination folder
-  under its original name. Only new files up to 16 MiB are allowed.
+- **Send Files** and **Receive Files** create a new file up to 16 MiB.
+  The original name is suggested when saving on Android.
   With only `rapisrv.exe`, device access is limited to file transfers.
 
 Keep the same UID or Message-ID when editing. A contact without a UID gets

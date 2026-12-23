@@ -118,19 +118,34 @@ class GameActivity : AppCompatActivity() {
     }
 
     private var syncDocumentRequest: CompletableDeferred<Uri?>? = null
-    private val syncDocumentPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private fun finishSyncDocument(uri: Uri?) {
         val request = syncDocumentRequest
         syncDocumentRequest = null
         request?.complete(uri)
     }
 
-    internal suspend fun pickSyncDocument(): Uri? {
+    private val syncDocumentPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(), ::finishSyncDocument
+    )
+    private val syncDocumentSaver = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"), ::finishSyncDocument
+    )
+
+    private val syncFolderPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(), ::finishSyncDocument
+    )
+
+    internal suspend fun pickSyncDocument(saveAs: String? = null, folder: Boolean = false): Uri? {
         check(syncDocumentRequest == null) { "A file picker is already open." }
         val request = CompletableDeferred<Uri?>()
         syncDocumentRequest = request
         try {
             // Providers do not agree on MIME types for calendar and contact files.
-            syncDocumentPicker.launch(arrayOf("*/*"))
+            when {
+                folder -> syncFolderPicker.launch(null)
+                saveAs != null -> syncDocumentSaver.launch(saveAs)
+                else -> syncDocumentPicker.launch(arrayOf("*/*"))
+            }
         } catch (error: RuntimeException) {
             syncDocumentRequest = null
             throw error
