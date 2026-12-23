@@ -106,9 +106,9 @@ also cycle the current entry's filter. See [filter choices and rendering cost](G
 ## Shaders
 
 On Desktop open **Features → Shaders**. The running game takes priority over
-the library selection. On Android open **Shaders** from the library menu to
-manage files, from a game's ⋮ menu to configure it, or from **Menu → Shaders**
-during play. Both versions group **Tune Shader** and **Save as preset**
+the library selection. On Android use **⋮ → Settings → Shaders** in the
+library to manage files, **⋮ → Shaders** on a game to configure it, or
+**Menu → Shaders** during play. Both versions group **Tune Shader** and **Save as preset**
 under the selected configurable shader. **Export complete pack…** follows
 **Graphics pack**. Without a game only the shared library is available.
 

@@ -45,6 +45,10 @@ class SettingsActivity : HostKeyActivity() {
             original = current
             preferenceManager.preferenceDataStore = null
             setPreferencesFromResource(R.xml.preferences_global, null)
+            findPreference<Preference>("shaders")!!.setOnPreferenceClickListener {
+                startActivity(android.content.Intent(requireContext(), ShadersActivity::class.java))
+                true
+            }
             val giz = androidx.preference.PreferenceScreen(requireContext(), null).apply {
                 key = "gizmondo_options"; title = "Gizmondo options"
             }

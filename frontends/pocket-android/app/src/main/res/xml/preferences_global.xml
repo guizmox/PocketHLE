@@ -11,6 +11,7 @@
   <SeekBarPreference android:key="verbosity" android:title="Log verbosity" android:max="3" app:min="0" app:showSeekBarValue="true"/>
   </PreferenceCategory>
  </PreferenceScreen>
+ <Preference android:key="shaders" android:title="Shaders" android:persistent="false"/>
  <PreferenceScreen android:key="display_options" android:title="Display and controls">
   <SeekBarPreference android:key="controls_opacity" android:title="Control opacity" android:max="100" app:min="10" app:showSeekBarValue="true"/>
  </PreferenceScreen>

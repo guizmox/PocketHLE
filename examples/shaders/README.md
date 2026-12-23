@@ -79,7 +79,9 @@ current pass. All dimensions use game orientation.
 See [display memory and rendering](../../docs/GPU.md#display-size-and-filters).
 
 Declare up to 32 float controls with `#pragma parameter ID "Label" default min max step`
-and a matching uniform under `PARAMETER_UNIFORM`. IDs cannot reuse the
+and a matching uniform under `PARAMETER_UNIFORM`. PocketHLE reads these
+declarations for the controls and leaves blank lines in their place before
+compilation. Exported sources retain the declarations. IDs cannot reuse the
 sampler, counter, direction or size uniforms above, `u_windowDepth`, `u_origin`, `u_dx`
 or `u_dy`. Avoid structural keys such as `parameters`, `feedback_pass`, IDs
 starting with `shader`, and indexed pass settings such as `scale0`.

@@ -304,15 +304,22 @@ impl Preset {
             return Err("Incomplete preset".into());
         }
         for (pass, bytes) in self.passes.iter_mut().zip(sources) {
-            pass.code = code(bytes).map_err(|e| format!("{}: {e}", pass.source))?;
-            for line in pass.code.lines().map(str::trim) {
+            let source = code(bytes).map_err(|e| format!("{}: {e}", pass.source))?;
+            pass.code = String::with_capacity(source.len());
+            for line in source.split_inclusive('\n') {
                 let Some(rest) = line
-                    .strip_prefix("#pragma")
-                    .map(str::trim_start)
-                    .and_then(|s| s.strip_prefix("parameter "))
+                    .trim_start()
+                    .strip_prefix('#')
+                    .and_then(|s| s.trim_start().strip_prefix("pragma"))
+                    .and_then(|s| s.trim_start().strip_prefix("parameter"))
+                    .and_then(|s| s.strip_prefix(char::is_whitespace))
                 else {
+                    pass.code.push_str(line);
                     continue;
                 };
+                // Quoted labels are UI metadata. Some GLES drivers reject them even
+                // in pragmas. Keep the line number for compiler diagnostics.
+                pass.code.push('\n');
                 let param = parameter(rest)?;
                 if let Some(old) = self.parameters.iter().find(|p| p.id == param.id) {
                     if old != &param {
@@ -659,6 +666,22 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn parameter_labels_stay_out_of_driver_source() {
+        let header = b"#pragma parameter GAIN \"Gain\" 0.5 0 1 0.1\r\n#pragma optimize(on)\n";
+        let source = [header.as_slice(), COPY].concat();
+        let preset = Preset::parse(b"shaders=1\nshader0=A.glsl\nGAIN=0.8")
+            .unwrap()
+            .build(&[source])
+            .unwrap();
+        assert_eq!(preset.parameters[0].label, "Gain");
+        assert_eq!(preset.parameters[0].default, 0.8);
+        assert_eq!(
+            preset.passes[0].code.as_bytes(),
+            [b"\n#pragma optimize(on)\n".as_slice(), COPY].concat()
+        );
     }
 
     #[test]

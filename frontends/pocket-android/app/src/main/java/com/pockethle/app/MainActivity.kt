@@ -464,10 +464,6 @@ class MainActivity : HostKeyActivity() {
         return when (item.itemId) {
             R.id.action_backup -> { saveLibraryBackup(); true }
             R.id.action_restore -> { restoreBackup.launch(arrayOf("application/zip", "application/octet-stream", "*/*")); true }
-            R.id.action_shaders -> {
-                startActivity(Intent(this, ShadersActivity::class.java))
-                true
-            }
             R.id.action_settings -> {
                 startActivity(Intent(this, SettingsActivity::class.java))
                 true
