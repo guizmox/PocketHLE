@@ -1,7 +1,7 @@
-# How PocketHLE stores data
+# How PocketHLE-Reborn stores data
 
 Paths below start at the [library root](../README-DETAILED.md#library).
-PocketHLE creates files and folders as needed.
+PocketHLE-Reborn creates files and folders as needed.
 
 ## Library root
 
@@ -52,7 +52,7 @@ makes it available to Pocket PC games at `\My Documents\notes.txt`. Importing
 another copy through **My Documents** gives that game its own version and
 leaves the shared file intact.
 
-When a writable volume rejects explicit file dates, PocketHLE logs the
+When a writable volume rejects explicit file dates, PocketHLE-Reborn logs the
 refusal and keeps the guest dates in the session and its snapshots.
 A fresh launch reads the host dates. Read-only files and I/O errors still
 fail the guest operation.

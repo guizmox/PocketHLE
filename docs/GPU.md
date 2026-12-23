@@ -48,7 +48,7 @@ also sets a minimum presentation density for non-GLES images without resizing
 guest memory. [Filters](OPTIONS.md#presentation-filter) run after rendering.
 xBRZ processes pixels on the CPU. SMAA uses the active GL context.
 [Display shaders](OPTIONS.md#shaders) receive any SMAA or xBRZ preprocessing.
-PocketHLE effects run after spatial reconstruction. A Libretro chain replaces
+PocketHLE-Reborn effects run after spatial reconstruction. A Libretro chain replaces
 that reconstruction. Each pass samples the preceding image. Only the last
 draw rotates the result into the game viewport. The host draws controls later.
 
@@ -127,7 +127,7 @@ See [input timing](history/GRAPHICS-EVIDENCE.md#desktop-input-stutter).
 <summary>Renderer selection, shared geometry and scaling</summary>
 
 Scaling preserves logical readbacks. GLES 2.0 requires scaled blits to scale
-the window framebuffer. PocketHLE reapplies scaling on creation, resize and
+the window framebuffer. PocketHLE-Reborn reapplies scaling on creation, resize and
 restore. Stored values 1–7 select native, 2× all, 2× QVGA, 3× QVGA, 4× QVGA,
 3× all and 4× all respectively.
 
@@ -139,9 +139,9 @@ A failed managed GLES swap returns false and keeps the last published image.
 | --- | --- |
 | GLES 1.x `GL_RENDERER` | Host renderer for the current EGL surface |
 | D3DM `AdapterDetails.Description` | Active D3DM device, otherwise the managed GLES context or a temporary probe |
-| GLES 2.0 `GL_RENDERER` | `Adreno 200 (PocketHLE)` compatibility profile |
+| GLES 2.0 `GL_RENDERER` | `Adreno 200 (PocketHLE-Reborn)` compatibility profile |
 
-PocketHLE reports `PocketHLE Software Rasterizer` for its CPU backend.
+PocketHLE-Reborn reports `PocketHLE Software Rasterizer` for its CPU backend.
 Host GL can also run on the CPU, for example through llvmpipe.
 
 ### Shared GLES 1.x and D3DM rendering
@@ -274,7 +274,7 @@ decompression or extra rendering pass.
 
 ## Direct3D Mobile
 
-Import a native game normally. PocketHLE provides `d3dm.dll` internally.
+Import a native game normally. PocketHLE-Reborn provides `d3dm.dll` internally.
 Native and [managed games](#managed-direct3d-mobile) share the rendering engine.
 
 | Shared feature | Supported formats and behavior |
@@ -338,7 +338,7 @@ Before managed `Reset`, end the scene and release video buffers and custom surfa
 
 ### D3DMobile Doctor
 
-| Capability | When PocketHLE reports true |
+| Capability | When PocketHLE-Reborn reports true |
 | --- | --- |
 | [`SupportsHardwareRasterization`](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms907700%28v%3Dmsdn.10%29) | The active driver is recognized as hardware accelerated |
 | `SupportsHardwareTransformAndLight` | Same check, plus active transform and lighting uniforms |
@@ -663,7 +663,7 @@ A `GXEndDraw` inside dispatched `WM_PAINT` publishes pixels without a second
 wait or frame count. Preserve the dispatched message ID across waits and
 snapshots. Nested timers and ordinary draws keep normal pacing.
 
-PocketHLE models standalone VGA and WVGA PocketPC screens at 192 dpi.
+PocketHLE-Reborn models standalone VGA and WVGA PocketPC screens at 192 dpi.
 [Windows Mobile compatibility scaling](https://learn.microsoft.com/en-us/previous-versions/bb416287(v=msdn.10))
 applies to executables targeting subsystem 4.20 or earlier unless they set
 `CEUX/HI_RES_AWARE`. They see 96 dpi for window metrics, pointer input and

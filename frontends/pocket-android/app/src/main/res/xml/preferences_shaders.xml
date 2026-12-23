@@ -8,6 +8,6 @@
         <Preference android:key="export_complete" android:title="Export complete pack…" android:summary="Select a .glslp preset and a graphics pack to share both with their settings and textures." android:enabled="false" android:persistent="false" />
     </PreferenceCategory>
     <PreferenceCategory android:key="shader_options" android:title="Shared library">
-        <Preference android:key="import_shader" android:title="Import shader or graphics pack" android:summary="Import custom PocketHLE shaders (.glsl) or compatible Libretro presets (.glslp). Also accepts graphics packs (.phgfx) and PocketHLE exports (.zip). Use trusted files only." android:persistent="false" />
+        <Preference android:key="import_shader" android:title="Import shader or graphics pack" android:summary="Import custom PocketHLE-Reborn shaders (.glsl) or compatible Libretro presets (.glslp). Also accepts graphics packs (.phgfx) and PocketHLE-Reborn exports (.zip). Use trusted files only." android:persistent="false" />
     </PreferenceCategory>
 </PreferenceScreen>

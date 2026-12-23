@@ -457,7 +457,7 @@ impl ShaderLibrary {
                 .show_ui(ui, |ui| {
                     controller_ui::selectable_value(ui, selection, String::new(), "Off");
                     if !pack {
-                        ui.weak("PocketHLE Essentials");
+                        ui.weak("PocketHLE-Reborn Essentials");
                         for &name in essentials::NAMES {
                             controller_ui::selectable_value(
                                 ui,
@@ -564,7 +564,7 @@ impl ShaderLibrary {
         library: &mut pocket_library::Library,
     ) -> Option<Action> {
         ui.heading("Shared library");
-        ui.weak("Import custom PocketHLE shaders (.glsl) or compatible Libretro presets (.glslp).");
+        ui.weak("Import custom PocketHLE-Reborn shaders (.glsl) or compatible Libretro presets (.glslp).");
         if controller_ui::button(ui, "Import shader or graphics pack").clicked() {
             self.confirm = None;
             return Some(Action::Import);

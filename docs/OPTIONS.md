@@ -43,7 +43,7 @@ contracts, not a promise that every platform exposes the same controls.
 | **Apply to all resolutions, including sizes other than 320×240** | With a multiplier selected, unchecked restricts scaling to 320×240 and 240×320. Checked also scales other surface sizes. It does not force the guest to report another screen size. |
 | **Frame rate limit** | **10**, **15**, **20**, **30**, **45**, **60**, **120 fps**, **Unlimited**; default 60. The default for games without an override. Caps completed presentations, including GDI window repaints and full-canvas copies, GAPI, DirectDraw and EGL. Intermediate updates can be coalesced. A limit cannot speed up a slow game and is independent of recording FPS. |
 
-Host OpenGL can itself be implemented by a software driver. PocketHLE does not
+Host OpenGL can itself be implemented by a software driver. PocketHLE-Reborn does not
 bundle a selectable llvmpipe backend. See [rendering and presentation](GPU.md#rendering-and-presentation)
 before interpreting `CPU_UPLOAD` or `GPU_SHARED` messages.
 
@@ -51,7 +51,7 @@ before interpreting `CPU_UPLOAD` or `GPU_SHARED` messages.
 
 | Option | Choices and behavior |
 | --- | --- |
-| **Graphics adapter** / **Choose GPU in Windows…** | On native Windows, shows detected adapters and opens Windows Graphics settings. Select this executable there, then restart PocketHLE. This is an OS preference, not an in-app adapter switch. Not shown under Wine/Proton or on Linux. |
+| **Graphics adapter** / **Choose GPU in Windows…** | On native Windows, shows detected adapters and opens Windows Graphics settings. Select this executable there, then restart PocketHLE-Reborn. This is an OS preference, not an in-app adapter switch. Not shown under Wine/Proton or on Linux. |
 | **VSync (PC / Steam Deck)** | **Synchronize with the display**, on by default. Controls the host window's swap synchronization. Restart the application to apply; independent of the game's frame limit. |
 | **Recording format** | **AVI (MJPEG + PCM)** or **MP4 (H.264 + AAC)** when the encoder is available. An unavailable MP4 encoder is reported in the interface. |
 | **Recording quality / frame rate** | Low, Medium or High at **30 FPS** or **60 FPS**. Default Medium at 30 FPS. Affects recordings, not emulation speed or internal resolution. |
@@ -72,7 +72,7 @@ available on both platforms and is a separate feature.
 | **Clean up CAB install files** | Both. Moves verified redundant installer aliases into `cab-alias-backup-*` under the library root, preserving their game-relative paths. The result reports the backup path and skipped/failed folders. It does not delete files merely because they have a numbered extension. Run while no game/import is active. |
 | **Verbosity (0..3)** / **Log verbosity** | Both; normal default 1. Higher levels produce more diagnostic output and can affect timing. |
 
-PocketHLE automatically logs missing APIs in the library folder. Desktop writes
+PocketHLE-Reborn automatically logs missing APIs in the library folder. Desktop writes
 `pockethle-unimplemented-apis.log` and Android writes `pockethle-unimplemented.log`.
 
 The cleanup operation and imports use the common CAB/library implementation.
@@ -112,7 +112,7 @@ library to manage files, **⋮ → Shaders** on a game to configure it, or
 under the selected configurable shader. **Export complete pack…** follows
 **Graphics pack**. Without a game only the shared library is available.
 
-**PocketHLE Essentials** is built in. Select a game, open **Display shader**
+**PocketHLE-Reborn Essentials** is built in. Select a game, open **Display shader**
 and pick a look. New games start at **Off**. Try **Pure HD** for subtle detail,
 **NextGen** for stronger relief, **Grand Tour** for radial motion, or
 **Golden Hour** and **Cinematic** for warm and cool lighting. **Neon Pulse**
@@ -143,7 +143,7 @@ removable copy. Imported shaders may have the same title.
 
 | File | Effect | When it applies |
 | --- | --- | --- |
-| `.glsl` | PocketHLE display effect | On return to play |
+| `.glsl` | PocketHLE-Reborn display effect | On return to play |
 | `.glslp` | Libretro display preset with 1–4 passes | On return to play |
 | `.phgfx` alone | GLES 1.x color rules for the matching game ID | On game restart |
 | Graphics pack ZIP | [Material rules and replacement PNGs](#capture-a-route) | On game restart |
@@ -191,7 +191,7 @@ and uses the saved slider positions as defaults. The game keeps its selection.
 **Export** bundles a preset with its sources or a graphics pack with its
 replacement PNGs. Exporting the original preset omits per-game adjustments.
 **Remove** clears that selection for all games and deletes the installed
-copies only. On Android tap the library item for both actions. If PocketHLE
+copies only. On Android tap the library item for both actions. If PocketHLE-Reborn
 cannot identify the files of a damaged pack, it reports where it kept them
 for recovery.
 
@@ -392,7 +392,7 @@ For a PocketPC application that needs a physical keyboard, select **Game Options
 
 With **Smartphone keypad mapping** enabled:
 
-| PocketHLE button | Phone key |
+| PocketHLE-Reborn button | Phone key |
 | --- | --- |
 | Tab / Esc | Left / right soft key (F1 / F2) |
 | Turbo | 5 |
@@ -419,7 +419,7 @@ stylus; it does not add a multitouch API to a game.
 ### Graphics
 
 On Desktop and Android, PocketPC game settings show **GPU compatibility
-profile** and **OpenGL ES surface format** only when PocketHLE detects OpenGL ES.
+profile** and **OpenGL ES surface format** only when PocketHLE-Reborn detects OpenGL ES.
 **GAPI display compatibility** appears only for GAPI drawing. A game using
 GAPI just for buttons does not need it. A game using both graphics APIs can
 show both sets of controls. Changing the launch executable can change which
@@ -428,7 +428,7 @@ because they can launch different applications.
 
 | Option | Choices and behavior |
 | --- | --- |
-| **Orientation** | **Portrait** or **Landscape**. Switching orientation swaps the dimensions if a matching size exists. Otherwise PocketHLE uses 320×240 in landscape or Auto in portrait. |
+| **Orientation** | **Portrait** or **Landscape**. Switching orientation swaps the dimensions if a matching size exists. Otherwise PocketHLE-Reborn uses 320×240 in landscape or Auto in portrait. |
 | **Resolution** | **Portrait** offers Auto (estimated 240×320 or 480×640, depending on executable metadata), 176×220, 240×320, 240×400, 480×640 and 480×800. **Landscape** offers 320×240, 400×240, 480×320, 640×480 and 800×480. Desktop and Android use the same list. Restart the game after changing the size. |
 | **Frame rate limit** | Emulator default, 10/15/20/30/45/60/120 fps, Unlimited. Emulator default inherits the global choice; explicit Unlimited overrides it. |
 | **GPU compatibility profile** | **Generic OpenGL ES (1.1, Common)**, **NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)**, **Intel 2700G (OpenGL ES 1.0, Common-Lite)**, **Generic OpenGL ES (2.0, Common)**. Emulates guest driver capabilities; does not select the host GPU. |
@@ -484,7 +484,7 @@ dependency information, not an editable DLL-override setting.
 
 Desktop and Android show the Gizmondo controls in landscape. The default game
 resolution is **320×240**. With **90° Screen Rotation** enabled, the game draws
-at **240×320** and PocketHLE turns the picture clockwise to fit the same
+at **240×320** and PocketHLE-Reborn turns the picture clockwise to fit the same
 landscape screen. The D-pad, buttons and performance counters stay in place.
 Existing Gizmondo profiles with explicit QVGA already have this option enabled.
 To restore a snapshot, use the same setting as when you saved it.
@@ -493,7 +493,7 @@ Gizmondo uses the GoForce 4500 driver profile and its RGB565 EGL catalogue.
 There is no per-game GPU-profile selector or EGL surface-format override. Global
 GPU rendering and GLES internal-resolution choices still apply. Gizmondo has no
 PocketPC Control mode, phone-key swap or per-game PocketPC identity section.
-Use **Gizmondo Options** to configure hardware. PocketHLE preserves the stored
+Use **Gizmondo Options** to configure hardware. PocketHLE-Reborn preserves the stored
 console identity automatically.
 
 ## Other launcher and in-game actions

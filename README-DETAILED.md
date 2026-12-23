@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # PocketHLE-Reborn detailed guide
 
-[Back to the project overview](README.md)
+PocketHLE-Reborn is a fork of [PocketHLE](https://github.com/j92580498-max/PocketHLE),
+the original emulator by j92580498-max. This guide covers the [Reborn fork](README.md).
 
 ## Compatibility evidence
 
@@ -107,7 +108,7 @@ When a native game starts:
 ### Import a Windows CE, Pocket PC or Windows Mobile game
 
 Start with the **base game**. You can leave a `.cab` or ZIP compressed.
-If you have a Windows setup program, select the original installer. PocketHLE
+If you have a Windows setup program, select the original installer. PocketHLE-Reborn
 extracts [supported installers](#pocket-pc-installers) without running them.
 
 1. Choose **Import** in the library and select the game file.
@@ -131,11 +132,11 @@ The Pocket PC importer supports these installer and archive families:
 * ZIP and ZIP self-extracting archives, plus supported RAR 3 self-extracting archives.
 * InstallShield 5 and 6–13 cabinet sets, including supported InstallShield 5
   CabWiz INF layouts without a prebuilt CE CAB. If a set contains a second
-  Windows installer instead of a CE CAB, PocketHLE can inspect it recursively.
+  Windows installer instead of a CE CAB, PocketHLE-Reborn can inspect it recursively.
   For **Geopod 1.0**, select the original `Geopod1.0.exe` in **Import**.
 * InstallShield PackageForTheWeb (PFTW) executables with an encoded outer
   Microsoft cabinet containing a Windows CE CAB. Select the original Windows
-  `.exe` in **Import**. PocketHLE extracts the CAB without running Windows
+  `.exe` in **Import**. PocketHLE-Reborn extracts the CAB without running Windows
   Setup. Import and reimport were verified with **Harry Putters Crazy Golf v1.0**.
 * NSIS installers, including supported solid and legacy bzip2 variants.
 * Inno Setup 2.0.11 and 3.0.5 installers with internal zlib payloads.
@@ -148,7 +149,7 @@ The Pocket PC importer supports these installer and archive families:
 Support depends on the actual installer variant and its payload. Keep matching
 header and volume files together in the archive when the installer uses a set.
 
-For CAB setup DLLs that embed zlib and name compressed assets, PocketHLE
+For CAB setup DLLs that embed zlib and name compressed assets, PocketHLE-Reborn
 streams supported `.cmp` resources to temporary files. It publishes only
 complete streams and keeps existing files. Limits are 128 MiB per resource
 and 256 MiB of decoded assets per import.
@@ -215,7 +216,7 @@ compatibility and diagnostics to their current owners.
 
 ## Library
 
-See [how PocketHLE stores data](docs/VFS.md) for the catalogue, settings,
+See [how PocketHLE-Reborn stores data](docs/VFS.md) for the catalogue, settings,
 shared folders and files private to each game or device.
 
 On Linux and Windows, the default library uses `Documents/PocketHLE-Reborn`

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rescue an installed PocketHLE library before uninstalling a mismatched APK.
+"""Rescue an installed PocketHLE-Reborn library before uninstalling a mismatched APK.
 
 Requires Python 3.9+ and adb on PATH. Never uninstalls the app or changes saves.
 """
@@ -44,10 +44,10 @@ def main():
     parser.add_argument("output", nargs="?", default=f"PocketHLE-backup-{int(time.time())}.zip")
     parser.add_argument("--serial", help="ADB device serial (required when several devices are connected)")
     args = parser.parse_args()
-    print("""PocketHLE - Android library rescue backup
+    print("""PocketHLE-Reborn - Android library rescue backup
 ----------------------------------------
 This saves your games, settings and saves to a ZIP on this computer.
-It NEVER uninstalls PocketHLE or modifies its library.
+It NEVER uninstalls PocketHLE-Reborn or modifies its library.
 
 Before starting:
   - Install Python 3.9+ and Android Platform Tools (adb on PATH).
@@ -73,7 +73,7 @@ To enable ADB / USB debugging on the phone or handheld:
   6. If ADB says unauthorized, check that authorization prompt on the device.
 Official guide: https://developer.android.com/studio/debug/dev-options
 
-Do NOT uninstall PocketHLE until this script reports \"Verified backup\".
+Do NOT uninstall PocketHLE-Reborn until this script reports \"Verified backup\".
 """, flush=True)
     script_dir = Path(__file__).resolve().parent
     os.environ["PATH"] = os.pathsep.join([str(script_dir / "platform-tools"), str(script_dir), os.environ.get("PATH", "")])
@@ -85,7 +85,7 @@ Do NOT uninstall PocketHLE until this script reports \"Verified backup\".
     adb = ["adb"] + (["-s", args.serial] if args.serial else [])
     print("[1/4] Checking the ADB connection...", flush=True)
     subprocess.run(adb + ["get-state"], check=True)
-    print("[2/4] Stopping PocketHLE and copying its library (large libraries may take a while)...", flush=True)
+    print("[2/4] Stopping PocketHLE-Reborn and copying its library (large libraries may take a while)...", flush=True)
     subprocess.run(adb + ["shell", "am", "force-stop", "com.pockethle.app"], check=True)
     with tempfile.TemporaryDirectory(prefix="pockethle-rescue-", dir=output.parent) as scratch:
         scratch = Path(scratch)
@@ -160,7 +160,7 @@ Do NOT uninstall PocketHLE until this script reports \"Verified backup\".
             raise
     print(f"Verified backup: {output} ({output.stat().st_size} bytes)")
     print("Keep a separate copy of this ZIP before uninstalling anything.")
-    print("After installing the new APK, use PocketHLE: Restore library backup (ZIP).")
+    print("After installing the new APK, use PocketHLE-Reborn: Restore library backup (ZIP).")
 
 
 def wait_before_close():

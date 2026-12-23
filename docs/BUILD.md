@@ -176,7 +176,7 @@ adb install -r frontends/pocket-android/app/build/outputs/apk/debug/app-debug.ap
 adb logcat -s PocketHLE
 ```
 
-Windows adb can install an APK copied out of WSL2. PocketHLE automatically logs missing APIs
+Windows adb can install an APK copied out of WSL2. PocketHLE-Reborn automatically logs missing APIs
 in the library's `pockethle-unimplemented.log`. The manual Android workflow and the main CI workflow
 share the [Android native build action](../.github/actions/build-android-native/action.yml)
 and the APK packaging script. Both use the SDK and NDK paths set by the shared
@@ -281,7 +281,7 @@ On Linux with EGL, desktop OpenGL and OpenGL ES 3, run the presenter tests
 from the repository root. Set `POCKET_GLSL_SHADERS` to the extracted
 [Libretro pack](../examples/shaders/README.md#presets-to-try) directory
 containing `nearest.glslp` to include the external preset cases. Without it
-the tests use the repository examples and PocketHLE Essentials.
+the tests use the repository examples and PocketHLE-Reborn Essentials.
 
 ```sh
 cargo test --locked -p pocket-desktop --no-default-features --features unicorn \

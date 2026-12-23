@@ -63,7 +63,7 @@
     <string-array name="dpad_deadzone_entries"><item>Small (sensitive)</item><item>Medium</item><item>Large (precise)</item></string-array>
     <string-array name="dpad_deadzone_values"><item>small</item><item>medium</item><item>large</item></string-array>
     <string name="custom_game_settings">Custom settings</string>
-    <string name="sms_confirm_title">PocketHLE · Send SMS</string>
+    <string name="sms_confirm_title">PocketHLE-Reborn · Send SMS</string>
     <string name="sms_send">Send SMS</string>
     <string name="sms_recipient_prefix">To</string>
     <string name="sms_carrier_charge">Your carrier may charge for sending this SMS.</string>

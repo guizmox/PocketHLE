@@ -29,10 +29,10 @@ function Export-Tar([string]$Source, [string]$Destination) {
 }
 try {
     Write-Host @'
-PocketHLE - Android library rescue backup
+PocketHLE-Reborn - Android library rescue backup
 ----------------------------------------
 This saves your games, settings and saves to a ZIP on this computer.
-It NEVER uninstalls PocketHLE or modifies its library.
+It NEVER uninstalls PocketHLE-Reborn or modifies its library.
 
 Before starting:
   - Install Android Platform Tools and add adb.exe to PATH.
@@ -60,7 +60,7 @@ To enable ADB / USB debugging on the phone or handheld:
   6. If ADB says unauthorized, check that authorization prompt on the device.
 Official guide: https://developer.android.com/studio/debug/dev-options
 
-Do NOT uninstall PocketHLE until this script reports "Verified backup".
+Do NOT uninstall PocketHLE-Reborn until this script reports "Verified backup".
 '@
     Get-Command adb -ErrorAction Stop | Out-Null
     if ($Serial -and $Serial -notmatch '^[a-zA-Z0-9_.:-]+$') { throw 'Invalid device serial.' }
@@ -73,7 +73,7 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
     New-Item -ItemType Directory -Path $scratch | Out-Null
     Write-Host '[1/4] Checking the ADB connection...'
     Invoke-Adb -Arguments @('get-state')
-    Write-Host '[2/4] Stopping PocketHLE and copying its library (large libraries may take a while)...'
+    Write-Host '[2/4] Stopping PocketHLE-Reborn and copying its library (large libraries may take a while)...'
     Invoke-Adb -Arguments @('shell','am','force-stop','com.pockethle.app')
     $library = Join-Path $scratch 'library'
     $external = '/sdcard/Android/data/com.pockethle.app/files/library'
@@ -181,7 +181,7 @@ Do NOT uninstall PocketHLE until this script reports "Verified backup".
     [IO.File]::Move($staged, $Output) # Refuses to overwrite an existing destination.
     Write-Host "Verified backup: $Output"
     Write-Host 'Keep a separate copy of this ZIP before uninstalling anything.'
-    Write-Host 'After installing the new APK, use PocketHLE: Restore library backup (ZIP).'
+    Write-Host 'After installing the new APK, use PocketHLE-Reborn: Restore library backup (ZIP).'
 } catch {
     Write-Error "$($_.Exception.Message) KEEP THE APP INSTALLED." -ErrorAction Continue
     exit 1

@@ -89,10 +89,12 @@ fn about_banner() -> String {
     format!(
         concat!(
             "PocketHLE-Reborn v{} (Android)\n",
-            "Fork: https://github.com/guizmox/PocketHLE-Reborn\n",
-            "Repository before the rename: https://github.com/guizmox/PocketHLE\n",
-            "Original project — j92580498-max\n",
+            "PocketHLE-Reborn fork — guizmox\n",
+            "https://github.com/guizmox/PocketHLE-Reborn\n\n",
+            "Original PocketHLE project — j92580498-max\n",
             "https://github.com/j92580498-max/PocketHLE\n\n",
+            "Former repository of the Reborn fork\n",
+            "https://github.com/guizmox/PocketHLE\n\n",
             "GTShell support + WinCE initial implementation — Katamaran21\n",
             "https://github.com/Katamaran21/PocketHLE-GTShell\n\n",
             "Thanks\n{}"

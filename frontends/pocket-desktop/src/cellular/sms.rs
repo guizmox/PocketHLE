@@ -102,7 +102,7 @@ impl Prompts {
         egui::CentralPanel::default().show(ctx, |_| {});
         let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         let mut send = false;
-        egui::Window::new("PocketHLE · Send SMS")
+        egui::Window::new("PocketHLE-Reborn · Send SMS")
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)

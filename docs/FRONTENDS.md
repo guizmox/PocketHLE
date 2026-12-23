@@ -32,7 +32,7 @@ Each [Windows CE image](WINDOWS-CE.md#import-and-launch) or
 [GTShell installation](GIZMONDO.md#make-your-own-zip-from-prepared-files)
 has its own library, partnership and sync history. Updates preserve them.
 Uninstalling the image removes them. If only the host library is lost,
-**Enable ActSync** reuses the image’s recognized PocketHLE partnership.
+**Enable ActSync** reuses the image’s recognized `PocketHLE` partnership.
 It cannot recover records that existed only on the host. Other PCs keep their slots.
 
 - **Desktop** — Open **ActSync (F4)** in the toolbar.
@@ -40,11 +40,11 @@ It cannot recover records that existed only on the host. Other PCs keep their sl
   fullscreen, press Back first. Other titles have no ActSync entry.
 
 **Enable ActSync** or **F4** connects and syncs. To sync changes in both directions,
-choose **Sync now** in PocketHLE or **Sync Now** in the ROM’s
+choose **Sync now** in PocketHLE-Reborn or **Sync Now** in the ROM’s
 **Connection Status** dialog.
 A successful sync leaves the device connected and up to date unless
 **Disconnect when complete** is checked. If the ROM lacks dialog resources
-or CE 6 lacks `Windows/udp2tcp.exe`, use PocketHLE’s panel.
+or CE 6 lacks `Windows/udp2tcp.exe`, use PocketHLE-Reborn’s panel.
 
 **Library** counts local records. **Device** counts guest records at startup
 and on sync. Guest contact edits refresh the count even when disconnected,
@@ -54,7 +54,7 @@ restarts and advances only when nothing was skipped or in conflict
 
 Desktop uses the built-in browser. Android uses the system picker for
 **Send Files** and **Import to library**. Browse the emulated device in
-PocketHLE. Android receives and exports files to the [exchange folder](VFS.md).
+PocketHLE-Reborn. Android receives and exports files to the [exchange folder](VFS.md).
 
 - **Import to library** accepts UTF-8 `.vcf`, `.ics` and `.eml` files up to
   8 MiB and 5,000 items per file. It syncs immediately when connected, except after a snapshot restore.
@@ -88,7 +88,7 @@ series can specify weekdays. Use a fixed day of the month for monthly and
 yearly events. Named time zones, edited individual occurrences and advanced
 rules are unsupported.
 
-**Mail.** Import one message per file. PocketHLE decodes multipart messages,
+**Mail.** Import one message per file. PocketHLE-Reborn decodes multipart messages,
 Base64 and quoted-printable. The library keeps the original MIME message until
 a device edit. WinCE gets a text representation and up to 32 attachments in
 `\Windows\Attachments`. Device edits can produce a simpler text message with
@@ -130,7 +130,7 @@ settings and snapshot file. Restoring that snapshot still requires a compatible
 executable. Launcher-wide preferences are saved to the active profile's config
 file independently of the shared game catalogue.
 
-PocketHLE recovers an interrupted import, removal or catalogue edit when the
+PocketHLE-Reborn recovers an interrupted import, removal or catalogue edit when the
 library is next opened. It rolls back to the last completed state, including
 the original installation and its saves and snapshot slot. If a recovery file
 cannot be read or an installation directory cannot be restored, keep the files
@@ -161,9 +161,9 @@ Android; Desktop additionally manages focus between its toolbar and dialogs.
 
 For a [supported Windows installer](../README-DETAILED.md#pocket-pc-installers)
 such as **Harry Putters Crazy Golf v1.0** (PackageForTheWeb) or **Geopod 1.0** (nested InstallShield),
-select the original `.exe` in **Import**. PocketHLE extracts the game directly.
+select the original `.exe` in **Import**. PocketHLE-Reborn extracts the game directly.
 
-Follow the prompts that apply to your file. PocketHLE skips choices it can
+Follow the prompts that apply to your file. PocketHLE-Reborn skips choices it can
 resolve automatically. You can cancel before installation.
 
 ```mermaid
@@ -189,7 +189,7 @@ flowchart TD
     N --> O
 ```
 
-For CAB imports, PocketHLE identifies the application by its declared name,
+For CAB imports, PocketHLE-Reborn identifies the application by its declared name,
 publisher and installation directory. The installer filename can change.
 Without a declared name, only an identical CAB matches.
 
@@ -262,7 +262,7 @@ This is separate from adding files to a folder.
 ## Manuals and video add-ons
 
 When a supported Windows installer bundles data CABs targeting the game's
-folder or its subfolders, PocketHLE installs them alongside the game. If an
+folder or its subfolders, PocketHLE-Reborn installs them alongside the game. If an
 older import is missing files, reimport the original installer and confirm the
 update. For example, this restores `movies\b.vsp` for **Strippoker II**.
 
@@ -272,7 +272,7 @@ registers their locations. For example, after importing the Manual and Video
 CABs for Age of Empires, open its launcher and choose **View Manual** or
 **View Intro Video**. Confirm the game's prompt to start the movie.
 
-When the guest has no file association, PocketHLE can open these local files
+When the guest has no file association, PocketHLE-Reborn can open these local files
 from the game through `ShellExecuteEx`.
 
 - **HTML help** (.htm or .html) opens in a basic offline reader. Tap blue
@@ -299,7 +299,7 @@ An EXE added to **Application Folder** can become the launch executable.
 Gizmondo SD Card additions use the game's writable card backing, which is
 shared by the guest's `\SD Card` and `\Storage Card` aliases.
 
-PocketHLE rejects unsafe archive paths and special files. It stages the files
+PocketHLE-Reborn rejects unsafe archive paths and special files. It stages the files
 before installation and rolls back changes if an operation fails.
 If recovery needs manual action, the error gives the retained recovery path.
 Additions are unavailable while a game is running or stopping.
@@ -457,7 +457,7 @@ images. Pocket PC applications use game bindings by default. For a virtual
 machine launched by a Pocket PC application, enable this on the launcher entry.
 The setting also applies to its child processes.
 
-PocketHLE keeps its reserved shortcuts. Direct input temporarily disables phone
+PocketHLE-Reborn keeps its reserved shortcuts. Direct input temporarily disables phone
 keypad mapping, action/P swaps, tilt and accelerometer remapping, and touch zone
 or grid mappings. Selecting another mode and relaunching restores its saved settings.
 The Pocket PC gamepad dead zone and ordinary pointer input remain available.
@@ -618,14 +618,14 @@ game controls. Desktop uses the host keyboard and pointer. Android accepts a
 physical keyboard, mouse, finger or stylus on the guest display. Finger and stylus
 contact use the guest's primary pointer. An external mouse also sends hover and
 right-button events. Desktop keeps
-Exit and Rotate in the layout, with fullscreen and snapshots in the PocketHLE
+Exit and Rotate in the layout, with fullscreen and snapshots in the PocketHLE-Reborn
 toolbar. Android keeps Menu, Full and Rotate in the layout and the snapshot
 controls in the physical corners.
 
 ## Image geometry and input
 
 The library card shows the main graphics API detected in the selected executable
-and its local libraries. Some compressed files hide their imports. PocketHLE can
+and its local libraries. Some compressed files hide their imports. PocketHLE-Reborn can
 read ordinal imports in supported UPX WinCE files (NRV2E-8) without changing the
 file. If detection fails, the card omits the label. See [graphics settings](OPTIONS.md#graphics)
 for the options that appear for each API.
@@ -636,7 +636,7 @@ first to see only matching sizes. Restart the game to apply the new dimensions.
 
 If the picture is sideways, press the rotation button during play (F7 on Desktop).
 Each press turns the image 90° clockwise and adjusts touch and directional input.
-PocketHLE remembers the angle for this game without changing its screen size.
+PocketHLE-Reborn remembers the angle for this game without changing its screen size.
 
 GLES internal resolution changes
 rendering density. These settings are independent, and input uses logical guest
@@ -685,7 +685,7 @@ a temporary presentation copy so dismissal reveals the original game image.
 
 Use the [Pocket PC game import steps](../README-DETAILED.md#using) on Desktop
 or Android. Keep the game's DLLs and resources with its executable. If asked,
-select the game's `.exe`. PocketHLE automatically uses its built-in interpreter
+select the game's `.exe`. PocketHLE-Reborn automatically uses its built-in interpreter
 for supported .NET Compact Framework games.
 Static metadata can identify System.Drawing, OpenGL ES, Direct3D Mobile and supported sensor use
 in **Information**. This indicates interface use, not host hardware availability.

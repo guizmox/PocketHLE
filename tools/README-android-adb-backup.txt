@@ -1,10 +1,10 @@
-PocketHLE - Android library rescue backup (no Python required)
+PocketHLE-Reborn - Android library rescue backup (no Python required)
 ============================================================
 
 Purpose
 -------
 Save the installed library before replacing an APK with a different signing key.
-The scripts NEVER uninstall PocketHLE, clear its data, or modify game saves.
+The scripts NEVER uninstall PocketHLE-Reborn, clear its data, or modify game saves.
 They stop the running app so the copy is consistent. Do not launch it again
 until the backup finishes. Keep the old installation if anything fails.
 
@@ -85,7 +85,7 @@ The tools check the games array and accept catalogue schemas 0, 1 and an
 omitted version. They check required game fields and reject duplicate IDs
 even if the case differs. A reserved marker at the root stops the export.
 A verified ZIP confirms archive integrity. Only a restore can confirm that
-PocketHLE accepts all game records and settings. Keep the original data until
+PocketHLE-Reborn accepts all game records and settings. Keep the original data until
 you have checked the restored library on another compatible installation.
 Linux and Python check ZIP CRCs; Windows reads back each archived file and
 compares SHA256 against the copied source. No physical-device validation was
@@ -96,8 +96,8 @@ performed for this package; Windows execution still needs a real Windows test.
 Keep a second copy of the verified ZIP before uninstalling anything.
 Only after successful backup, uninstall the old APK and install the new one.
 Copy the ZIP to the Android device (for example, its Downloads folder).
-Open PocketHLE and choose Restore library backup (ZIP), then select the ZIP.
-Do not restore it with adb backup/adb restore: this is PocketHLE's own ZIP format.
+Open PocketHLE-Reborn and choose Restore library backup (ZIP), then select the ZIP.
+Do not restore it with adb backup/adb restore: this is PocketHLE-Reborn's own ZIP format.
 
 Troubleshooting
 ---------------
@@ -108,7 +108,7 @@ Troubleshooting
   https://developer.android.com/studio/run/oem-usb
 - Linux permission denied: configure your distribution's Android USB/udev access.
 - package not debuggable: run-as cannot read that APK's data; direct pull or the
-  built-in PocketHLE backup must work before uninstalling.
+  built-in PocketHLE-Reborn backup must work before uninstalling.
 
 GitHub Actions artifact
 -----------------------

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a PocketHLE game with an ordered sequence of synthetic taps."""
+"""Run a PocketHLE-Reborn game with an ordered sequence of synthetic taps."""
 
 from __future__ import annotations
 
@@ -13,11 +13,11 @@ from pathlib import Path
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "AI/vision helper for PocketHLE: pass button coordinates selected "
+            "AI/vision helper for PocketHLE-Reborn: pass button coordinates selected "
             "by another program and capture the resulting framebuffer."
         )
     )
-    parser.add_argument("game", type=Path, help="PocketHLE .exe, .cab, .zip, or .rar")
+    parser.add_argument("game", type=Path, help="PocketHLE-Reborn .exe, .cab, .zip, or .rar")
     parser.add_argument(
         "--cpu", choices=("unicorn", "mips", "stub"), default="unicorn",
         help="CPU backend: unicorn for ARM, mips for MIPS, or stub",
@@ -110,7 +110,7 @@ def main() -> int:
     if args.dry_run:
         return 0
     if not args.pockethle.exists():
-        print(f"error: PocketHLE binary not found: {args.pockethle}", file=sys.stderr)
+        print(f"error: PocketHLE-Reborn binary not found: {args.pockethle}", file=sys.stderr)
         print("build it with: cargo build --release -p pocket-cli --features unicorn", file=sys.stderr)
         return 2
     return subprocess.run(command, check=False).returncode

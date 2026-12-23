@@ -1,5 +1,5 @@
 #![allow(clippy::chunks_exact_to_as_chunks)]
-//! Linux command-line frontend for PocketHLE.
+//! Linux command-line frontend for PocketHLE-Reborn.
 
 use std::path::PathBuf;
 
@@ -191,7 +191,7 @@ enum Command {
         #[arg(long, value_name = "ADDR=HEX")]
         patch: Vec<String>,
         /// Add an instruction-level breakpoint at the given guest VA.
-        /// When the CPU reaches it, PocketHLE dumps the full register
+        /// When the CPU reaches it, PocketHLE-Reborn dumps the full register
         /// state and halts. Used to diagnose where unexpected control
         /// flow comes from. May be passed multiple times.
         #[arg(long, value_name = "VA")]

@@ -1,6 +1,6 @@
 # Windows CE 3 ARM MFC bridge
 
-PocketHLE implements the supported `mfcce300.dll` surface in
+PocketHLE-Reborn implements the supported `mfcce300.dll` surface in
 `crates/pocket-winceapi/src/mfc/`. Desktop and Android use this same bridge,
 guest heap, VFS, USER, GDI, scheduler and snapshot implementation. Application
 objects remain ARM guest objects; the bridge does not replace their methods

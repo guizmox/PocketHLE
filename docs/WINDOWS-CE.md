@@ -1,6 +1,6 @@
 # Windows CE images
 
-PocketHLE runs ARM applications and Explorer from extracted Windows CE
+PocketHLE-Reborn runs ARM applications and Explorer from extracted Windows CE
 filesystems. The launcher offers profiles for CE 2.11, 3, 4, 5 and 6.
 It provides the kernel and API behavior through emulation
 and loads selected DLLs from the image. Supply an extracted filesystem to
@@ -20,7 +20,7 @@ The native dialog also uses `commctrl.dll` and, on CE 6, `udp2tcp.exe`.
 2. Select the CE version of the original device. An app's minimum CE
    version can differ from the version installed on that device.
 3. Choose Explorer for the desktop, or select an application to launch
-   directly. PocketHLE suggests Explorer when available.
+   directly. PocketHLE-Reborn suggests Explorer when available.
 4. Open the entry in **Windows CE**. To change the startup program, use
    **Switch Launch Executable**. To change the CE profile, use **Settings**.
 
@@ -29,7 +29,7 @@ Explorer's companion files. Import validates the image and launch target
 but cannot check every file an application might need. For a larger backup,
 the importer uses the filesystem subtree.
 
-On CE 2.11 and 3, if the default Programs folder is missing, PocketHLE
+On CE 2.11 and 3, if the default Programs folder is missing, PocketHLE-Reborn
 can populate it in the private overlay from executable shortcuts already
 present in `Windows`. Keep the original directory layout when it is
 available.
@@ -45,7 +45,7 @@ Wait for a copy to finish or cancel it before taking a device snapshot.
 Each import creates a separate device, even when it uses the same ZIP.
 Applications and their children share that device's overlay and registry.
 The image's hives seed a new device on its first launch. A supported flat
-`default.fdf` can seed a device with no hives. PocketHLE logs a warning and
+`default.fdf` can seed a device with no hives. PocketHLE-Reborn logs a warning and
 continues with defaults when it encounters an unrecognized flat registry format.
 Later edits and deletions persist. Library backups include the device's files.
 
@@ -106,11 +106,11 @@ WinINet carries application HTTP and HTTPS through Windows WinHTTP or the
 Android Java provider. The stock Linux frontend has no WinINet HTTP provider.
 Internet Explorer uses the supplied browser engine to
 render pages, so site compatibility depends on the image as well as the host
-connection. When the image supplies MSHTML, SHDOCVW and URLMON, PocketHLE
+connection. When the image supplies MSHTML, SHDOCVW and URLMON, PocketHLE-Reborn
 fills missing HTTP and HTTPS document-view registrations in the private
 registry and preserves existing values.
 
-Asynchronous WinINet sends can overlap. PocketHLE delivers completion
+Asynchronous WinINet sends can overlap. PocketHLE-Reborn delivers completion
 callbacks on the thread that sent each request, even if another thread
 opened its handle. The guest application controls how many requests it
 starts. On Windows, WinHTTP can negotiate HTTP/2 for HTTPS GET and HEAD

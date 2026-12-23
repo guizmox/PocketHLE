@@ -1,8 +1,8 @@
-# Preview: .\clean-cab-aliases.ps1 -LibraryRoot "$env:USERPROFILE\Documents\PocketHLE"
-# Apply:   .\clean-cab-aliases.ps1 -LibraryRoot "$env:USERPROFILE\Documents\PocketHLE" -Apply
+# Preview: .\clean-cab-aliases.ps1 -LibraryRoot "$env:USERPROFILE\Documents\PocketHLE-Reborn"
+# Apply:   .\clean-cab-aliases.ps1 -LibraryRoot "$env:USERPROFILE\Documents\PocketHLE-Reborn" -Apply
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [string]$LibraryRoot = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PocketHLE'),
+    [string]$LibraryRoot = (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PocketHLE-Reborn'),
     [switch]$Apply
 )
 

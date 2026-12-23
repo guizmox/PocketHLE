@@ -37,7 +37,7 @@ You can leave the ZIP compressed and the VHD unmounted.
 | --- | --- |
 | Collection ZIP | Each playable `GZGA######` folder becomes a separate game. A single enclosing folder is fine. Only files inside each game folder are copied. |
 | Demo card ZIP with `autorun.exe` and `multiboot.hog` at the root | Choose **Keep launcher** for the original card menu and shared files. Choose **Separate games** for individual library entries, settings and saves. |
-| Fixed VHD image | PocketHLE imports the whole card as one entry and keeps its launcher. The suggested name comes from the image filename. The original image stays unchanged. |
+| Fixed VHD image | PocketHLE-Reborn imports the whole card as one entry and keeps its launcher. The suggested name comes from the image filename. The original image stays unchanged. |
 
 If games share files, choose **Keep launcher** when prompted. Confirm or
 edit the name for each entry, then open it in **Gizmondo**.
@@ -281,7 +281,7 @@ such as `Flash Disk2/disk2/GTShell.exe` prevents detection.
 ### Import and launch GTShell
 
 1. Choose **Import** in the library and select the profile ZIP.
-2. Check that PocketHLE identifies a **Gizmondo GTShell profile**. Confirm
+2. Check that PocketHLE-Reborn identifies a **Gizmondo GTShell profile**. Confirm
    or edit the name. The suggested
    name includes the version when available, for example **GTShell - 1.3.0015**.
    Otherwise it is **GTShell**.
@@ -301,7 +301,7 @@ Use **Add/Replace Data → Windows** for missing Windows files. Select **Merge**
 if prompted to keep unrelated files. Restart the profile from the library
 to load the changes. For the browser, continue with [GPS & Web Services](#gps--web-services).
 
-PocketHLE exposes the imported `extracted/Windows/` files and the writable
+PocketHLE-Reborn exposes the imported `extracted/Windows/` files and the writable
 `saves/windows/` files through the same guest volume, `\Windows\`. The
 writable copy takes precedence.
 Reimporting refreshes the generated name and keeps a title you set manually.
@@ -311,7 +311,7 @@ the updated profile normally and create a fresh snapshot.
 ### Using the Windows CE desktop
 
 The taskbar battery shortcut uses the native `power.cpl` when present.
-Otherwise PocketHLE supplies a Power page showing the available battery and
+Otherwise PocketHLE-Reborn supplies a Power page showing the available battery and
 external power status.
 
 **Start → Programs** uses the Programs folder defined by the device registry.
@@ -358,7 +358,7 @@ For cards with an `autorun.exe` launcher, keep it at the root of the
 GTShell's **Games** entry opens that launcher.
 
 On Desktop and Android, select **Import SD Card (ZIP or VHD image)…** in the GTShell launch
-dialog to install a ZIP or a fixed FAT VHD. After confirmation, PocketHLE
+dialog to install a ZIP or a fixed FAT VHD. After confirmation, PocketHLE-Reborn
 extracts the card into `saves/cards/sd-card/` and uses that directory as
 the entire card for this profile. A ZIP can wrap an `autorun.exe` or
 `application.exe` in a single folder. Importing another card replaces the
@@ -389,9 +389,9 @@ ZIP a different filename to create another profile.
 ### GPS & Web Services
 
 Install the [browser files](#windows-files-to-copy) first. On launch,
-PocketHLE reads missing browser settings from the registry file.
+PocketHLE-Reborn reads missing browser settings from the registry file.
 
-Start the profile from the library so PocketHLE can reserve the ROM address
+Start the profile from the library so PocketHLE-Reborn can reserve the ROM address
 ranges before launching GTShell. Enable **GPRS/data** in **Gizmondo Options**
 and use **SIM Emulation** if there is no host modem. Enter the MyGiz
 origin in **Server origin**. Opening **GPS & Web Services** requests
@@ -430,7 +430,7 @@ GTShell interprets a form action ending in `.jpg` as a wallpaper download.
 
 ### GTShell launch options
 
-Opening an imported GTShell profile shows its options before launch. PocketHLE
+Opening an imported GTShell profile shows its options before launch. PocketHLE-Reborn
 saves the settings with that profile. On desktop and Android, use the D-pad or
 left stick to move between controls, left and right to adjust signal quality,
 the bottom face button to activate the focused control and the right face
@@ -440,14 +440,14 @@ button to go back.
 | --- | --- |
 | **SIM Emulation** | Enable to use a virtual unlocked SIM with a simulated operator and signal. The default operator is **PocketHLE-Telecom** and signal quality starts at **50%**. Adjust both in the same dialog. The data indicator follows **GPRS/data**. |
 | **Server origin** | The default is the VPS used for Colors. Enter an HTTPS origin such as `https://my-server.example` to replace it. To use the original addresses, turn off both MyGiz options and clear the field. |
-| **Send registration to this server** | On for new profiles. Profiles saved before this option was introduced keep it off until enabled. PocketHLE forwards the wizard's encoded registration packet to the configured HTTPS or local loopback server. |
+| **Send registration to this server** | On for new profiles. Profiles saved before this option was introduced keep it off until enabled. PocketHLE-Reborn forwards the wizard's encoded registration packet to the configured HTTPS or local loopback server. |
 | **Enable SmartAdds** | On by default. Launch once to choose a language if the profile is new. SmartAdds uses **GPRS/data** and the configured server’s catalogue. |
-| **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE build. |
+| **Import up to 100 SMS** | Select an SMS Backup & Restore XML export on Android or desktop. The import selects the 100 newest received and sent SMS and adds them to GTShell's Inbox and Sent folders. The Messaging counter shows unread SMS. Reimport the same XML to repair the read status of messages written by an older PocketHLE-Reborn build. |
 | **Import SD Card (ZIP or VHD image)…** | Select a ZIP or fixed FAT VHD. Confirm replacement before the import removes any existing files or saves on the card. |
 
 With **SIM Emulation** enabled, you can edit the SIM number in the launch
 dialog. Enter up to 14 characters, including an optional leading `+`.
-The default is `+12025550101`. PocketHLE keeps the simulated IMSI in the
+The default is `+12025550101`. PocketHLE-Reborn keeps the simulated IMSI in the
 profile settings, with a default of `001010000000001`.
 
 To use a real SIM, enable **Telephony (PAL1)** in **Gizmondo Options** and turn
@@ -491,11 +491,11 @@ per-device delivery. Entries with empty `coupon` and `link` attributes
 still support saving the video. The separate MyGiz server README covers
 catalogue setup and feedback.
 
-PocketHLE generates and saves a 15-digit virtual IMEI for each GTShell
+PocketHLE-Reborn generates and saves a 15-digit virtual IMEI for each GTShell
 profile. GTShell shows it under **Settings → Device info → Terminal ID**
 in simulated and host radio modes. The native registration packet stores the
 numeric IMEI in eight little-endian bytes. MyGiz displays those bytes as the
-hexadecimal **Device ID**. PocketHLE uses exactly that same string as the
+hexadecimal **Device ID**. PocketHLE-Reborn uses exactly that same string as the
 **TerminalID** in SmartAdds catalogue and feedback requests to the configured
 private server. GTShell batches feedback with its catalogue refresh. It can
 write `TerminalID="0"` into the local `sa_feedback.xml`. To verify delivery
@@ -548,19 +548,19 @@ the guest radio for the current session. Allow about five seconds for the
 original firmware to bring the configured host or simulated radio back.
 
 When GTShell enables **Power off** in that menu, confirming it closes the
-current PocketHLE session and returns to the library.
+current PocketHLE-Reborn session and returns to the library.
 
 #### Send a real SMS
 
 Compose the message and choose its recipient in GTShell. Choose **Send**
-and confirm the number and text in PocketHLE's dialog. PocketHLE closes the
+and confirm the number and text in PocketHLE-Reborn's dialog. PocketHLE-Reborn closes the
 dialog and submits the message in the background. After the host reports
-success, PocketHLE signals the original PAL1 submission event so GTShell can
+success, PocketHLE-Reborn signals the original PAL1 submission event so GTShell can
 display its confirmation and save the message in **Sent**. Cancelling dismisses
 the prompt without submitting. The confirmation reflects submission to the
 modem, and delivery to the recipient is a separate event.
 
-- Android sends using the default SMS subscription, with PocketHLE's
+- Android sends using the default SMS subscription, with PocketHLE-Reborn's
   **Send SMS** permission granted and an SMS-capable SIM in service. If
   sending fails after confirmation, `adb logcat -d -s PocketHLE-SMS` shows
   whether Android refused the request, returned a send error code, or failed
@@ -568,7 +568,7 @@ modem, and delivery to the recipient is a separate event.
 - Linux sends using the selected modem's ModemManager Messaging interface
   and system D-Bus permissions.
 - Windows requires a compatible SMS-capable WWAN device and privileged
-  access to the Windows SMS API. The adapter can deny access to PocketHLE.
+  access to the Windows SMS API. The adapter can deny access to PocketHLE-Reborn.
 
 Simulated radio rejects ordinary SMS immediately. Sending a real SMS requires
 an available host modem and Flight Mode turned off. Sending does not change

@@ -1,4 +1,4 @@
-# PocketHLE shaders
+# PocketHLE-Reborn shaders
 
 See [shader controls](../../docs/OPTIONS.md#shaders) for import, live tuning and removal.
 Use trusted files. Size limits cannot guarantee GPU cost or driver behavior.
@@ -15,11 +15,11 @@ hyphens. Avoid a leading space.
 | SoftGlow.glsl | Headlights, neon and bright effects | A short halo around highlights. Bright text also glows. |
 | PocketLCD.glsl | Nearest | A three-pixel display mask at 2× and below, blending into a source-aligned grid at 3× and above. |
 
-## PocketHLE effects
+## PocketHLE-Reborn effects
 
 A `.glsl` effect supplies one function. Use ASCII code and optional `//`
 comments. Avoid nested blocks, loops, arrays, directives, includes,
-extra uniforms and discard. PocketHLE supplies the GL version and entry point.
+extra uniforms and discard. PocketHLE-Reborn supplies the GL version and entry point.
 
 ```glsl
 vec3 pocketEffect(vec3 color, vec2 uv, vec2 texel) {
@@ -33,11 +33,11 @@ size. Use `texture(u_frame, uv)` for extra samples. That texture includes any
 SMAA or xBRZ preprocessing, before the final spatial reconstruction.
 The display clamps RGB, preserves alpha and draws host controls separately.
 
-Use `float z = pocketDepth(uv);` inside a PocketHLE effect to read raw
+Use `float z = pocketDepth(uv);` inside a PocketHLE-Reborn effect to read raw
 [window depth](../../docs/GPU.md#optional-window-depth) in [0, 1]. The helper
 samples the nearest texel, clamps at the edges and handles the vertical flip.
 Depth can be nonlinear, cleared or overwritten by the HUD. If the linked
-effect reads depth, PocketHLE skips the entire effect on frames without it.
+effect reads depth, PocketHLE-Reborn skips the entire effect on frames without it.
 
 ## Libretro GLSL
 
@@ -79,7 +79,7 @@ current pass. All dimensions use game orientation.
 See [display memory and rendering](../../docs/GPU.md#display-size-and-filters).
 
 Declare up to 32 float controls with `#pragma parameter ID "Label" default min max step`
-and a matching uniform under `PARAMETER_UNIFORM`. PocketHLE reads these
+and a matching uniform under `PARAMETER_UNIFORM`. PocketHLE-Reborn reads these
 declarations for the controls and leaves blank lines in their place before
 compilation. Exported sources retain the declarations. IDs cannot reuse the
 sampler, counter, direction or size uniforms above, `u_windowDepth`, `u_origin`, `u_dx`
@@ -102,7 +102,7 @@ nothing changes, or move both closer to 1 if most of the picture is hazy.
 Reverse their order for reversed depth. Equal values give a hard threshold.
 These are raw window values. Menus and HUDs can share the depth behind them.
 
-This preset uses a PocketHLE extension to Libretro GLSL. Any pass may declare
+This preset uses a PocketHLE-Reborn extension to Libretro GLSL. Any pass may declare
 `uniform sampler2D u_windowDepth;` (use `highp` on ES) alongside `Texture`.
 It always samples the original window with GL row order. Flip Y once when
 mapping top-down image coordinates. If any pass reads depth, the entire

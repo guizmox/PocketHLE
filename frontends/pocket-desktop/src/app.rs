@@ -2211,13 +2211,13 @@ impl PocketLauncher {
                 );
                 crate::controller_ui::hyperlink_to(
                     ui,
-                    "Repository before the rename",
-                    "https://github.com/guizmox/PocketHLE",
+                    "Original PocketHLE project — j92580498-max",
+                    "https://github.com/j92580498-max/PocketHLE",
                 );
                 crate::controller_ui::hyperlink_to(
                     ui,
-                    "Original project — j92580498-max",
-                    "https://github.com/j92580498-max/PocketHLE",
+                    "Former repository of the Reborn fork",
+                    "https://github.com/guizmox/PocketHLE",
                 );
                 crate::controller_ui::hyperlink_to(
                     ui,
@@ -3707,7 +3707,7 @@ impl PocketLauncher {
                 crate::controller_ui::checkbox(ui, &mut draft.show_ips, "");
                 ui.end_row();
                 ui.label("Show CPU/GPU/RAM usage")
-                    .on_hover_text("Shows PocketHLE CPU and resident RAM usage plus system GPU load at the top left. GPU shows N/A when unavailable. Applies on next launch.");
+                    .on_hover_text("Shows PocketHLE-Reborn CPU and resident RAM usage plus system GPU load at the top left. GPU shows N/A when unavailable. Applies on next launch.");
                 crate::controller_ui::checkbox(ui, &mut draft.show_cpu_gpu, "");
                 ui.end_row();
                 ui.label("Experimental VFP fast mode")

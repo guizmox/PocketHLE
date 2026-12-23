@@ -297,7 +297,7 @@ URL path. HTTP and HTTPS use the host provider described in
 ## Shell, windows and waits
 
 Some ARM applications register a callback adapter on the active stack
-using `DWL_DLGPROC` or `GWL_WNDPROC`. On an execute fault, PocketHLE can
+using `DWL_DLGPROC` or `GWL_WNDPROC`. On an execute fault, PocketHLE-Reborn can
 interpret the two literal loads that supply the object pointer and branch
 to an executable procedure. It checks the current HWND, stack bounds,
 instruction sequence and target permissions on every use. Stack pages

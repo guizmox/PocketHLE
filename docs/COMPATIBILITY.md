@@ -17,7 +17,7 @@ These settings describe individual builds and do not guarantee playability.
 Other versions may need different settings.
 
 - **Orientation** is the guest layout before rotation. A portrait game can appear in landscape after rotation.
-- **Resolution** is the screen size the game sees before rotation. **Auto** lets PocketHLE choose it.
+- **Resolution** is the screen size the game sees before rotation. **Auto** lets PocketHLE-Reborn choose it.
 - **Rotation** turns the displayed picture clockwise (CW) or counterclockwise (CCW).
 - **FPS limit** is the configured cap. **Default** uses the emulator-wide setting.
 - **OpenGL ES profile** lists the selected GPU profile. A dash (—) means no profile was specified.

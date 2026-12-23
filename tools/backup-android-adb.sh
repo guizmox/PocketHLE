@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create a PocketHLE restore ZIP. Never uninstall or alter app data.
+# Create a PocketHLE-Reborn restore ZIP. Never uninstall or alter app data.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 export PATH="$script_dir/platform-tools:$script_dir:$PATH"
@@ -19,10 +19,10 @@ trap finish EXIT
 output=${1:-"PocketHLE-backup-$(date +%Y%m%d-%H%M%S).zip"}
 serial=${2:-}
 cat <<'INTRO'
-PocketHLE - Android library rescue backup
+PocketHLE-Reborn - Android library rescue backup
 ----------------------------------------
 This saves your games, settings and saves to a ZIP on this computer.
-It NEVER uninstalls PocketHLE or modifies its library.
+It NEVER uninstalls PocketHLE-Reborn or modifies its library.
 
 Before starting:
   - Install Android Platform Tools (adb), zip, unzip, tar and either Python 3.9+ or jq.
@@ -49,7 +49,7 @@ To enable ADB / USB debugging on the phone or handheld:
   6. If ADB says unauthorized, check that authorization prompt on the device.
 Official guide: https://developer.android.com/studio/debug/dev-options
 
-Do NOT uninstall PocketHLE until this script reports "Verified backup".
+Do NOT uninstall PocketHLE-Reborn until this script reports "Verified backup".
 INTRO
 for command in adb zip unzip tar find grep; do
     command -v "$command" >/dev/null || { echo "Missing command: $command" >&2; exit 1; }
@@ -73,7 +73,7 @@ adb_cmd=(adb)
 fail() { echo "$* KEEP THE APP INSTALLED." >&2; exit 1; }
 echo "[1/4] Checking the ADB connection..."
 "${adb_cmd[@]}" get-state
-echo "[2/4] Stopping PocketHLE and copying its library (large libraries may take a while)..."
+echo "[2/4] Stopping PocketHLE-Reborn and copying its library (large libraries may take a while)..."
 "${adb_cmd[@]}" shell am force-stop com.pockethle.app
 library="$scratch/library"
 external=/sdcard/Android/data/com.pockethle.app/files/library
@@ -129,6 +129,6 @@ unzip -Z1 "$scratch/backup.zip" | grep -Fx 'library.json' >/dev/null || fail 'Mi
 ln -T -- "$scratch/backup.zip" "$output" || fail 'Cannot publish ZIP (destination already exists?).'
 echo "Verified backup: $output"
 echo 'Keep a separate copy of this ZIP before uninstalling anything.'
-echo 'After installing the new APK, use PocketHLE: Restore library backup (ZIP).'
+echo 'After installing the new APK, use PocketHLE-Reborn: Restore library backup (ZIP).'
 echo 'If ADB reports unauthorized, unlock the device and allow USB debugging.'
 

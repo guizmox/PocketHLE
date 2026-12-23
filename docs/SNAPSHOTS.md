@@ -230,7 +230,7 @@ when the API supports duplication.
 ## Section objects and mapped views
 
 A section can stay alive through a mapped view after the guest closes its
-section handle. PocketHLE captures each section of the saved process once and
+section handle. PocketHLE-Reborn captures each section of the saved process once and
 records its handle aliases, name and views. Views retain their exact guest
 address, file offset, length and protection. If a view alone retains the
 original file description, the VFS encodes a private description and releases
@@ -242,7 +242,7 @@ WinCE section. Restore reopens the original mounted file with its saved share
 contract or recreates an anonymous allocation. Each restored view and ordinary
 file access share that backing. The restore checks the path and size of mapped
 files and checks the contents of read-only sections. A successful restore
-rewinds the captured byte range of writable mapped files on disk. PocketHLE
+rewinds the captured byte range of writable mapped files on disk. PocketHLE-Reborn
 copies these bytes after validating and rebuilding the rest of the session.
 The capture budget for section backing bytes is 256 MiB.
 

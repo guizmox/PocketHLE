@@ -94,7 +94,7 @@ pub fn import_zip(root: &Path, path: &Path) -> anyhow::Result<String> {
         .find(|s| valid_name(s) && (zip.len() == 1 || !s.to_ascii_lowercase().ends_with(".glsl")))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "Select a PocketHLE shader or graphics pack ZIP. Extract other archives first."
+                "Select a PocketHLE-Reborn shader or graphics pack ZIP. Extract other archives first."
             )
         })?
         .to_owned();
@@ -356,7 +356,7 @@ pub fn validate_effect(bytes: &[u8]) -> Result<String, String> {
         .map(|line| line.split("//").next().unwrap_or(""))
         .collect::<Vec<_>>()
         .join("\n");
-    let invalid = "PocketHLE .glsl files need one pocketEffect function. For Libretro, select the .glslp preset.";
+    let invalid = "PocketHLE-Reborn .glsl files need one pocketEffect function. For Libretro, select the .glslp preset.";
     let (header, body) = code.split_once('{').ok_or(invalid)?;
     let body = body.trim_end().strip_suffix('}').ok_or(invalid)?;
     if !code.is_ascii()

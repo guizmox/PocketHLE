@@ -193,7 +193,7 @@ impl Preset {
             .ok_or("Missing or invalid pass count (shaders). Choose a Libretro .glslp preset.")?;
         if !(1..=MAX_PASSES).contains(&count) {
             return Err(format!(
-                "Preset requests {count} passes. PocketHLE supports 1 to {MAX_PASSES}."
+                "Preset requests {count} passes. PocketHLE-Reborn supports 1 to {MAX_PASSES}."
             ));
         }
         let mut passes = Vec::new();
