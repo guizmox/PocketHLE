@@ -60,7 +60,7 @@ fn button(ui: &mut Ui, action: Action, state: &State<'_>, width: f32) -> bool {
         PocketPc => "PocketPC".into(),
         Gizmondo => "Gizmondo".into(),
         Upscale => "Upscale ×2".into(),
-        Shaders => "Shaders".into(),
+        Shaders => "Shaders (F3)".into(),
         Filter => format!("Scaling Filter (F9)\n{}", state.filter),
         Rotation => format!("Rotation: {}° (F7)", state.rotation),
         Fullscreen => "Fullscreen (F12)".into(),
@@ -120,6 +120,8 @@ fn button(ui: &mut Ui, action: Action, state: &State<'_>, width: f32) -> bool {
                 response.on_hover_text("Save a ZIP backup of the library; stop the game first")
             }
             Restore => response.on_hover_text("Restore a ZIP library backup; stop the game first"),
+            Shaders => response
+                .on_hover_text("Click to open Shaders. Press F3 to toggle the display shader."),
             Filter => response.on_hover_text(format!(
                 "{}\nActivate to select the next scaling filter",
                 state.filter_help
@@ -211,7 +213,11 @@ pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
                     "GAME LIBRARY",
                     &[
                         &[Library, Import],
-                        if state.resume { &[Resume] } else { &[Backup, Restore] },
+                        if state.resume {
+                            &[Resume]
+                        } else {
+                            &[Backup, Restore]
+                        },
                     ],
                     80.0,
                     state,
@@ -375,7 +381,7 @@ mod tests {
             "Upscale ×2",
             "Scaling Filter (F9)\nReconstruction",
             "Rotation: 270° (F7)",
-            "Shaders",
+            "Shaders (F3)",
             "Fullscreen (F12)",
             "Screenshot (F10)",
             "Record video (F11)",
@@ -386,7 +392,12 @@ mod tests {
             .map(|label| text_rect(&output.shapes, label))
             .collect();
         for (i, rect) in rects.iter().enumerate() {
-            assert!(rect.height() <= 32., "{} uses more than two lines: {:?}", labels[i], rect);
+            assert!(
+                rect.height() <= 32.,
+                "{} uses more than two lines: {:?}",
+                labels[i],
+                rect
+            );
             for (j, other) in rects.iter().enumerate().skip(i + 1) {
                 assert!(
                     !rect.intersects(*other),
@@ -428,7 +439,7 @@ mod tests {
             ("Scaling Filter (F9)\nReconstruction", Action::Filter),
             ("Save Snapshot (F5)", Action::SaveSnapshot),
             ("Restore Snapshot (F6)", Action::RestoreSnapshot),
-            ("Shaders", Action::Shaders),
+            ("Shaders (F3)", Action::Shaders),
             ("About", Action::About),
         ] {
             let rect = text_rect(&output.shapes, label);
@@ -454,7 +465,10 @@ mod tests {
             text_rect(&library.shapes, "Page control").top(),
             text_rect(&running.shapes, "Page control").top()
         );
-        assert_eq!(click(&ctx, &mut nav, &state, resume.center()), Some(Action::Resume));
+        assert_eq!(
+            click(&ctx, &mut nav, &state, resume.center()),
+            Some(Action::Resume)
+        );
     }
 
     #[test]
