@@ -4,18 +4,6 @@ use super::*;
 use crate::guest_callbacks::{self, Frame, WINCE};
 use pocket_kernel::shell_menu::{Action, MenuCallback, MenuPaint, TrackingMenu, TRACKING_HANDLE};
 
-fn restore_call(ctx: &mut CallCtx<'_>, frame: GuestCallFrame) -> Result<(), KernelError> {
-    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(frame.args)
-    {
-        ctx.cpu.write_reg(reg, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-    Ok(())
-}
-
 fn callback(
     ctx: &mut CallCtx<'_>,
     message: u32,
@@ -65,7 +53,7 @@ fn finish(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError>
     ctx.kernel.gdi.shell_menus.measurements.clear();
     ctx.kernel.gdi.shell_menus.bars.remove(&TRACKING_HANDLE);
     ctx.kernel.framebuffer.mark_dirty();
-    restore_call(ctx, t.frame)?;
+    restore_modal_frame(ctx, t.frame)?;
     if result != 0 && t.flags & (0x100 | 0x80) == 0 {
         ctx.kernel
             .posted_messages
@@ -485,13 +473,7 @@ pub(super) fn track(ctx: &mut CallCtx<'_>, ex: bool) -> Result<DispatchOutcome, 
     if let Some(outcome) = prepare_paint(ctx)? {
         return Ok(outcome);
     }
-    if let Some(outcome) = wait_display_until(
-        ctx,
-        std::time::Instant::now() + std::time::Duration::from_millis(1),
-    )? {
-        return Ok(outcome);
-    }
-    Ok(DispatchOutcome::JumpTo(thunk))
+    retry_modal_call(ctx)
 }
 
 #[cfg(test)]

@@ -87,10 +87,7 @@ pub(super) fn resolve_graph_export(
     let Some(path) = graph.paths.get(&base).cloned() else {
         return Ok(None);
     };
-    let target_key = match &target.binding {
-        pocket_pe::ImportBinding::Name(n) => n.clone(),
-        pocket_pe::ImportBinding::Ordinal(o) => format!("#{o}"),
-    };
+    let target_key = module_export_key(&target.binding);
     // HLE exports already published by the common import builder are providers,
     // not native DLLs to execute. No missing function is replaced by a success thunk.
     let system = runtime_hle_dll(&target.dll) && ctx.kernel.module_by_name(&target.dll).is_none();
@@ -140,15 +137,7 @@ pub(super) fn resolve_graph_export(
                 })
                 .map(|m| m.base);
             if let Some(dependency) = dependency {
-                let m = ctx
-                    .kernel
-                    .modules
-                    .iter_mut()
-                    .find(|m| m.base == base)
-                    .unwrap();
-                if !m.dependencies.contains(&dependency) {
-                    m.dependencies.push(dependency);
-                }
+                record_dependency(ctx.kernel, base, dependency);
             }
         }
         address
@@ -174,16 +163,8 @@ pub(super) fn resolve_graph_export(
             return Ok(None);
         }
         let address = resolve_graph_export(ctx, graph, dependency, &target_key, seen)?;
-        if address.is_some() {
-            let owner = ctx
-                .kernel
-                .modules
-                .iter_mut()
-                .find(|m| m.base == base)
-                .unwrap();
-            if dependency != base && !owner.dependencies.contains(&dependency) {
-                owner.dependencies.push(dependency);
-            }
+        if address.is_some() && dependency != base {
+            record_dependency(ctx.kernel, base, dependency);
         }
         address
     };

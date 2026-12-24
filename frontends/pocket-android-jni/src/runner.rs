@@ -679,7 +679,11 @@ impl process::Host for SessionHook {
             error: &mut self.runtime_error,
             failure: &self.state.session_error,
             exit: &mut self.startup_exit,
-            launched_child: self.launched_child,
+            launched_child: &mut self.launched_child,
+            #[cfg(feature = "unicorn")]
+            synchronous_launch: Some(&mut self.snapshots.synchronous_launch),
+            #[cfg(not(feature = "unicorn"))]
+            synchronous_launch: None,
             has_image: self.frames.has_image(),
         }
     }
@@ -1074,21 +1078,6 @@ impl SessionHook {
         }
     }
 
-    fn run_pending_child(&mut self, state: &mut KernelState) {
-        #[cfg(feature = "unicorn")]
-        let deferred = Some(&mut self.snapshots.synchronous_launch);
-        #[cfg(not(feature = "unicorn"))]
-        let deferred = None;
-        let Some(request) =
-            pocket_session::launch::child::take_pending(state, &mut self.launched_child, deferred)
-        else {
-            return;
-        };
-        let parent = self.pid;
-        let foreground = self.foreground.clone();
-        pocket_session::launch::child::dispatch(self, state, request, parent, foreground);
-    }
-
     fn finish_children(&mut self) {
         child_jobs::finish(&mut self.children, &self.stop_all);
     }
@@ -1170,10 +1159,7 @@ impl FrameHook for SessionHook {
         pocket_session::snapshot::on_checkpoint(self, cpu, process, point);
     }
     fn on_frame(&mut self, kernel: &mut KernelState) -> FrameAction {
-        let ce_environment = self
-            .ce_environment
-            .clone()
-            .filter(|environment| environment.active_for(self.pid, kernel));
+        let ce_environment = process::frame_environment(self, kernel);
 
         if self.foreground.load(Ordering::Acquire) == self.pid {
             self.state.visual.set_cursor(kernel.controls.cursor_handle);
@@ -1183,10 +1169,8 @@ impl FrameHook for SessionHook {
         self.reap_children();
         let mut ce_input = std::collections::VecDeque::new();
         let mut stop_requested = self.stop_all.load(Ordering::Acquire);
-        let focus = self.foreground.load(Ordering::Acquire);
-        let active = ce_environment
-            .as_ref()
-            .map_or(focus == self.pid, |env| env.pumps_input(self.pid, focus));
+        let active =
+            process::pumps_frame_input(ce_environment.as_ref(), self.pid, &self.foreground);
         if !self.input_disconnected && active {
             let status = winceapi::system_media_status();
             let media_active = status.is_some();
@@ -1259,7 +1243,7 @@ impl FrameHook for SessionHook {
             self.stop_all.store(true, Ordering::Release);
         }
         if !stop_requested {
-            self.run_pending_child(kernel);
+            process::run_pending_child(self, kernel);
         }
         stop_requested |= self.stop_all.load(Ordering::Acquire);
 

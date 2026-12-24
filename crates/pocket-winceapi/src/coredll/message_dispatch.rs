@@ -2,6 +2,46 @@
 
 use super::*;
 
+/// A four-argument window procedure returns to the current thunk. The caller
+/// owns stack adjustment and must save its continuation before entry.
+pub(super) fn prepare_window_callback(
+    cpu: &mut dyn pocket_cpu::Cpu,
+    thunk: u32,
+    args: [u32; 4],
+) -> Result<(), KernelError> {
+    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
+        .into_iter()
+        .zip(args)
+    {
+        cpu.write_reg(reg, value)?;
+    }
+    cpu.write_reg(ArmReg::Lr, thunk)?;
+    Ok(())
+}
+
+/// Both modal and regular pumps must give native controls first refusal.
+/// The modal flag selects the correct continuation if guest code runs.
+pub(super) fn dispatch_control_message(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+    modal: bool,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    if message == common_controls::CHANGE {
+        if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wp, lp, modal)? {
+            return Ok(Some(outcome));
+        }
+    }
+    if message == updown::CHANGE {
+        if let Some(outcome) = updown::dispatch(ctx, hwnd, message, wp, lp, modal)? {
+            return Ok(Some(outcome));
+        }
+    }
+    tab_control::dispatch(ctx, hwnd, message, wp, modal)
+}
+
 /// `BOOL PostMessageW(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)`
 ///
 /// Unlike `SendMessageW` this must not run the window procedure
@@ -401,18 +441,7 @@ pub(super) fn dispatch_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     if message == LIST_SELECTION_NOTIFY {
         return list_selection_notification(ctx, hwnd, wparam, lparam);
     }
-    if message == common_controls::CHANGE {
-        if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wparam, lparam, false)?
-        {
-            return Ok(outcome);
-        }
-    }
-    if message == updown::CHANGE {
-        if let Some(outcome) = updown::dispatch(ctx, hwnd, message, wparam, lparam, false)? {
-            return Ok(outcome);
-        }
-    }
-    if let Some(outcome) = tab_control::dispatch(ctx, hwnd, message, wparam, false)? {
+    if let Some(outcome) = dispatch_control_message(ctx, hwnd, message, wparam, lparam, false)? {
         return Ok(outcome);
     }
     let timer_callback = message == WM_TIMER && lparam != 0;
@@ -441,18 +470,17 @@ pub(super) fn dispatch_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
         "DispatchMessageW trampoline -> WndProc(hwnd=0x{:x}, msg=0x{:x}, wp=0x{:x}, lp=0x{:x}) at 0x{:08x}",
         hwnd, message, wparam, lparam, wnd_proc
     );
-    use pocket_cpu::regs::ArmReg;
     let frame = pocket_kernel::DispatchMessageFrame::capture(ctx.cpu, message)?;
     ctx.kernel
         .message_frames
         .entry(owner)
         .or_default()
         .push(frame);
-    ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-    ctx.cpu.write_reg(ArmReg::R1, message)?;
-    ctx.cpu.write_reg(ArmReg::R2, wparam)?;
-    ctx.cpu.write_reg(ArmReg::R3, callback_arg)?;
-    ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
+    prepare_window_callback(
+        ctx.cpu,
+        ctx.thunk.thunk_va,
+        [hwnd, message, wparam, callback_arg],
+    )?;
     Ok(DispatchOutcome::JumpTo(wnd_proc))
 }
 
@@ -2238,4 +2266,47 @@ fn poll_worker_messages(
         return Ok(Some(DispatchOutcome::ReturnedR0(1)));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod callback_contract_tests {
+    use super::*;
+    use pocket_cpu::{stub::StubCpu, Cpu};
+
+    #[test]
+    fn nested_callbacks_unwind_in_order_and_return_the_result_in_r0() {
+        let mut cpu = StubCpu::new();
+        cpu.write_reg(ArmReg::Sp, 0x2000).unwrap();
+        prepare_window_callback(&mut cpu, 0x1000, [10, 20, 30, 40]).unwrap();
+        let outer = GuestCallFrame::capture(&mut cpu).unwrap();
+        cpu.write_reg(ArmReg::Sp, 0x1fc0).unwrap();
+        prepare_window_callback(&mut cpu, 0x1010, [1, 2, 3, 4]).unwrap();
+        let inner = GuestCallFrame::capture(&mut cpu).unwrap();
+        prepare_window_callback(&mut cpu, 0x1020, [99, 0, 0, 0]).unwrap();
+        inner.restore_preserving_r0(&mut cpu).unwrap();
+        let current = GuestCallFrame::capture(&mut cpu).unwrap();
+        assert_eq!(
+            (current.args, current.lr, current.sp),
+            ([99, 2, 3, 4], 0x1010, 0x1fc0)
+        );
+        outer.restore_preserving_r0(&mut cpu).unwrap();
+        let current = GuestCallFrame::capture(&mut cpu).unwrap();
+        assert_eq!(
+            (current.args, current.lr, current.sp),
+            ([99, 20, 30, 40], 0x1000, 0x2000)
+        );
+    }
+
+    #[test]
+    fn message_dispatch_restores_the_original_result_and_nonvolatile_registers() {
+        let mut cpu = StubCpu::new();
+        prepare_window_callback(&mut cpu, 0x1000, [1, 2, 3, 4]).unwrap();
+        cpu.write_reg(ArmReg::R11, 123).unwrap();
+        let frame = pocket_kernel::DispatchMessageFrame::capture(&mut cpu, 42).unwrap();
+        cpu.write_reg(ArmReg::R0, 99).unwrap();
+        cpu.write_reg(ArmReg::R11, 0).unwrap();
+        frame.restore(&mut cpu).unwrap();
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 1);
+        assert_eq!(cpu.read_reg(ArmReg::R11).unwrap(), 123);
+    }
 }

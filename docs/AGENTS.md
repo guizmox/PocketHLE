@@ -518,6 +518,24 @@ repeat, input ordering and the distinction between messages and key-state querie
 - Check both ordinary and ignored graphics tests on a host with EGL.
   Record the backend used, especially when testing on a software renderer.
 
+### Callback and module boundaries
+
+- Capture the four argument registers before a guest callback. Window and
+  dialog returns preserve R0. A completed DispatchMessage restores the entire
+  saved message frame, including the original R0 and nonvolatile registers.
+- Validate a toolbar edit before applying it to the raw button records and
+  the shell menu. A failed edit must leave both representations intact.
+- Use the same DIB palette and color conversion for full and cropped reads.
+  For packed pixels the original surface column selects the bit or nibble.
+- Keep module planning, reservation and installation in that order. Publish
+  exports before following imports so cycles reuse the published module.
+  A rollback unmaps newly allocated pages and releases borrowed arena ranges.
+- Share the capture budget across GLES2 resource types. Release temporary
+  framebuffers on both success and failure. Restore programs before state.
+- Both runners select the CE environment before reaping children and sample
+  focus afterwards. Each frontend provides its own optional checkpoint flag
+  to the shared launch path, even when Cargo unifies dependency features.
+
 ### WinCE dispatch and shared behavior
 
 - Keep GLES2 context activation and uniform remapping in `gles2/renderer.rs`.

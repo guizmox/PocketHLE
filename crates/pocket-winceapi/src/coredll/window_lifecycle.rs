@@ -309,127 +309,10 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     )
     .is_some()
     {
-        return destroy_window(ctx).map(|o| match o {
-            DispatchOutcome::ReturnedR0(_) => DispatchOutcome::ReturnedR0(0),
-            o => o,
-        });
+        return abort_window_creation(ctx);
     }
-
-    // Must be the first thing we do: the thunk re-fires this whole handler
-    // when the hijacked `WndProc` returns, and by then R0..R3 hold the
-    // callback's result rather than the original arguments.
-    if matches!(
-        ctx.kernel.create_stage,
-        CreateStage::Create | CreateStage::Size | CreateStage::InitialCreate
-    ) {
-        if let Some(frame) = ctx.kernel.create_frame {
-            // A nested CreateWindowExW runs with a *lower* guest SP.
-            // Only an SP back at the current frame's saved value means
-            // its own WndProc has returned.
-            if frame.thread == ctx.kernel.current_thread
-                && ctx.cpu.read_reg(ArmReg::Sp)? >= frame.sp
-            {
-                if matches!(
-                    ctx.kernel.create_stage,
-                    CreateStage::Size | CreateStage::InitialCreate
-                ) {
-                    let hwnd = ctx.kernel.create_frame_hwnd;
-                    if hwnd == FAKE_HWND
-                        && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-                        && window_is_visible(ctx.kernel, hwnd)
-                    {
-                        // With CW_USEDEFAULT for X, WS_VISIBLE requests an implicit
-                        // show during creation. Complete its focus notification before
-                        // the caller starts its clock. The normalized window rect has
-                        // lost the sentinel, so use the original fifth argument (X).
-                        // Explicitly positioned windows may still lack their game state.
-                        const CW_USEDEFAULT: u32 = 0x8000_0000;
-                        let defer_focus = defer_initial_focus(ctx.kernel, hwnd)
-                            && !matches!(ctx.cpu.read_u32_le(frame.sp), Ok(CW_USEDEFAULT));
-                        if let Some(index) = ctx.kernel.pending_startup.iter().position(|m| {
-                            m.0 == WM_SHOWWINDOW || (!defer_focus && m.0 == WM_SETFOCUS)
-                        }) {
-                            if let Some(proc) = ctx
-                                .kernel
-                                .window_procs
-                                .get(&hwnd)
-                                .copied()
-                                .filter(|p| *p != 0)
-                            {
-                                let (message, wp, lp) =
-                                    ctx.kernel.pending_startup.remove(index).unwrap();
-                                ctx.kernel.create_stage = CreateStage::InitialCreate;
-                                ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-                                ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-                                ctx.cpu.write_reg(ArmReg::R1, message)?;
-                                ctx.cpu.write_reg(ArmReg::R2, wp)?;
-                                ctx.cpu.write_reg(ArmReg::R3, lp)?;
-                                ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
-                                return Ok(DispatchOutcome::JumpTo(proc));
-                            }
-                        }
-                    }
-                    ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-                    ctx.cpu.write_reg(ArmReg::R1, frame.args[1])?;
-                    ctx.cpu.write_reg(ArmReg::R2, frame.args[2])?;
-                    ctx.cpu.write_reg(ArmReg::R3, frame.args[3])?;
-                    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-                    finish_window_callback(ctx.kernel);
-                    activate_visible_created_window(ctx.kernel, hwnd);
-                    queue_window_paint(ctx.kernel, hwnd);
-                    return Ok(DispatchOutcome::ReturnedR0(hwnd));
-                }
-                let result = ctx.cpu.read_reg(ArmReg::R0)?;
-                if result as i32 == -1 {
-                    log::warn!(
-                        "WndProc returned -1 from WM_CREATE; the guest wanted creation to fail"
-                    );
-                }
-                ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-                ctx.cpu.write_reg(ArmReg::R1, frame.args[1])?;
-                ctx.cpu.write_reg(ArmReg::R2, frame.args[2])?;
-                ctx.cpu.write_reg(ArmReg::R3, frame.args[3])?;
-                ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-                let hwnd = ctx.kernel.create_frame_hwnd;
-                if result as i32 != -1 && ctx.kernel.window_visibility.get(&hwnd) == Some(&true) {
-                    if let (Some(rect), Some(proc)) = (
-                        ctx.kernel.window_rects.get(&hwnd).copied(),
-                        ctx.kernel
-                            .window_procs
-                            .get(&hwnd)
-                            .copied()
-                            .filter(|p| *p != 0),
-                    ) {
-                        ctx.kernel.create_stage = CreateStage::Size;
-                        if hwnd == FAKE_HWND {
-                            ctx.kernel.pending_startup.retain(|m| m.0 != WM_SIZE);
-                        }
-                        ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-                        ctx.cpu.write_reg(ArmReg::R1, WM_SIZE)?;
-                        ctx.cpu.write_reg(ArmReg::R2, 0)?;
-                        ctx.cpu.write_reg(
-                            ArmReg::R3,
-                            (rect.2.max(0) as u32 & 65535) | ((rect.3.max(0) as u32 & 65535) << 16),
-                        )?;
-                        ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
-                        return Ok(DispatchOutcome::JumpTo(proc));
-                    }
-                }
-                finish_window_callback(ctx.kernel);
-                if result as i32 == -1 {
-                    ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-                    return destroy_window(ctx).map(|o| match o {
-                        DispatchOutcome::ReturnedR0(_) => DispatchOutcome::ReturnedR0(0),
-                        o => o,
-                    });
-                }
-                activate_visible_created_window(ctx.kernel, hwnd);
-                // Visible windows need their first paint even when the app
-                // never calls ShowWindow again after WS_VISIBLE creation.
-                queue_window_paint(ctx.kernel, hwnd);
-                return Ok(DispatchOutcome::ReturnedR0(hwnd));
-            }
-        }
+    if let Some(outcome) = resume_window_creation(ctx)? {
+        return Ok(outcome);
     }
     let class_arg = ctx.arg_u32(1)?;
     let class_name = match class_arg {
@@ -567,41 +450,7 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     };
     let ex_style = ctx.arg_u32(0)?;
     let parent = ctx.arg_u32(8)?;
-    if style & 0x40000000 == 0 {
-        let menu = ctx.arg_u32(9)?;
-        if ctx.kernel.menu_items.contains_key(&menu) {
-            ctx.kernel.window_menus.insert(hwnd, menu);
-        }
-    }
-    if style & 0x4000_0000 != 0 {
-        let id = ctx.arg_u32(9)?;
-        ctx.kernel.window_ids.insert(hwnd, id);
-    }
-    ctx.kernel
-        .window_threads
-        .insert(hwnd, ctx.kernel.current_thread);
-    ctx.kernel.window_input_contexts.remove(&hwnd);
-    ctx.kernel.window_rects.insert(hwnd, rect);
-    updown::initialize(ctx, hwnd);
-    log::debug!("window geometry hwnd=0x{hwnd:08x} class={class_name:?} parent=0x{parent:08x} id={} style=0x{style:08x} rect={rect:?}",ctx.arg_u32(9)?);
-    ctx.kernel.window_styles.insert(hwnd, (style, ex_style));
-    ctx.kernel.window_parents.insert(
-        hwnd,
-        if parent == 0 {
-            FAKE_DESKTOP_HWND
-        } else {
-            parent
-        },
-    );
-    if !ctx.kernel.window_aux.classic.enabled && style & 0x4000_0000 == 0 {
-        ctx.kernel
-            .window_aux
-            .classic
-            .raise(hwnd, ex_style & 8 != 0, &ctx.kernel.window_styles);
-    }
-    ctx.kernel
-        .window_visibility
-        .insert(hwnd, style & 0x1000_0000 != 0);
+    publish_created_window(ctx, hwnd, &class_name, style, ex_style, parent, rect)?;
     let wnd_proc = class_info.map_or(ctx.kernel.wnd_proc, |(procedure, _)| procedure);
     if wnd_proc != 0 && hwnd == FAKE_HWND {
         ctx.kernel.wnd_proc = wnd_proc;
@@ -641,6 +490,286 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
             erase_child_background(ctx, hwnd, dc)?;
         }
     }
+    let create_struct = allocate_create_struct(ctx, hwnd, class_arg, parent, style, rect)?;
+    log::debug!(
+        "CreateWindowExW(class={class_name:?}) -> hwnd=0x{hwnd:08x}, wndproc=0x{wnd_proc:08x}"
+    );
+    dispatch_window_creation(ctx, hwnd, wnd_proc, create_struct)
+}
+
+fn dispatch_window_creation(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wnd_proc: u32,
+    create_struct: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if wnd_proc != 0 && create_struct != 0 {
+        let initial_proc = crate::mfc::initial_window_callback(ctx, hwnd)?.unwrap_or(wnd_proc);
+        // Real Windows dispatches WM_CREATE from inside CreateWindowExW, and
+        // titles that run window-init code straight afterwards depend on it:
+        // Solitaire caches its window context in a global on WM_CREATE and
+        // asserts if its post-create init reads that global back unset. So
+        // detour into the WndProc now and land back in this thunk when it
+        // returns; `pending_create` stays unset so the pump can't repeat it.
+        let frame = GuestCallFrame::capture(ctx.cpu)?;
+        // WndProc's four arguments all travel in registers, so the guest
+        // stack needs no adjustment here.
+        prepare_window_callback(
+            ctx.cpu,
+            ctx.thunk.thunk_va,
+            [hwnd, WM_CREATE, 0, create_struct],
+        )?;
+        let key = (ctx.kernel.current_thread, frame.sp, hwnd);
+        ctx.kernel.window_create_scratch.insert(key, create_struct);
+        begin_window_callback(ctx.kernel, frame, CreateStage::Create, hwnd);
+        if hwnd == FAKE_HWND {
+            ctx.kernel.synthetic_create_sent = true;
+        }
+        log::debug!("WM_CREATE -> WndProc(0x{wnd_proc:08x}) from CreateWindowExW");
+        return Ok(DispatchOutcome::JumpTo(initial_proc));
+    }
+    if create_struct != 0 {
+        if hwnd == FAKE_HWND {
+            ctx.kernel.pending_create = Some((hwnd, create_struct));
+        } else {
+            ctx.kernel.heap.free(create_struct);
+        }
+    }
+    activate_visible_created_window(ctx.kernel, hwnd);
+    Ok(DispatchOutcome::ReturnedR0(hwnd))
+}
+
+fn abort_window_creation(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    destroy_window(ctx).map(|o| match o {
+        DispatchOutcome::ReturnedR0(_) => DispatchOutcome::ReturnedR0(0),
+        o => o,
+    })
+}
+
+fn resume_window_creation(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    // Must be the first thing we do: the thunk re-fires this whole handler
+    // when the hijacked `WndProc` returns, and by then R0..R3 hold the
+    // callback's result rather than the original arguments.
+    if matches!(
+        ctx.kernel.create_stage,
+        CreateStage::Create | CreateStage::Size | CreateStage::InitialCreate
+    ) {
+        if let Some(frame) = ctx.kernel.create_frame {
+            // A nested CreateWindowExW runs with a *lower* guest SP.
+            // Only an SP back at the current frame's saved value means
+            // its own WndProc has returned.
+            if frame.thread == ctx.kernel.current_thread
+                && ctx.cpu.read_reg(ArmReg::Sp)? >= frame.sp
+            {
+                if matches!(
+                    ctx.kernel.create_stage,
+                    CreateStage::Size | CreateStage::InitialCreate
+                ) {
+                    let hwnd = ctx.kernel.create_frame_hwnd;
+                    if hwnd == FAKE_HWND
+                        && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
+                        && window_is_visible(ctx.kernel, hwnd)
+                    {
+                        // With CW_USEDEFAULT for X, WS_VISIBLE requests an implicit
+                        // show during creation. Complete its focus notification before
+                        // the caller starts its clock. The normalized window rect has
+                        // lost the sentinel, so use the original fifth argument (X).
+                        // Explicitly positioned windows may still lack their game state.
+                        const CW_USEDEFAULT: u32 = 0x8000_0000;
+                        let defer_focus = defer_initial_focus(ctx.kernel, hwnd)
+                            && !matches!(ctx.cpu.read_u32_le(frame.sp), Ok(CW_USEDEFAULT));
+                        if let Some(index) = ctx.kernel.pending_startup.iter().position(|m| {
+                            m.0 == WM_SHOWWINDOW || (!defer_focus && m.0 == WM_SETFOCUS)
+                        }) {
+                            if let Some(proc) = ctx
+                                .kernel
+                                .window_procs
+                                .get(&hwnd)
+                                .copied()
+                                .filter(|p| *p != 0)
+                            {
+                                let (message, wp, lp) =
+                                    ctx.kernel.pending_startup.remove(index).unwrap();
+                                ctx.kernel.create_stage = CreateStage::InitialCreate;
+                                ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
+                                prepare_window_callback(
+                                    ctx.cpu,
+                                    ctx.thunk.thunk_va,
+                                    [hwnd, message, wp, lp],
+                                )?;
+                                return Ok(Some(DispatchOutcome::JumpTo(proc)));
+                            }
+                        }
+                    }
+                    frame.restore_preserving_r0(ctx.cpu)?;
+                    finish_window_callback(ctx.kernel);
+                    activate_visible_created_window(ctx.kernel, hwnd);
+                    queue_window_paint(ctx.kernel, hwnd);
+                    return Ok(Some(DispatchOutcome::ReturnedR0(hwnd)));
+                }
+                let result = ctx.cpu.read_reg(ArmReg::R0)?;
+                if result as i32 == -1 {
+                    log::warn!(
+                        "WndProc returned -1 from WM_CREATE; the guest wanted creation to fail"
+                    );
+                }
+                frame.restore_preserving_r0(ctx.cpu)?;
+                let hwnd = ctx.kernel.create_frame_hwnd;
+                if result as i32 != -1 && ctx.kernel.window_visibility.get(&hwnd) == Some(&true) {
+                    if let (Some(rect), Some(proc)) = (
+                        ctx.kernel.window_rects.get(&hwnd).copied(),
+                        ctx.kernel
+                            .window_procs
+                            .get(&hwnd)
+                            .copied()
+                            .filter(|p| *p != 0),
+                    ) {
+                        ctx.kernel.create_stage = CreateStage::Size;
+                        if hwnd == FAKE_HWND {
+                            ctx.kernel.pending_startup.retain(|m| m.0 != WM_SIZE);
+                        }
+                        ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
+                        ctx.cpu.write_reg(ArmReg::R1, WM_SIZE)?;
+                        ctx.cpu.write_reg(ArmReg::R2, 0)?;
+                        ctx.cpu.write_reg(
+                            ArmReg::R3,
+                            (rect.2.max(0) as u32 & 65535) | ((rect.3.max(0) as u32 & 65535) << 16),
+                        )?;
+                        ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
+                        return Ok(Some(DispatchOutcome::JumpTo(proc)));
+                    }
+                }
+                finish_window_callback(ctx.kernel);
+                if result as i32 == -1 {
+                    ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
+                    return abort_window_creation(ctx).map(Some);
+                }
+                activate_visible_created_window(ctx.kernel, hwnd);
+                // Visible windows need their first paint even when the app
+                // never calls ShowWindow again after WS_VISIBLE creation.
+                queue_window_paint(ctx.kernel, hwnd);
+                return Ok(Some(DispatchOutcome::ReturnedR0(hwnd)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn resume_window_show(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    // Must come first: the thunk re-fires this whole handler when the
+    // hijacked `WndProc` returns.
+    if matches!(
+        ctx.kernel.create_stage,
+        CreateStage::Size | CreateStage::InitialFocus
+    ) {
+        if let Some(frame) = ctx.kernel.create_frame {
+            // A nested `ShowWindow` from inside the WM_SIZE handler runs on a
+            // deeper stack; only SP back at its saved value is a real return.
+            if frame.thread == ctx.kernel.current_thread
+                && ctx.cpu.read_reg(ArmReg::Sp)? >= frame.sp
+            {
+                // Preserve synchronous focus for popups and the first reveal
+                // of a hidden window.
+                // COD2 saves its audio level on focus loss and restores it on
+                // focus gain: a late synthetic WM_SETFOCUS reaches its game loop
+                // without a preceding loss and restores an uninitialized zero.
+                // Keep the existing Gizmondo/legacy startup sequence unchanged.
+                let hwnd = ctx.kernel.create_frame_hwnd;
+                if ctx.kernel.create_stage == CreateStage::Size
+                    && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
+                    && !matches!(frame.args[1], 0 | 4 | 8)
+                    // An already visible window receives a redundant ShowWindow.
+                    // Do not pull focus ahead of its queued activation here either.
+                    && (!defer_initial_focus(ctx.kernel, hwnd)
+                        || ctx.kernel.pending_startup.iter().any(|m| m.0 == WM_SHOWWINDOW))
+                    && ctx
+                        .kernel
+                        .pending_startup
+                        .iter()
+                        .any(|m| m.0 == WM_SETFOCUS)
+                {
+                    if let Some(proc_va) = ctx
+                        .kernel
+                        .window_procs
+                        .get(&hwnd)
+                        .copied()
+                        .filter(|p| *p != 0)
+                    {
+                        ctx.kernel.pending_startup.retain(|m| m.0 != WM_SETFOCUS);
+                        ctx.kernel.create_stage = CreateStage::InitialFocus;
+                        ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
+                        prepare_window_callback(
+                            ctx.cpu,
+                            ctx.thunk.thunk_va,
+                            [hwnd, WM_SETFOCUS, 0, 0],
+                        )?;
+                        return Ok(Some(DispatchOutcome::JumpTo(proc_va)));
+                    }
+                }
+                finish_window_callback(ctx.kernel);
+                frame.restore_preserving_r0(ctx.cpu)?;
+                return Ok(Some(DispatchOutcome::ReturnedR0(1)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn publish_created_window(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    class_name: &str,
+    style: u32,
+    ex_style: u32,
+    parent: u32,
+    rect: (i32, i32, i32, i32),
+) -> Result<(), KernelError> {
+    if style & 0x40000000 == 0 {
+        let menu = ctx.arg_u32(9)?;
+        if ctx.kernel.menu_items.contains_key(&menu) {
+            ctx.kernel.window_menus.insert(hwnd, menu);
+        }
+    }
+    if style & 0x4000_0000 != 0 {
+        let id = ctx.arg_u32(9)?;
+        ctx.kernel.window_ids.insert(hwnd, id);
+    }
+    ctx.kernel
+        .window_threads
+        .insert(hwnd, ctx.kernel.current_thread);
+    ctx.kernel.window_input_contexts.remove(&hwnd);
+    ctx.kernel.window_rects.insert(hwnd, rect);
+    updown::initialize(ctx, hwnd);
+    log::debug!("window geometry hwnd=0x{hwnd:08x} class={class_name:?} parent=0x{parent:08x} id={} style=0x{style:08x} rect={rect:?}",ctx.arg_u32(9)?);
+    ctx.kernel.window_styles.insert(hwnd, (style, ex_style));
+    ctx.kernel.window_parents.insert(
+        hwnd,
+        if parent == 0 {
+            FAKE_DESKTOP_HWND
+        } else {
+            parent
+        },
+    );
+    if !ctx.kernel.window_aux.classic.enabled && style & 0x4000_0000 == 0 {
+        ctx.kernel
+            .window_aux
+            .classic
+            .raise(hwnd, ex_style & 8 != 0, &ctx.kernel.window_styles);
+    }
+    ctx.kernel
+        .window_visibility
+        .insert(hwnd, style & 0x1000_0000 != 0);
+    Ok(())
+}
+
+fn allocate_create_struct(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    class_arg: u32,
+    parent: u32,
+    style: u32,
+    rect: (i32, i32, i32, i32),
+) -> Result<u32, KernelError> {
     let create_struct = ctx.kernel.heap.alloc(0x40).unwrap_or(0);
     if create_struct != 0 {
         // CREATESTRUCTW: lpCreateParams, hInstance, hMenu, hwndParent, cy,
@@ -696,57 +825,7 @@ pub(super) fn create_window_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
             }
         }
     }
-    log::debug!(
-        "CreateWindowExW(class={class_name:?}) -> hwnd=0x{hwnd:08x}, wndproc=0x{wnd_proc:08x}"
-    );
-    let initial_proc = if wnd_proc != 0 && create_struct != 0 {
-        crate::mfc::initial_window_callback(ctx, hwnd)?.unwrap_or(wnd_proc)
-    } else {
-        wnd_proc
-    };
-    if wnd_proc != 0 && create_struct != 0 {
-        // Real Windows dispatches WM_CREATE from inside CreateWindowExW, and
-        // titles that run window-init code straight afterwards depend on it:
-        // Solitaire caches its window context in a global on WM_CREATE and
-        // asserts if its post-create init reads that global back unset. So
-        // detour into the WndProc now and land back in this thunk when it
-        // returns; `pending_create` stays unset so the pump can't repeat it.
-        let args = [
-            ctx.cpu.read_reg(ArmReg::R0)?,
-            ctx.cpu.read_reg(ArmReg::R1)?,
-            ctx.cpu.read_reg(ArmReg::R2)?,
-            ctx.cpu.read_reg(ArmReg::R3)?,
-        ];
-        let frame = GuestCallFrame {
-            args,
-            lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-            sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        };
-        // WndProc's four arguments all travel in registers, so the guest
-        // stack needs no adjustment here.
-        ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-        ctx.cpu.write_reg(ArmReg::R1, WM_CREATE)?;
-        ctx.cpu.write_reg(ArmReg::R2, 0)?;
-        ctx.cpu.write_reg(ArmReg::R3, create_struct)?;
-        ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
-        let key = (ctx.kernel.current_thread, frame.sp, hwnd);
-        ctx.kernel.window_create_scratch.insert(key, create_struct);
-        begin_window_callback(ctx.kernel, frame, CreateStage::Create, hwnd);
-        if hwnd == FAKE_HWND {
-            ctx.kernel.synthetic_create_sent = true;
-        }
-        log::debug!("WM_CREATE -> WndProc(0x{wnd_proc:08x}) from CreateWindowExW");
-        return Ok(DispatchOutcome::JumpTo(initial_proc));
-    }
-    if create_struct != 0 {
-        if hwnd == FAKE_HWND {
-            ctx.kernel.pending_create = Some((hwnd, create_struct));
-        } else {
-            ctx.kernel.heap.free(create_struct);
-        }
-    }
-    activate_visible_created_window(ctx.kernel, hwnd);
-    Ok(DispatchOutcome::ReturnedR0(hwnd))
+    Ok(create_struct)
 }
 
 // Overlapped windows can defer focus while activation is pending.
@@ -828,65 +907,8 @@ pub(super) fn restore_pocket_pc(kernel: &mut KernelState, hwnd: u32) -> bool {
 /// the real ordering and gives the guest a laid-out board.
 pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     select_window_callback_thread(ctx.kernel);
-    // Must come first: the thunk re-fires this whole handler when the
-    // hijacked `WndProc` returns.
-    if matches!(
-        ctx.kernel.create_stage,
-        CreateStage::Size | CreateStage::InitialFocus
-    ) {
-        if let Some(frame) = ctx.kernel.create_frame {
-            // A nested `ShowWindow` from inside the WM_SIZE handler runs on a
-            // deeper stack; only SP back at its saved value is a real return.
-            if frame.thread == ctx.kernel.current_thread
-                && ctx.cpu.read_reg(ArmReg::Sp)? >= frame.sp
-            {
-                // Preserve synchronous focus for popups and the first reveal
-                // of a hidden window.
-                // COD2 saves its audio level on focus loss and restores it on
-                // focus gain: a late synthetic WM_SETFOCUS reaches its game loop
-                // without a preceding loss and restores an uninitialized zero.
-                // Keep the existing Gizmondo/legacy startup sequence unchanged.
-                let hwnd = ctx.kernel.create_frame_hwnd;
-                if ctx.kernel.create_stage == CreateStage::Size
-                    && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-                    && !matches!(frame.args[1], 0 | 4 | 8)
-                    // An already visible window receives a redundant ShowWindow.
-                    // Do not pull focus ahead of its queued activation here either.
-                    && (!defer_initial_focus(ctx.kernel, hwnd)
-                        || ctx.kernel.pending_startup.iter().any(|m| m.0 == WM_SHOWWINDOW))
-                    && ctx
-                        .kernel
-                        .pending_startup
-                        .iter()
-                        .any(|m| m.0 == WM_SETFOCUS)
-                {
-                    if let Some(proc_va) = ctx
-                        .kernel
-                        .window_procs
-                        .get(&hwnd)
-                        .copied()
-                        .filter(|p| *p != 0)
-                    {
-                        ctx.kernel.pending_startup.retain(|m| m.0 != WM_SETFOCUS);
-                        ctx.kernel.create_stage = CreateStage::InitialFocus;
-                        ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-                        ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-                        ctx.cpu.write_reg(ArmReg::R1, WM_SETFOCUS)?;
-                        ctx.cpu.write_reg(ArmReg::R2, 0)?;
-                        ctx.cpu.write_reg(ArmReg::R3, 0)?;
-                        ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
-                        return Ok(DispatchOutcome::JumpTo(proc_va));
-                    }
-                }
-                finish_window_callback(ctx.kernel);
-                ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-                ctx.cpu.write_reg(ArmReg::R1, frame.args[1])?;
-                ctx.cpu.write_reg(ArmReg::R2, frame.args[2])?;
-                ctx.cpu.write_reg(ArmReg::R3, frame.args[3])?;
-                ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-                return Ok(DispatchOutcome::ReturnedR0(1));
-            }
-        }
+    if let Some(outcome) = resume_window_show(ctx)? {
+        return Ok(outcome);
     }
     let hwnd = ctx.arg_u32(0)?;
     let cmd_show = ctx.arg_u32(1).unwrap_or(1);
@@ -1005,28 +1027,14 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
                 ctx.kernel.pending_startup.push_back((WM_SETFOCUS, 0, 0));
             }
         }
-        let args = [
-            ctx.cpu.read_reg(ArmReg::R0)?,
-            ctx.cpu.read_reg(ArmReg::R1)?,
-            ctx.cpu.read_reg(ArmReg::R2)?,
-            ctx.cpu.read_reg(ArmReg::R3)?,
-        ];
-        let frame = GuestCallFrame {
-            args,
-            lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-            sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        };
+        let frame = GuestCallFrame::capture(ctx.cpu)?;
         let (screen_w, screen_h) = screen_dims(ctx);
         let size_lparam = coordinates::client_lparam(screen_w as i32, screen_h as i32);
         // The queued copy would otherwise arrive a second time.
         ctx.kernel
             .pending_startup
             .retain(|&(msg, _, _)| msg != WM_SIZE);
-        ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-        ctx.cpu.write_reg(ArmReg::R1, WM_SIZE)?;
-        ctx.cpu.write_reg(ArmReg::R2, 0)?;
-        ctx.cpu.write_reg(ArmReg::R3, size_lparam)?;
-        ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
+        prepare_window_callback(ctx.cpu, ctx.thunk.thunk_va, [hwnd, WM_SIZE, 0, size_lparam])?;
         begin_window_callback(ctx.kernel, frame, CreateStage::Size, hwnd);
         ctx.kernel.synthetic_size_sent = true;
         log::debug!("WM_SIZE({screen_w}x{screen_h}) -> WndProc(0x{wnd_proc:08x}) from ShowWindow");
@@ -2174,11 +2182,7 @@ pub(super) fn destroy_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         if proc == 0 {
             continue;
         }
-        ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-        ctx.cpu.write_reg(ArmReg::R1, message)?;
-        ctx.cpu.write_reg(ArmReg::R2, 0)?;
-        ctx.cpu.write_reg(ArmReg::R3, 0)?;
-        ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
+        prepare_window_callback(ctx.cpu, ctx.thunk.thunk_va, [hwnd, message, 0, 0])?;
         ctx.kernel.window_destroy_frames.push(pending);
         return Ok(DispatchOutcome::JumpTo(proc));
     }

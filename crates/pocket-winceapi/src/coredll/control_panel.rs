@@ -417,16 +417,7 @@ fn power_summary() -> String {
 fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPanel, KernelError> {
     ctx.kernel.device_settings.enabled = true;
     ctx.kernel.sync_device_settings();
-    let frame = GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-    };
+    let frame = capture_modal_frame(ctx)?;
     let hwnd = (0xdead2100..0xdead2200)
         .find(|h| !ctx.kernel.window_classes.contains_key(h))
         .ok_or_else(|| KernelError::Loader("Control Panel window handles exhausted".into()))?;
@@ -970,11 +961,7 @@ fn finish(ctx: &mut CallCtx<'_>, state: ControlPanel) -> Result<DispatchOutcome,
     discard_window_metadata(ctx, &state.hwnd)?;
     ctx.kernel.active_window = state.previous_active;
     ctx.kernel.controls.focus = state.previous_focus;
-    for (i, value) in state.frame.args.into_iter().enumerate() {
-        ctx.cpu.write_arg(i as u8, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, state.frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, state.frame.lr)?;
+    restore_modal_frame(ctx, state.frame)?;
     queue_visible_window_paints(ctx.kernel, state.previous_active);
     repaint_controls(ctx);
     ctx.kernel.framebuffer.mark_dirty();
@@ -982,10 +969,7 @@ fn finish(ctx: &mut CallCtx<'_>, state: ControlPanel) -> Result<DispatchOutcome,
 }
 fn run(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<DispatchOutcome, KernelError> {
     let mut state = if let Some(state) = ctx.kernel.control_panel.take() {
-        if state.thread != ctx.kernel.current_thread
-            || state.thunk != ctx.thunk.thunk_va
-            || state.frame.sp != ctx.cpu.read_reg(ArmReg::Sp)?
-        {
+        if !owns_modal_frame(ctx, state.thread, state.thunk, state.frame.sp)? {
             ctx.kernel.control_panel = Some(state);
             return ret(0);
         }
@@ -1142,13 +1126,7 @@ fn run(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<DispatchOutc
         ctx.kernel.framebuffer.mark_dirty();
     }
     ctx.kernel.control_panel = Some(state);
-    if let Some(outcome) = wait_display_until(
-        ctx,
-        std::time::Instant::now() + std::time::Duration::from_millis(1),
-    )? {
-        return Ok(outcome);
-    }
-    Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va))
+    retry_modal_call(ctx)
 }
 pub(super) fn double_click_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ret(number(

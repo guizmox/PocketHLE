@@ -205,12 +205,7 @@ fn check_error(renderer: &mut Renderer, stage: &str) -> Result<()> {
 }
 
 pub(super) fn image_format(internal: u32) -> u32 {
-    match internal {
-        0x81a5 | 0x81a6 | 0x81a7 | 0x1902 => 0x1902,
-        0x88f0 | DEPTH_STENCIL => DEPTH_STENCIL,
-        0x8d48 | 0x1901 => 0x1901,
-        _ => RGBA,
-    }
+    pocket_gles::gpu::checkpoint_transfer::Plane::transfer_format(internal)
 }
 
 impl Image {
@@ -446,6 +441,43 @@ impl Renderer {
     }
 }
 
+/// Resource accounting is cumulative across all capture stages.
+struct CaptureBudget(usize);
+impl CaptureBudget {
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.0 = self
+            .0
+            .checked_sub(bytes)
+            .ok_or_else(|| error("programmable snapshot exceeds 256 MiB"))?;
+        Ok(())
+    }
+    fn image(&mut self, image: &Image) -> Result<()> {
+        self.charge(image.bytes.len() + image.depth_samples.len())
+    }
+}
+
+/// Release the scratch framebuffer on both success and operation failure.
+/// The driver can still fail while resolving the deletion entry point.
+fn with_scratch_framebuffer(
+    renderer: &mut Renderer,
+    operation: impl FnOnce(&mut Renderer, u32) -> Result<()>,
+) -> Result<()> {
+    let mut scratch = 0;
+    invoke!(renderer, "glGenFramebuffers", (1 => i32, &mut scratch => *mut u32), ());
+    let result = operation(renderer, scratch);
+    invoke!(renderer, "glDeleteFramebuffers", (1 => i32, &scratch => *const u32), ());
+    result
+}
+
+fn assign_saved_name(renderer: &mut Renderer, kind: Kind, guest: u32, host: u32) -> Result<()> {
+    renderer
+        .names
+        .as_mut()
+        .unwrap()
+        .assign(kind, host, Some(guest))
+        .ok_or_else(|| error("invalid programmable snapshot object identity"))?;
+    Ok(())
+}
 impl NativeCheckpoint {
     pub(super) fn capture(renderer: &mut Renderer) -> Result<Self> {
         renderer.host.make_programmable_current().map_err(error)?;
@@ -520,7 +552,24 @@ impl NativeCheckpoint {
             return Err(error(reason));
         }
         invoke!(renderer, "glPixelStorei", (0x0d05 => u32, 1 => i32), ());
-        let mut budget = MAX_CHECKPOINT_BYTES;
+
+        let mut budget = CaptureBudget(MAX_CHECKPOINT_BYTES);
+        checkpoint.capture_retained(renderer, auxiliary, &mut budget)?;
+        checkpoint.capture_programs(renderer)?;
+        checkpoint.capture_buffers(renderer, &mut budget)?;
+        checkpoint.capture_textures(renderer, auxiliary, &mut budget)?;
+        checkpoint.capture_framebuffers(renderer)?;
+        with_scratch_framebuffer(renderer, |renderer, scratch| {
+            checkpoint.capture_surfaces(renderer, auxiliary, &mut budget, scratch)
+        })?;
+        Ok(checkpoint)
+    }
+    fn capture_retained(
+        &mut self,
+        renderer: &mut Renderer,
+        auxiliary: Option<&ProgrammableHost>,
+        budget: &mut CaptureBudget,
+    ) -> Result<()> {
         let retained: Vec<_> = renderer
             .retained
             .images
@@ -536,11 +585,9 @@ impl NativeCheckpoint {
                 invoke!(renderer,"glReadPixels",(0=>i32,0=>i32,image.width=>i32,image.height=>i32,
                     image.format=>u32,image.kind=>u32,image.bytes.as_mut_ptr().cast()=>*mut c_void),());
             }
-            budget = budget
-                .checked_sub(image.bytes.len() + image.depth_samples.len())
-                .ok_or_else(|| error("programmable snapshot exceeds 256 MiB"))?;
+            budget.image(&image)?;
             check_error(renderer, "retained framebuffer image capture")?;
-            checkpoint.retained.push(RetainedPlane {
+            self.retained.push(RetainedPlane {
                 id,
                 kind: kept.kind,
                 guest: kept.guest,
@@ -549,7 +596,9 @@ impl NativeCheckpoint {
                 image,
             });
         }
-
+        Ok(())
+    }
+    fn capture_programs(&mut self, renderer: &mut Renderer) -> Result<()> {
         for (guest, shader) in renderer.names.as_ref().unwrap().pairs(Kind::Shader) {
             if invoke!(renderer, "glIsShader", (shader => u32), u8) == 0 {
                 continue;
@@ -560,7 +609,7 @@ impl NativeCheckpoint {
             let mut length = 0;
             invoke!(renderer, "glGetShaderSource", (shader => u32, size => i32, &mut length => *mut i32, source.as_mut_ptr().cast() => *mut c_char), ());
             source.truncate(length.max(0) as usize);
-            checkpoint.shaders.push(Shader {
+            self.shaders.push(Shader {
                 guest,
                 kind,
                 source,
@@ -610,9 +659,7 @@ impl NativeCheckpoint {
                 let interface = ProgramInterface::capture(renderer, program)?;
                 saved.attributes = interface.attributes;
                 saved.uniforms = interface.uniforms;
-            } else if checkpoint.state.int(0x8b8d)? as u32 == guest_id
-                && !saved.executable.is_empty()
-            {
+            } else if self.state.int(0x8b8d)? as u32 == guest_id && !saved.executable.is_empty() {
                 let interface = renderer
                     .failed_program
                     .as_ref()
@@ -622,9 +669,16 @@ impl NativeCheckpoint {
                 saved.attributes = interface.attributes;
                 saved.uniforms = interface.uniforms;
             }
-            checkpoint.programs.push(saved);
+            self.programs.push(saved);
         }
         check_error(renderer, "program capture")?;
+        Ok(())
+    }
+    fn capture_buffers(
+        &mut self,
+        renderer: &mut Renderer,
+        budget: &mut CaptureBudget,
+    ) -> Result<()> {
         for (guest, buffer) in renderer.names.as_ref().unwrap().pairs(Kind::Buffer) {
             if invoke!(renderer, "glIsBuffer", (buffer => u32), u8) == 0 {
                 continue;
@@ -634,9 +688,7 @@ impl NativeCheckpoint {
             invoke!(renderer, "glGetBufferParameteriv", (ARRAY_BUFFER => u32, 0x8764 => u32, &mut size => *mut i32), ());
             invoke!(renderer, "glGetBufferParameteriv", (ARRAY_BUFFER => u32, 0x8765 => u32, &mut usage => *mut i32), ());
             let mut bytes = vec![0; transfer_size(size, 1)?];
-            budget = budget
-                .checked_sub(bytes.len())
-                .ok_or_else(|| error("programmable snapshot exceeds 256 MiB"))?;
+            budget.charge(bytes.len())?;
             if renderer.host.es {
                 if !bytes.is_empty() {
                     let mapped = invoke!(renderer,"glMapBufferRange",(ARRAY_BUFFER=>u32,0=>isize,bytes.len() as isize=>isize,1=>u32),*const u8);
@@ -653,13 +705,21 @@ impl NativeCheckpoint {
             } else {
                 invoke!(renderer, "glGetBufferSubData", (ARRAY_BUFFER => u32, 0 => isize, bytes.len() as isize => isize, bytes.as_mut_ptr().cast() => *mut c_void), ());
             }
-            checkpoint.buffers.push(Buffer {
+            self.buffers.push(Buffer {
                 guest,
                 usage: usage as u32,
                 bytes,
             });
         }
         check_error(renderer, "buffer capture")?;
+        Ok(())
+    }
+    fn capture_textures(
+        &mut self,
+        renderer: &mut Renderer,
+        auxiliary: Option<&ProgrammableHost>,
+        budget: &mut CaptureBudget,
+    ) -> Result<()> {
         invoke!(renderer, "glActiveTexture", (GL_TEXTURE0 => u32), ());
         for (guest, texture) in renderer
             .guest_textures
@@ -670,7 +730,7 @@ impl NativeCheckpoint {
             if invoke!(renderer, "glIsTexture", (texture => u32), u8) == 0 {
                 continue;
             }
-            let target = checkpoint
+            let target = self
                 .state
                 .textures
                 .iter()
@@ -734,9 +794,7 @@ impl NativeCheckpoint {
                     } else {
                         es::read_texture(renderer, aux, texture, face, level, &mut image)?;
                     }
-                    budget = budget
-                        .checked_sub(image.bytes.len() + image.depth_samples.len())
-                        .ok_or_else(|| error("programmable snapshot exceeds 256 MiB"))?;
+                    budget.image(&image)?;
                     levels.push((face, level, image));
                 }
             } else {
@@ -777,9 +835,7 @@ impl NativeCheckpoint {
                             image.bytes = vec![0; transfer_size(length, 1)?];
                             image.compressed = true;
                         }
-                        budget = budget
-                            .checked_sub(image.bytes.len() + image.depth_samples.len())
-                            .ok_or_else(|| error("programmable snapshot exceeds 256 MiB"))?;
+                        budget.image(&image)?;
                         if image.compressed {
                             invoke!(renderer, "glGetCompressedTexImage", (face => u32, level => i32, image.bytes.as_mut_ptr().cast() => *mut c_void), ());
                         } else {
@@ -791,7 +847,7 @@ impl NativeCheckpoint {
                     }
                 }
             }
-            checkpoint.textures.push(Texture {
+            self.textures.push(Texture {
                 guest,
                 target,
                 parameters,
@@ -799,6 +855,9 @@ impl NativeCheckpoint {
             });
         }
         check_error(renderer, "texture capture")?;
+        Ok(())
+    }
+    fn capture_framebuffers(&mut self, renderer: &mut Renderer) -> Result<()> {
         for (guest_id, framebuffer) in renderer
             .guest_framebuffers
             .iter()
@@ -860,74 +919,74 @@ impl NativeCheckpoint {
                     },
                 });
             }
-            checkpoint.framebuffers.push(Framebuffer {
+            self.framebuffers.push(Framebuffer {
                 guest: guest_id,
                 attachments,
             });
         }
-        let mut scratch = 0;
-        invoke!(renderer, "glGenFramebuffers", (1 => i32, &mut scratch => *mut u32), ());
-        let captured = (|| {
-            for (guest, buffer) in renderer
-                .guest_renderbuffers
-                .iter()
-                .map(|&host| (guest(renderer, Kind::Renderbuffer, host), host))
-                .collect::<Vec<_>>()
-            {
-                if invoke!(renderer, "glIsRenderbuffer", (buffer => u32), u8) == 0 {
-                    continue;
-                }
-                invoke!(renderer, "glBindRenderbuffer", (RENDERBUFFER => u32, buffer => u32), ());
-                let mut size = [0; 3];
-                for (pname, value) in [0x8d42, 0x8d43, 0x8d44].into_iter().zip(&mut size) {
-                    invoke!(renderer, "glGetRenderbufferParameteriv", (RENDERBUFFER => u32, pname => u32, value => *mut i32), ());
-                }
-                if size[0] == 0 || size[1] == 0 {
-                    continue;
-                }
-                let image = read_renderbuffer(
-                    renderer,
-                    auxiliary,
-                    scratch,
-                    buffer,
-                    size[0],
-                    size[1],
-                    size[2] as u32,
-                )?;
-                budget = budget
-                    .checked_sub(image.bytes.len() + image.depth_samples.len())
-                    .ok_or_else(|| error("programmable snapshot exceeds 256 MiB"))?;
-                checkpoint.renderbuffers.push(Renderbuffer { guest, image });
+        Ok(())
+    }
+    fn capture_surfaces(
+        &mut self,
+        renderer: &mut Renderer,
+        auxiliary: Option<&ProgrammableHost>,
+        budget: &mut CaptureBudget,
+        scratch: u32,
+    ) -> Result<()> {
+        for (guest, buffer) in renderer
+            .guest_renderbuffers
+            .iter()
+            .map(|&host| (guest(renderer, Kind::Renderbuffer, host), host))
+            .collect::<Vec<_>>()
+        {
+            if invoke!(renderer, "glIsRenderbuffer", (buffer => u32), u8) == 0 {
+                continue;
             }
-            invoke!(renderer, "glBindFramebuffer", (FRAMEBUFFER => u32, renderer.default_fbo => u32), ());
-            invoke!(renderer, "glReadPixels", (0 => i32, 0 => i32, checkpoint.window.width => i32,
-                checkpoint.window.height => i32, RGBA => u32, UNSIGNED_BYTE => u32,
-                checkpoint.window.bytes.as_mut_ptr().cast() => *mut c_void), ());
-            let window_depth = read_renderbuffer(
+            invoke!(renderer, "glBindRenderbuffer", (RENDERBUFFER => u32, buffer => u32), ());
+            let mut size = [0; 3];
+            for (pname, value) in [0x8d42, 0x8d43, 0x8d44].into_iter().zip(&mut size) {
+                invoke!(renderer, "glGetRenderbufferParameteriv", (RENDERBUFFER => u32, pname => u32, value => *mut i32), ());
+            }
+            if size[0] == 0 || size[1] == 0 {
+                continue;
+            }
+            let image = read_renderbuffer(
                 renderer,
                 auxiliary,
                 scratch,
-                renderer.window_depth_stencil,
-                checkpoint.window.width,
-                checkpoint.window.height,
-                0x88f0,
+                buffer,
+                size[0],
+                size[1],
+                size[2] as u32,
             )?;
-            check_error(renderer, "window image capture")?;
-            checkpoint.renderbuffers.push(Renderbuffer {
-                guest: 0,
-                image: window_depth,
-            });
-            let gl_error = invoke!(renderer, "glGetError", (), u32);
-            if gl_error != 0 {
-                return Err(error(format!(
-                    "programmable resource capture failed with GL error {gl_error:#x}"
-                )));
-            }
-            Ok(())
-        })();
-        invoke!(renderer, "glDeleteFramebuffers", (1 => i32, &scratch => *const u32), ());
-        captured?;
-        Ok(checkpoint)
+            budget.image(&image)?;
+            self.renderbuffers.push(Renderbuffer { guest, image });
+        }
+        invoke!(renderer, "glBindFramebuffer", (FRAMEBUFFER => u32, renderer.default_fbo => u32), ());
+        invoke!(renderer, "glReadPixels", (0 => i32, 0 => i32, self.window.width => i32,
+                self.window.height => i32, RGBA => u32, UNSIGNED_BYTE => u32,
+                self.window.bytes.as_mut_ptr().cast() => *mut c_void), ());
+        let window_depth = read_renderbuffer(
+            renderer,
+            auxiliary,
+            scratch,
+            renderer.window_depth_stencil,
+            self.window.width,
+            self.window.height,
+            0x88f0,
+        )?;
+        check_error(renderer, "window image capture")?;
+        self.renderbuffers.push(Renderbuffer {
+            guest: 0,
+            image: window_depth,
+        });
+        let gl_error = invoke!(renderer, "glGetError", (), u32);
+        if gl_error != 0 {
+            return Err(error(format!(
+                "programmable resource capture failed with GL error {gl_error:#x}"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -1245,18 +1304,97 @@ impl NativeCheckpoint {
     }
 
     fn restore_resources(self, renderer: &mut Renderer) -> Result<()> {
-        let assign = |renderer: &mut Renderer, kind, guest, host| -> Result<()> {
-            renderer
-                .names
-                .as_mut()
-                .unwrap()
-                .assign(kind, host, Some(guest))
-                .ok_or_else(|| error("invalid programmable snapshot object identity"))?;
-            Ok(())
+        self.restore_programs(renderer)?;
+        Self::restore_storage(renderer, self.buffers, self.textures)?;
+        with_scratch_framebuffer(renderer, |renderer, scratch| {
+            Self::restore_surfaces(
+                renderer,
+                scratch,
+                self.renderbuffers,
+                self.retained,
+                self.window,
+            )
+        })?;
+        Self::restore_framebuffers(renderer, self.framebuffers)?;
+        renderer.client_attributes = self.client.into_iter().collect();
+        renderer.configured_attributes = self.configured.into_iter().collect();
+        renderer.enabled_attributes = self
+            .state
+            .attributes
+            .iter()
+            .filter(|attribute| attribute.enabled)
+            .map(|attribute| attribute.index)
+            .collect();
+        renderer.framebuffer = host(renderer, Kind::Framebuffer, self.state.int(0x8ca6)? as u32);
+        renderer.array = host(renderer, Kind::Buffer, self.state.int(0x8894)? as u32);
+        renderer.elements = host(renderer, Kind::Buffer, self.state.int(0x8895)? as u32);
+        renderer.active_texture = self.state.int(0x84e0)? as u32;
+        renderer.pack = self.state.int(0x0d05)? as usize;
+        renderer.unpack = self.state.int(0x0cf5)? as usize;
+        let logical = |parameter| -> Result<[i32; 4]> {
+            let rect = self.state.ints(parameter, 4)?;
+            let scale = if renderer.framebuffer == 0 {
+                renderer.scale as i32
+            } else {
+                1
+            };
+            Ok([
+                rect[0] / scale,
+                rect[1] / scale,
+                rect[2] / scale,
+                rect[3] / scale,
+            ])
         };
+        renderer.viewport = logical(0x0ba2)?;
+        renderer.scissor = logical(0x0c10)?;
+        self.state.apply(renderer)?;
+        renderer.uniform_program = host(renderer, Kind::Program, self.state.int(0x8b8d)? as u32);
+        for program in self.programs.iter().filter(|program| {
+            !program.linked
+                && !program.executable.is_empty()
+                && self.state.int(0x8b8d).ok().map(|id| id as u32) == Some(program.guest)
+        }) {
+            let name = host(renderer, Kind::Program, program.guest);
+            // The old executable is installed first. Repeating the real failed
+            // native link leaves it installed while exposing LINK_STATUS=false.
+            invoke!(renderer, "glLinkProgram", (name => u32), ());
+            if program_parameter(renderer, name, 0x8b82)? != 0 {
+                return Err(error(
+                    "the host could not reproduce the saved program link failure",
+                ));
+            }
+            renderer.failed_program = Some((
+                name,
+                ProgramInterface {
+                    attributes: program.attributes.clone(),
+                    uniforms: program.uniforms.clone(),
+                },
+            ));
+        }
+        for program in self.programs.iter().filter(|program| program.deleted) {
+            let name = host(renderer, Kind::Program, program.guest);
+            invoke!(renderer, "glDeleteProgram", (name => u32), ());
+            renderer.deleted_programs.insert(name);
+        }
+        for shader in self.shaders.iter().filter(|shader| shader.deleted) {
+            let name = host(renderer, Kind::Shader, shader.guest);
+            invoke!(renderer, "glDeleteShader", (name => u32), ());
+            renderer.deleted_shaders.insert(name);
+        }
+        let pending = invoke!(renderer, "glGetError", (), u32);
+        if pending != 0 {
+            return Err(error(format!(
+                "programmable resource restore failed with GL error {pending:#x}"
+            )));
+        }
+        renderer.guest_error = self.error;
+        Ok(())
+    }
+
+    fn restore_programs(&self, renderer: &mut Renderer) -> Result<()> {
         for shader in &self.shaders {
             let name = invoke!(renderer, "glCreateShader", (shader.kind => u32), u32);
-            assign(renderer, Kind::Shader, shader.guest, name)?;
+            assign_saved_name(renderer, Kind::Shader, shader.guest, name)?;
             let compiled = shader
                 .executable
                 .as_ref()
@@ -1284,7 +1422,7 @@ impl NativeCheckpoint {
         }
         for program in &self.programs {
             let name = invoke!(renderer, "glCreateProgram", (), u32);
-            assign(renderer, Kind::Program, program.guest, name)?;
+            assign_saved_name(renderer, Kind::Program, program.guest, name)?;
             let mut executables = Vec::new();
             for image in &program.executable {
                 let shader = invoke!(renderer, "glCreateShader", (image.kind => u32), u32);
@@ -1372,10 +1510,17 @@ impl NativeCheckpoint {
                 .linked_programs
                 .insert(name, program.executable.clone());
         }
-        for buffer in self.buffers {
+        Ok(())
+    }
+    fn restore_storage(
+        renderer: &mut Renderer,
+        buffers: Vec<Buffer>,
+        textures: Vec<Texture>,
+    ) -> Result<()> {
+        for buffer in buffers {
             let mut name = 0;
             invoke!(renderer, "glGenBuffers", (1 => i32, &mut name => *mut u32), ());
-            assign(renderer, Kind::Buffer, buffer.guest, name)?;
+            assign_saved_name(renderer, Kind::Buffer, buffer.guest, name)?;
             invoke!(renderer, "glBindBuffer", (ARRAY_BUFFER => u32, name => u32), ());
             invoke!(renderer, "glBufferData", (ARRAY_BUFFER => u32, buffer.bytes.len() as isize => isize,
                 buffer.bytes.as_ptr().cast() => *const c_void, buffer.usage => u32), ());
@@ -1384,10 +1529,10 @@ impl NativeCheckpoint {
         }
         invoke!(renderer, "glPixelStorei", (0x0cf5 => u32, 1 => i32), ());
         invoke!(renderer, "glActiveTexture", (GL_TEXTURE0 => u32), ());
-        for texture in self.textures {
+        for texture in textures {
             let mut name = 0;
             invoke!(renderer, "glGenTextures", (1 => i32, &mut name => *mut u32), ());
-            assign(renderer, Kind::Texture, texture.guest, name)?;
+            assign_saved_name(renderer, Kind::Texture, texture.guest, name)?;
             invoke!(renderer, "glBindTexture", (texture.target => u32, name => u32), ());
             for (target, level, image) in texture.levels {
                 image.upload(renderer, target, level)?;
@@ -1412,107 +1557,112 @@ impl NativeCheckpoint {
             }
             renderer.guest_textures.insert(name);
         }
-        let mut scratch = 0;
-        invoke!(renderer, "glGenFramebuffers", (1 => i32, &mut scratch => *mut u32), ());
-        let loaded: Result<()> = (|| {
-            for buffer in self.renderbuffers {
-                let name = if buffer.guest == 0 {
-                    renderer.window_depth_stencil
-                } else {
-                    let mut name = 0;
-                    invoke!(renderer, "glGenRenderbuffers", (1 => i32, &mut name => *mut u32), ());
-                    assign(renderer, Kind::Renderbuffer, buffer.guest, name)?;
-                    invoke!(renderer, "glBindRenderbuffer", (RENDERBUFFER => u32, name => u32), ());
-                    invoke!(renderer, "glRenderbufferStorage", (RENDERBUFFER => u32, buffer.image.internal => u32,
+        Ok(())
+    }
+    fn restore_surfaces(
+        renderer: &mut Renderer,
+        scratch: u32,
+        renderbuffers: Vec<Renderbuffer>,
+        retained: Vec<RetainedPlane>,
+        window: Image,
+    ) -> Result<()> {
+        for buffer in renderbuffers {
+            let name = if buffer.guest == 0 {
+                renderer.window_depth_stencil
+            } else {
+                let mut name = 0;
+                invoke!(renderer, "glGenRenderbuffers", (1 => i32, &mut name => *mut u32), ());
+                assign_saved_name(renderer, Kind::Renderbuffer, buffer.guest, name)?;
+                invoke!(renderer, "glBindRenderbuffer", (RENDERBUFFER => u32, name => u32), ());
+                invoke!(renderer, "glRenderbufferStorage", (RENDERBUFFER => u32, buffer.image.internal => u32,
                         buffer.image.width => i32, buffer.image.height => i32), ());
-                    renderer.guest_renderbuffers.insert(name);
-                    name
-                };
-                upload_renderbuffer(renderer, scratch, name, &buffer.image)?;
+                renderer.guest_renderbuffers.insert(name);
+                name
+            };
+            upload_renderbuffer(renderer, scratch, name, &buffer.image)?;
+        }
+        for plane in retained {
+            if plane.id == 0
+                || renderer.retained.images.contains_key(&plane.id)
+                || !matches!(plane.kind, RENDERBUFFER | 0x1702)
+                || plane.level < 0
+                || plane.level > 30
+                || plane.face != 0 && !(0x8515..=0x851a).contains(&plane.face)
+            {
+                return Err(error("invalid retained framebuffer image"));
             }
-            for plane in self.retained {
-                if plane.id == 0
-                    || renderer.retained.images.contains_key(&plane.id)
-                    || !matches!(plane.kind, RENDERBUFFER | 0x1702)
-                    || plane.level < 0
-                    || plane.level > 30
-                    || plane.face != 0 && !(0x8515..=0x851a).contains(&plane.face)
-                {
-                    return Err(error("invalid retained framebuffer image"));
-                }
-                let mut native = 0;
-                if plane.kind == RENDERBUFFER {
-                    invoke!(renderer,"glGenRenderbuffers",(1=>i32,&mut native=>*mut u32),());
-                    invoke!(renderer,"glBindRenderbuffer",(RENDERBUFFER=>u32,native=>u32),());
-                    invoke!(renderer,"glRenderbufferStorage",(RENDERBUFFER=>u32,plane.image.internal=>u32,plane.image.width=>i32,plane.image.height=>i32),());
-                    upload_renderbuffer(renderer, scratch, native, &plane.image)?;
+            let mut native = 0;
+            if plane.kind == RENDERBUFFER {
+                invoke!(renderer,"glGenRenderbuffers",(1=>i32,&mut native=>*mut u32),());
+                invoke!(renderer,"glBindRenderbuffer",(RENDERBUFFER=>u32,native=>u32),());
+                invoke!(renderer,"glRenderbufferStorage",(RENDERBUFFER=>u32,plane.image.internal=>u32,plane.image.width=>i32,plane.image.height=>i32),());
+                upload_renderbuffer(renderer, scratch, native, &plane.image)?;
+            } else {
+                invoke!(renderer,"glGenTextures",(1=>i32,&mut native=>*mut u32),());
+                let target = if plane.face == 0 { TEXTURE_2D } else { 0x8513 };
+                invoke!(renderer,"glBindTexture",(target=>u32,native=>u32),());
+                if plane.face == 0 {
+                    plane.image.upload(renderer, TEXTURE_2D, plane.level)?;
                 } else {
-                    invoke!(renderer,"glGenTextures",(1=>i32,&mut native=>*mut u32),());
-                    let target = if plane.face == 0 { TEXTURE_2D } else { 0x8513 };
-                    invoke!(renderer,"glBindTexture",(target=>u32,native=>u32),());
-                    if plane.face == 0 {
-                        plane.image.upload(renderer, TEXTURE_2D, plane.level)?;
-                    } else {
-                        for face in 0x8515..=0x851a {
-                            plane.image.upload(renderer, face, plane.level)?;
-                        }
-                    }
-                    for (pname, value) in [
-                        (0x2801, 0x2600),
-                        (0x2800, 0x2600),
-                        (0x813c, plane.level),
-                        (0x813d, plane.level),
-                    ] {
-                        invoke!(renderer,"glTexParameteri",(target=>u32,pname=>u32,value=>i32),());
+                    for face in 0x8515..=0x851a {
+                        plane.image.upload(renderer, face, plane.level)?;
                     }
                 }
-                let mut keeper = 0;
-                invoke!(renderer,"glGenFramebuffers",(1=>i32,&mut keeper=>*mut u32),());
-                invoke!(renderer,"glBindFramebuffer",(FRAMEBUFFER=>u32,keeper=>u32),());
-                let point = attachment_point(plane.image.format);
-                if plane.kind == RENDERBUFFER {
-                    invoke!(renderer,"glFramebufferRenderbuffer",(FRAMEBUFFER=>u32,point=>u32,RENDERBUFFER=>u32,native=>u32),());
-                } else {
-                    let face = if plane.face == 0 {
-                        TEXTURE_2D
-                    } else {
-                        plane.face
-                    };
-                    invoke!(renderer,"glFramebufferTexture2D",(FRAMEBUFFER=>u32,point=>u32,face=>u32,native=>u32,plane.level=>i32),());
+                for (pname, value) in [
+                    (0x2801, 0x2600),
+                    (0x2800, 0x2600),
+                    (0x813c, plane.level),
+                    (0x813d, plane.level),
+                ] {
+                    invoke!(renderer,"glTexParameteri",(target=>u32,pname=>u32,value=>i32),());
                 }
-                let color = if plane.image.format == RGBA {
-                    0x8ce0
-                } else {
-                    0
-                };
-                select_buffer(renderer, color)?;
-                invoke!(renderer,"glReadBuffer",(color=>u32),());
-                renderer.retained.next = renderer.retained.next.max(plane.id);
-                renderer.retained.images.insert(
-                    plane.id,
-                    retained::KeptImage {
-                        native,
-                        keeper,
-                        kind: plane.kind,
-                        guest: plane.guest,
-                        face: plane.face,
-                        level: plane.level,
-                        width: plane.image.width,
-                        height: plane.image.height,
-                        internal: plane.image.internal,
-                    },
-                );
             }
-            invoke!(renderer, "glBindTexture", (TEXTURE_2D => u32, renderer.window_color => u32), ());
-            self.window.upload(renderer, TEXTURE_2D, 0)?;
-            Ok(())
-        })();
-        invoke!(renderer, "glDeleteFramebuffers", (1 => i32, &scratch => *const u32), ());
-        loaded?;
-        for framebuffer in self.framebuffers {
+            let mut keeper = 0;
+            invoke!(renderer,"glGenFramebuffers",(1=>i32,&mut keeper=>*mut u32),());
+            invoke!(renderer,"glBindFramebuffer",(FRAMEBUFFER=>u32,keeper=>u32),());
+            let point = attachment_point(plane.image.format);
+            if plane.kind == RENDERBUFFER {
+                invoke!(renderer,"glFramebufferRenderbuffer",(FRAMEBUFFER=>u32,point=>u32,RENDERBUFFER=>u32,native=>u32),());
+            } else {
+                let face = if plane.face == 0 {
+                    TEXTURE_2D
+                } else {
+                    plane.face
+                };
+                invoke!(renderer,"glFramebufferTexture2D",(FRAMEBUFFER=>u32,point=>u32,face=>u32,native=>u32,plane.level=>i32),());
+            }
+            let color = if plane.image.format == RGBA {
+                0x8ce0
+            } else {
+                0
+            };
+            select_buffer(renderer, color)?;
+            invoke!(renderer,"glReadBuffer",(color=>u32),());
+            renderer.retained.next = renderer.retained.next.max(plane.id);
+            renderer.retained.images.insert(
+                plane.id,
+                retained::KeptImage {
+                    native,
+                    keeper,
+                    kind: plane.kind,
+                    guest: plane.guest,
+                    face: plane.face,
+                    level: plane.level,
+                    width: plane.image.width,
+                    height: plane.image.height,
+                    internal: plane.image.internal,
+                },
+            );
+        }
+        invoke!(renderer, "glBindTexture", (TEXTURE_2D => u32, renderer.window_color => u32), ());
+        window.upload(renderer, TEXTURE_2D, 0)?;
+        Ok(())
+    }
+    fn restore_framebuffers(renderer: &mut Renderer, framebuffers: Vec<Framebuffer>) -> Result<()> {
+        for framebuffer in framebuffers {
             let mut name = 0;
             invoke!(renderer, "glGenFramebuffers", (1 => i32, &mut name => *mut u32), ());
-            assign(renderer, Kind::Framebuffer, framebuffer.guest, name)?;
+            assign_saved_name(renderer, Kind::Framebuffer, framebuffer.guest, name)?;
             invoke!(renderer, "glBindFramebuffer", (FRAMEBUFFER => u32, name => u32), ());
             for attachment in framebuffer.attachments {
                 let object = if let Some(id) = attachment.retained {
@@ -1577,78 +1727,6 @@ impl NativeCheckpoint {
             invoke!(renderer,function,(1=>i32,&kept.1=>*const u32),());
         }
         renderer.collect_retained_images()?;
-        renderer.client_attributes = self.client.into_iter().collect();
-        renderer.configured_attributes = self.configured.into_iter().collect();
-        renderer.enabled_attributes = self
-            .state
-            .attributes
-            .iter()
-            .filter(|attribute| attribute.enabled)
-            .map(|attribute| attribute.index)
-            .collect();
-        renderer.framebuffer = host(renderer, Kind::Framebuffer, self.state.int(0x8ca6)? as u32);
-        renderer.array = host(renderer, Kind::Buffer, self.state.int(0x8894)? as u32);
-        renderer.elements = host(renderer, Kind::Buffer, self.state.int(0x8895)? as u32);
-        renderer.active_texture = self.state.int(0x84e0)? as u32;
-        renderer.pack = self.state.int(0x0d05)? as usize;
-        renderer.unpack = self.state.int(0x0cf5)? as usize;
-        let logical = |parameter| -> Result<[i32; 4]> {
-            let rect = self.state.ints(parameter, 4)?;
-            let scale = if renderer.framebuffer == 0 {
-                renderer.scale as i32
-            } else {
-                1
-            };
-            Ok([
-                rect[0] / scale,
-                rect[1] / scale,
-                rect[2] / scale,
-                rect[3] / scale,
-            ])
-        };
-        renderer.viewport = logical(0x0ba2)?;
-        renderer.scissor = logical(0x0c10)?;
-        self.state.apply(renderer)?;
-        renderer.uniform_program = host(renderer, Kind::Program, self.state.int(0x8b8d)? as u32);
-        for program in self.programs.iter().filter(|program| {
-            !program.linked
-                && !program.executable.is_empty()
-                && self.state.int(0x8b8d).ok().map(|id| id as u32) == Some(program.guest)
-        }) {
-            let name = host(renderer, Kind::Program, program.guest);
-            // The old executable is installed first. Repeating the real failed
-            // native link leaves it installed while exposing LINK_STATUS=false.
-            invoke!(renderer, "glLinkProgram", (name => u32), ());
-            if program_parameter(renderer, name, 0x8b82)? != 0 {
-                return Err(error(
-                    "the host could not reproduce the saved program link failure",
-                ));
-            }
-            renderer.failed_program = Some((
-                name,
-                ProgramInterface {
-                    attributes: program.attributes.clone(),
-                    uniforms: program.uniforms.clone(),
-                },
-            ));
-        }
-        for program in self.programs.iter().filter(|program| program.deleted) {
-            let name = host(renderer, Kind::Program, program.guest);
-            invoke!(renderer, "glDeleteProgram", (name => u32), ());
-            renderer.deleted_programs.insert(name);
-        }
-        for shader in self.shaders.iter().filter(|shader| shader.deleted) {
-            let name = host(renderer, Kind::Shader, shader.guest);
-            invoke!(renderer, "glDeleteShader", (name => u32), ());
-            renderer.deleted_shaders.insert(name);
-        }
-        let pending = invoke!(renderer, "glGetError", (), u32);
-        if pending != 0 {
-            return Err(error(format!(
-                "programmable resource restore failed with GL error {pending:#x}"
-            )));
-        }
-        renderer.guest_error = self.error;
         Ok(())
     }
 }
@@ -1711,5 +1789,27 @@ fn select_buffer(renderer: &mut Renderer, color: u32) -> Result<()> {
     } else {
         invoke!(renderer,"glDrawBuffer",(color=>u32),());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod capture_budget_tests {
+    use super::*;
+
+    #[test]
+    fn failed_charge_leaves_room_for_an_exact_fit() {
+        let mut budget = CaptureBudget(20);
+        budget.charge(13).unwrap();
+        assert!(budget.charge(8).is_err());
+        budget.charge(7).unwrap();
+        assert!(budget.charge(1).is_err());
+    }
+    #[test]
+    fn depth_and_color_share_a_single_limit() {
+        let mut image = Image::new(1, 1, RGBA).unwrap();
+        image.depth_samples = vec![0; 2];
+        let mut budget = CaptureBudget(image.bytes.len() + 1);
+        assert!(budget.image(&image).is_err());
+        budget.charge(image.bytes.len() + 1).unwrap();
     }
 }

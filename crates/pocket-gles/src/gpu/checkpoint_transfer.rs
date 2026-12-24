@@ -57,13 +57,17 @@ pub struct Plane {
     pub depth_samples: Vec<u8>,
 }
 impl Plane {
-    pub fn layout(width: i32, height: i32, internal: u32) -> Result<(u32, u32, usize)> {
-        let format = match internal {
+    /// Transfer format shared by retained images and checkpoint planes.
+    pub fn transfer_format(internal: u32) -> u32 {
+        match internal {
             0x81a5 | 0x81a6 | 0x81a7 | 0x1902 => 0x1902,
             0x88f0 | DEPTH_STENCIL => DEPTH_STENCIL,
             0x8d48 | 0x1901 => 0x1901,
             _ => RGBA,
-        };
+        }
+    }
+    pub fn layout(width: i32, height: i32, internal: u32) -> Result<(u32, u32, usize)> {
+        let format = Self::transfer_format(internal);
         let (kind, size) = match format {
             0x1902 => (0x1405, 4),
             DEPTH_STENCIL => (0x84fa, 4),
@@ -682,4 +686,27 @@ pub fn restore_renderbuffer(owner: &Host, buffer: u32, plane: &Plane) -> Result<
     let restored = previous.restore();
     restored?;
     result
+}
+
+#[cfg(test)]
+mod plane_format_tests {
+    use super::*;
+    #[test]
+    fn retained_planes_and_layout_agree_on_transfer_format() {
+        for (internal, format, bytes) in [
+            (0x81a5, 0x1902, 4),
+            (0x81a6, 0x1902, 4),
+            (0x81a7, 0x1902, 4),
+            (0x1902, 0x1902, 4),
+            (0x88f0, DEPTH_STENCIL, 4),
+            (DEPTH_STENCIL, DEPTH_STENCIL, 4),
+            (0x8d48, 0x1901, 1),
+            (0x1901, 0x1901, 1),
+            (0x8058, RGBA, 4),
+        ] {
+            let (actual, _, length) = Plane::layout(3, 5, internal).unwrap();
+            assert_eq!(Plane::transfer_format(internal), format);
+            assert_eq!((actual, length), (format, 15 * bytes));
+        }
+    }
 }

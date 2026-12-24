@@ -350,7 +350,11 @@ impl process::Host for RunHook {
             error: &mut self.runtime_error,
             failure: &self.session_error,
             exit: &mut self.startup_exit,
-            launched_child: self.launched_child,
+            launched_child: &mut self.launched_child,
+            #[cfg(feature = "unicorn")]
+            synchronous_launch: Some(&mut self.snapshots.synchronous_launch),
+            #[cfg(not(feature = "unicorn"))]
+            synchronous_launch: None,
             has_image: self.frames.has_image(),
         }
     }
@@ -853,21 +857,6 @@ impl RunHook {
         )
     }
 
-    fn run_pending_child(&mut self, state: &mut KernelState) {
-        #[cfg(feature = "unicorn")]
-        let deferred = Some(&mut self.snapshots.synchronous_launch);
-        #[cfg(not(feature = "unicorn"))]
-        let deferred = None;
-        let Some(request) =
-            pocket_session::launch::child::take_pending(state, &mut self.launched_child, deferred)
-        else {
-            return;
-        };
-        let parent = self.pid;
-        let foreground = self.foreground.clone();
-        pocket_session::launch::child::dispatch(self, state, request, parent, foreground);
-    }
-
     fn sync_system_media(&mut self) {
         let status = winceapi::system_media_status();
         if !self.media_was_foreground || status != self.last_system_media {
@@ -1097,18 +1086,11 @@ impl FrameHook for RunHook {
     }
 
     fn on_frame(&mut self, state: &mut KernelState) -> FrameAction {
-        let ce_environment = self
-            .ce_environment
-            .clone()
-            .filter(|environment| environment.active_for(self.pid, state));
+        let ce_environment = process::frame_environment(self, state);
 
         self.reap_children();
-        let active = {
-            let focus = self.foreground.load(Ordering::Acquire);
-            ce_environment
-                .as_ref()
-                .map_or(focus == self.pid, |env| env.pumps_input(self.pid, focus))
-        };
+        let active =
+            process::pumps_frame_input(ce_environment.as_ref(), self.pid, &self.foreground);
         if active {
             self.visual.set_cursor(state.controls.cursor_handle);
         }
@@ -1156,7 +1138,7 @@ impl FrameHook for RunHook {
             }
         }
         if !stop_requested {
-            self.run_pending_child(state);
+            process::run_pending_child(self, state);
         }
         stop_requested |= self.stopped_by_user;
 

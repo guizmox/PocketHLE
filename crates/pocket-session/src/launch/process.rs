@@ -5,7 +5,9 @@ use super::{
 };
 use crate::{ce::Environment, devices::Devices, SessionFailure};
 use pocket_core::{
-    kernel::{memory_division::MemoryDivision, FrameHook, Framebuffer, ProcessHandleContext},
+    kernel::{
+        memory_division::MemoryDivision, FrameHook, Framebuffer, KernelState, ProcessHandleContext,
+    },
     Emulator,
 };
 use pocket_library::{session_diagnostic::ExitPhase, GameEntry, LauncherConfig, LauncherProfile};
@@ -37,8 +39,44 @@ pub struct Runtime<'a> {
     pub error: &'a mut Option<String>,
     pub failure: &'a SessionFailure,
     pub exit: &'a mut ExitPhase,
-    pub launched_child: bool,
+    pub launched_child: &'a mut bool,
+    /// None when the frontend does not install a synchronous checkpoint handler.
+    pub synchronous_launch: Option<&'a mut bool>,
     pub has_image: bool,
+}
+
+/// Poll after handling stop requests. Release the runtime borrow before
+/// handing the complete hook to inline or concurrent child execution.
+pub fn run_pending_child<H: Host>(hook: &mut H, state: &mut KernelState) {
+    let runtime = hook.runtime();
+    let Some(request) =
+        super::child::take_pending(state, runtime.launched_child, runtime.synchronous_launch)
+    else {
+        return;
+    };
+    let parent = *runtime.pid;
+    let foreground = Arc::clone(runtime.foreground);
+    super::child::dispatch(hook, state, request, parent, foreground);
+}
+
+/// Snapshot the environment before reaping children. Read focus afterwards
+/// because a completed child can return ownership to its parent.
+pub fn frame_environment<H: Host>(hook: &mut H, state: &KernelState) -> Option<Environment> {
+    let runtime = hook.runtime();
+    runtime
+        .environment
+        .as_ref()
+        .filter(|env| env.active_for(*runtime.pid, state))
+        .cloned()
+}
+
+pub fn pumps_frame_input(
+    environment: Option<&Environment>,
+    pid: u32,
+    foreground: &AtomicU32,
+) -> bool {
+    let focus = foreground.load(std::sync::atomic::Ordering::Acquire);
+    environment.map_or(focus == pid, |env| env.pumps_input(pid, focus))
 }
 
 /// Frontend-owned resources and effects. Cargo can unify features across
@@ -382,7 +420,7 @@ impl NativeLaunch<'_> {
         });
         let state = hook.runtime();
         let blank = !state.has_image && image.is_none();
-        let (code, phase) = report.finish(&emu, state.launched_child, blank, lines);
+        let (code, phase) = report.finish(&emu, *state.launched_child, blank, lines);
         *state.exit = phase;
         release_process(emu, view, code);
         #[cfg(feature = "snapshots")]

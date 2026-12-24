@@ -2,6 +2,62 @@
 
 use super::*;
 
+// Modal APIs decode arguments through CallCtx, then save SP before LR.
+// Popup menus supply their own translated arguments but share the return path.
+pub(super) fn capture_modal_frame(ctx: &mut CallCtx<'_>) -> Result<GuestCallFrame, KernelError> {
+    Ok(GuestCallFrame {
+        args: [
+            ctx.arg_u32(0)?,
+            ctx.arg_u32(1)?,
+            ctx.arg_u32(2)?,
+            ctx.arg_u32(3)?,
+        ],
+        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
+        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
+    })
+}
+
+pub(super) fn restore_modal_frame(
+    ctx: &mut CallCtx<'_>,
+    frame: GuestCallFrame,
+) -> Result<(), KernelError> {
+    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
+        .into_iter()
+        .zip(frame.args)
+    {
+        ctx.cpu.write_reg(reg, value)?;
+    }
+    ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
+    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
+    Ok(())
+}
+
+/// A nested call on the same thread must not consume the suspended dialog.
+pub(super) fn owns_modal_frame(
+    ctx: &mut CallCtx<'_>,
+    thread: usize,
+    thunk: u32,
+    sp: u32,
+) -> Result<bool, KernelError> {
+    Ok(thread == ctx.kernel.current_thread
+        && thunk == ctx.thunk.thunk_va
+        && sp == ctx.cpu.read_reg(ArmReg::Sp)?)
+}
+
+/// A worker can hand off the CPU. Otherwise resume this exact API thunk.
+pub(super) fn retry_modal_call(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if let Some(outcome) = wait_display_until(
+        ctx,
+        std::time::Instant::now() + std::time::Duration::from_millis(1),
+    )? {
+        return Ok(outcome);
+    }
+    Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va))
+}
+
+// Outside the 16-bit command ID range. Kept until DefDlgProc handles the return.
+const DISPATCHED_CLOSE: u32 = 0x1_0000;
+
 /// `DialogBoxIndirectParamW(hInstance, lpTemplate, hWndParent, lpDialogFunc, dwInitParam)`
 /// and `DialogBoxParamW`, which reaches us with the template already
 /// resolved to a pointer.
@@ -27,86 +83,8 @@ pub(super) fn dialog_box_indirect_param_w(
     if let Some(outcome) = tab_control::resume(ctx)? {
         return Ok(outcome);
     }
-    // First pass: materialise the template and register the DialogProc.
-    let nested = ctx.kernel.modal_dialog.as_ref().is_some_and(|d| {
-        d.thread == ctx.kernel.current_thread
-            && ctx.cpu.read_reg(ArmReg::Sp).is_ok_and(|sp| sp < d.frame.sp)
-    });
-    if ctx.kernel.modal_dialog.is_none() || nested {
-        let lp_template = ctx.arg_u32(1)?;
-        let dialog_proc = ctx.arg_u32(3)?;
-        if dialog_proc == 0 {
-            // Nothing to pump: behave as the old stub did rather than
-            // park forever on a dialog that can never call `EndDialog`.
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        let previous_active = ctx.kernel.active_window;
-        let previous_focus = ctx.kernel.controls.focus;
-        // Each nested dialog owns its panel, children and procedure. Reusing
-        // the outer handle overwrites both its controls and its continuation.
-        let hwnd = if nested {
-            let owner = ctx.arg_u32(2)?;
-            let Some(hwnd) = (0xDEAD_1000..0xDEAD_2000).find(|h| {
-                *h != owner
-                    && !ctx.kernel.window_classes.contains_key(h)
-                    && !ctx.kernel.window_rects.contains_key(h)
-                    && !ctx.kernel.window_parents.values().any(|p| p == h)
-                    && ctx.kernel.controls.get(*h).is_none()
-                    && ctx.kernel.controls.panel(*h).is_none()
-            }) else {
-                return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
-            };
-            hwnd
-        } else {
-            FAKE_MODAL_HWND
-        };
-        build_dialog_from_template_for(ctx, lp_template, hwnd, true)?;
-        // A template we could not parse leaves no panel behind; without
-        // controls the dialog can never be answered.
-        if ctx.kernel.controls.panel(hwnd).is_none() {
-            log::debug!("DialogBoxIndirectParamW: no panel materialised, reporting cancelled");
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        let frame = GuestCallFrame {
-            args: [
-                ctx.arg_u32(0)?,
-                ctx.arg_u32(1)?,
-                ctx.arg_u32(2)?,
-                ctx.arg_u32(3)?,
-            ],
-            sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-            lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-        };
-        ctx.kernel.window_parents.insert(hwnd, frame.args[2]);
-        ctx.kernel.window_classes.insert(hwnd, "#32770".into());
-        let mut windows = ctx.kernel.controls.children_of(hwnd);
-        windows.push(hwnd);
-        for hwnd in windows {
-            ctx.kernel
-                .window_threads
-                .insert(hwnd, ctx.kernel.current_thread);
-        }
-        ctx.kernel.active_window = hwnd;
-        let parent = ctx.kernel.modal_dialog.take().map(Box::new);
-        ctx.kernel.modal_dialog = Some(ModalDialog {
-            parent,
-            thread: ctx.kernel.current_thread,
-            previous_active,
-            previous_focus,
-            frame,
-            hwnd,
-            proc: dialog_proc,
-            result: None,
-            initialised: false,
-            dispatched: None,
-            spins: 0,
-        });
-        // Route `SendMessageW` / `DispatchMessageW` for this handle at
-        // the DialogProc rather than the frame window's WndProc.
-        ctx.kernel.window_procs.insert(hwnd, dialog_proc);
-        ctx.kernel.publish_broadcast_window(hwnd);
-        ctx.kernel.framebuffer.mark_dirty();
-        log::debug!("DialogBoxIndirectParamW: modal dialog up, proc=0x{dialog_proc:08x}");
+    if let Some(outcome) = begin_modal_dialog(ctx)? {
+        return Ok(outcome);
     }
 
     // `WM_INITDIALOG` first, exactly once: the app fills its checkboxes
@@ -114,37 +92,7 @@ pub(super) fn dialog_box_indirect_param_w(
     // run.
     let pending_init = matches!(ctx.kernel.modal_dialog.as_ref(), Some(d) if !d.initialised);
     if pending_init {
-        let (hwnd, proc) = {
-            let d = ctx.kernel.modal_dialog.as_mut().expect("checked above");
-            d.initialised = true;
-            (d.hwnd, d.proc)
-        };
-        // This API owns its modal pump, so it must deliver the initial
-        // paint after initialization rather than waiting for GetMessage.
-        if ctx.kernel.posted_messages.len() < 256 {
-            ctx.kernel.posted_messages.push_back((hwnd, WM_PAINT, 0, 0));
-        }
-        let init_param = ctx.arg_u32(4).unwrap_or(0);
-        // Re-enter this handler when the DialogProc returns, so the pump
-        // below picks up from the next pass.
-        let thunk_va = ctx.thunk.thunk_va;
-        ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-        ctx.cpu.write_reg(ArmReg::R1, WM_INITDIALOG)?;
-        ctx.cpu.write_reg(ArmReg::R2, 0)?;
-        ctx.cpu.write_reg(ArmReg::R3, init_param)?;
-        ctx.cpu.write_reg(ArmReg::Lr, thunk_va)?;
-        let template = ctx
-            .kernel
-            .modal_dialog
-            .as_ref()
-            .expect("initialized dialog")
-            .frame
-            .args[1];
-        if dialog_children::has_custom(ctx, template) {
-            return dialog_children::begin(ctx, hwnd, proc, template, init_param);
-        }
-        log::debug!("DialogBoxIndirectParamW -> WM_INITDIALOG at 0x{proc:08x}");
-        return Ok(DispatchOutcome::JumpTo(proc));
+        return initialize_modal_dialog(ctx);
     }
 
     // A modal message loop must service synchronous sends from other threads.
@@ -163,7 +111,6 @@ pub(super) fn dialog_box_indirect_param_w(
     // applies each setting as it is toggled and returns FALSE from
     // `WM_COMMAND(IDOK)` — on a device the default handler is what
     // actually closes it, so without this the dialog stays up forever.
-    const DISPATCHED_CLOSE: u32 = 0x1_0000;
     if let Some(id) = ctx
         .kernel
         .modal_dialog
@@ -196,6 +143,135 @@ pub(super) fn dialog_box_indirect_param_w(
         .as_ref()
         .map(|d| d.hwnd)
         .unwrap_or(FAKE_MODAL_HWND);
+    if let Some(outcome) = pump_modal_input(ctx, modal_hwnd)? {
+        return Ok(outcome);
+    }
+    if let Some(outcome) = dispatch_modal_messages(ctx, modal_hwnd)? {
+        return Ok(outcome);
+    }
+
+    // A modal loop blocks its caller, not the other guest threads. In
+    // particular a progress dialog may run on a worker while its creator
+    // performs the operation it reports (Quake 3's memory partitioning).
+    // Keep this exact thunk/register continuation when handing off the CPU;
+    // returning from DialogBox here would prematurely dismiss the dialog.
+    retry_modal_call(ctx)
+}
+
+fn begin_modal_dialog(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    // First pass: materialise the template and register the DialogProc.
+    let nested = ctx.kernel.modal_dialog.as_ref().is_some_and(|d| {
+        d.thread == ctx.kernel.current_thread
+            && ctx.cpu.read_reg(ArmReg::Sp).is_ok_and(|sp| sp < d.frame.sp)
+    });
+    if ctx.kernel.modal_dialog.is_none() || nested {
+        let lp_template = ctx.arg_u32(1)?;
+        let dialog_proc = ctx.arg_u32(3)?;
+        if dialog_proc == 0 {
+            // Nothing to pump: behave as the old stub did rather than
+            // park forever on a dialog that can never call `EndDialog`.
+            return Ok(Some(DispatchOutcome::ReturnedR0(1)));
+        }
+        let previous_active = ctx.kernel.active_window;
+        let previous_focus = ctx.kernel.controls.focus;
+        // Each nested dialog owns its panel, children and procedure. Reusing
+        // the outer handle overwrites both its controls and its continuation.
+        let hwnd = if nested {
+            let owner = ctx.arg_u32(2)?;
+            let Some(hwnd) = (0xDEAD_1000..0xDEAD_2000).find(|h| {
+                *h != owner
+                    && !ctx.kernel.window_classes.contains_key(h)
+                    && !ctx.kernel.window_rects.contains_key(h)
+                    && !ctx.kernel.window_parents.values().any(|p| p == h)
+                    && ctx.kernel.controls.get(*h).is_none()
+                    && ctx.kernel.controls.panel(*h).is_none()
+            }) else {
+                return Ok(Some(DispatchOutcome::ReturnedR0(u32::MAX)));
+            };
+            hwnd
+        } else {
+            FAKE_MODAL_HWND
+        };
+        build_dialog_from_template_for(ctx, lp_template, hwnd, true)?;
+        // A template we could not parse leaves no panel behind; without
+        // controls the dialog can never be answered.
+        if ctx.kernel.controls.panel(hwnd).is_none() {
+            log::debug!("DialogBoxIndirectParamW: no panel materialised, reporting cancelled");
+            return Ok(Some(DispatchOutcome::ReturnedR0(1)));
+        }
+        let frame = capture_modal_frame(ctx)?;
+        ctx.kernel.window_parents.insert(hwnd, frame.args[2]);
+        ctx.kernel.window_classes.insert(hwnd, "#32770".into());
+        let mut windows = ctx.kernel.controls.children_of(hwnd);
+        windows.push(hwnd);
+        for hwnd in windows {
+            ctx.kernel
+                .window_threads
+                .insert(hwnd, ctx.kernel.current_thread);
+        }
+        ctx.kernel.active_window = hwnd;
+        let parent = ctx.kernel.modal_dialog.take().map(Box::new);
+        ctx.kernel.modal_dialog = Some(ModalDialog {
+            parent,
+            thread: ctx.kernel.current_thread,
+            previous_active,
+            previous_focus,
+            frame,
+            hwnd,
+            proc: dialog_proc,
+            result: None,
+            initialised: false,
+            dispatched: None,
+            spins: 0,
+        });
+        // Route `SendMessageW` / `DispatchMessageW` for this handle at
+        // the DialogProc rather than the frame window's WndProc.
+        ctx.kernel.window_procs.insert(hwnd, dialog_proc);
+        ctx.kernel.publish_broadcast_window(hwnd);
+        ctx.kernel.framebuffer.mark_dirty();
+        log::debug!("DialogBoxIndirectParamW: modal dialog up, proc=0x{dialog_proc:08x}");
+    }
+    Ok(None)
+}
+
+fn initialize_modal_dialog(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let (hwnd, proc) = {
+        let d = ctx.kernel.modal_dialog.as_mut().expect("checked above");
+        d.initialised = true;
+        (d.hwnd, d.proc)
+    };
+    // This API owns its modal pump, so it must deliver the initial
+    // paint after initialization rather than waiting for GetMessage.
+    if ctx.kernel.posted_messages.len() < 256 {
+        ctx.kernel.posted_messages.push_back((hwnd, WM_PAINT, 0, 0));
+    }
+    let init_param = ctx.arg_u32(4).unwrap_or(0);
+    // Re-enter this handler when the DialogProc returns, so the pump
+    // below picks up from the next pass.
+
+    prepare_window_callback(
+        ctx.cpu,
+        ctx.thunk.thunk_va,
+        [hwnd, WM_INITDIALOG, 0, init_param],
+    )?;
+    let template = ctx
+        .kernel
+        .modal_dialog
+        .as_ref()
+        .expect("initialized dialog")
+        .frame
+        .args[1];
+    if dialog_children::has_custom(ctx, template) {
+        return dialog_children::begin(ctx, hwnd, proc, template, init_param);
+    }
+    log::debug!("DialogBoxIndirectParamW -> WM_INITDIALOG at 0x{proc:08x}");
+    Ok(DispatchOutcome::JumpTo(proc))
+}
+
+fn pump_modal_input(
+    ctx: &mut CallCtx<'_>,
+    modal_hwnd: u32,
+) -> Result<Option<DispatchOutcome>, KernelError> {
     crate::shell_keyboard::service(ctx);
     while let Some(ev) = take_pending_input(ctx) {
         update_key_state(ctx, ev);
@@ -297,7 +373,6 @@ pub(super) fn dialog_box_indirect_param_w(
             let wparam = (id & 0xFFFF) | (BN_CLICKED << 16);
             let proc = ctx.kernel.window_procs.get(&parent).copied().unwrap_or(0);
             if proc != 0 {
-                let thunk_va = ctx.thunk.thunk_va;
                 // The caption's OK box is chrome, not a child window:
                 // the shell reports it with a null `lParam`, the same as
                 // a menu command, and only a control passes its handle.
@@ -312,16 +387,22 @@ pub(super) fn dialog_box_indirect_param_w(
                 {
                     d.dispatched = Some(id);
                 }
-                ctx.cpu.write_reg(ArmReg::R0, parent)?;
-                ctx.cpu.write_reg(ArmReg::R1, WM_COMMAND)?;
-                ctx.cpu.write_reg(ArmReg::R2, wparam)?;
-                ctx.cpu.write_reg(ArmReg::R3, lparam)?;
-                ctx.cpu.write_reg(ArmReg::Lr, thunk_va)?;
-                return Ok(DispatchOutcome::JumpTo(proc));
+                prepare_window_callback(
+                    ctx.cpu,
+                    ctx.thunk.thunk_va,
+                    [parent, WM_COMMAND, wparam, lparam],
+                )?;
+                return Ok(Some(DispatchOutcome::JumpTo(proc)));
             }
         }
     }
+    Ok(None)
+}
 
+fn dispatch_modal_messages(
+    ctx: &mut CallCtx<'_>,
+    modal_hwnd: u32,
+) -> Result<Option<DispatchOutcome>, KernelError> {
     // Dispatch only this modal tree's posted traffic. Its native WM_PAINT
     // draws custom confirmation text, and child procedures draw icon buttons.
     // Leave the underlying application's queue intact until the modal ends.
@@ -341,18 +422,8 @@ pub(super) fn dialog_box_indirect_param_w(
                 };
             }
         }
-        if message == common_controls::CHANGE {
-            if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wp, lp, true)? {
-                return Ok(outcome);
-            }
-        }
-        if message == updown::CHANGE {
-            if let Some(outcome) = updown::dispatch(ctx, hwnd, message, wp, lp, true)? {
-                return Ok(outcome);
-            }
-        }
-        if let Some(outcome) = tab_control::dispatch(ctx, hwnd, message, wp, true)? {
-            return Ok(outcome);
+        if let Some(outcome) = dispatch_control_message(ctx, hwnd, message, wp, lp, true)? {
+            return Ok(Some(outcome));
         }
         let proc = ctx
             .kernel
@@ -362,12 +433,8 @@ pub(super) fn dialog_box_indirect_param_w(
             .or_else(|| builtin_window_proc(ctx.kernel, hwnd))
             .unwrap_or(0);
         if proc != 0 {
-            ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-            ctx.cpu.write_reg(ArmReg::R1, message)?;
-            ctx.cpu.write_reg(ArmReg::R2, wp)?;
-            ctx.cpu.write_reg(ArmReg::R3, lp)?;
-            ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
-            return Ok(DispatchOutcome::JumpTo(proc));
+            prepare_window_callback(ctx.cpu, ctx.thunk.thunk_va, [hwnd, message, wp, lp])?;
+            return Ok(Some(DispatchOutcome::JumpTo(proc)));
         }
     }
 
@@ -392,22 +459,10 @@ pub(super) fn dialog_box_indirect_param_w(
                 },
             )?;
             ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
-            return Ok(DispatchOutcome::JumpTo(proc));
+            return Ok(Some(DispatchOutcome::JumpTo(proc)));
         }
     }
-
-    // A modal loop blocks its caller, not the other guest threads. In
-    // particular a progress dialog may run on a worker while its creator
-    // performs the operation it reports (Quake 3's memory partitioning).
-    // Keep this exact thunk/register continuation when handing off the CPU;
-    // returning from DialogBox here would prematurely dismiss the dialog.
-    if let Some(outcome) = wait_display_until(
-        ctx,
-        std::time::Instant::now() + std::time::Duration::from_millis(1),
-    )? {
-        return Ok(outcome);
-    }
-    Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va))
+    Ok(None)
 }
 
 pub(super) fn finish_modal_dialog(
@@ -422,14 +477,7 @@ pub(super) fn finish_modal_dialog(
             ctx.thunk.thunk_va,
             frame.sp,
         ));
-        for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-            .into_iter()
-            .zip(frame.args)
-        {
-            ctx.cpu.write_reg(reg, value)?;
-        }
-        ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-        ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
+        restore_modal_frame(ctx, frame)?;
     }
     Ok(DispatchOutcome::ReturnedR0(result))
 }
@@ -1103,11 +1151,7 @@ pub(super) fn create_dialog_indirect_param_w(
                 ctx.kernel.dialog_frame = None;
                 ctx.kernel.dialog_frame_hwnd = 0;
             }
-            ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-            ctx.cpu.write_reg(ArmReg::R1, frame.args[1])?;
-            ctx.cpu.write_reg(ArmReg::R2, frame.args[2])?;
-            ctx.cpu.write_reg(ArmReg::R3, frame.args[3])?;
-            ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
+            frame.restore_preserving_r0(ctx.cpu)?;
             log::debug!("CreateDialogIndirectParamW -> hwnd=0x{hwnd:08x}");
             return Ok(DispatchOutcome::ReturnedR0(hwnd));
         }
@@ -1158,24 +1202,14 @@ pub(super) fn create_dialog_indirect_param_w(
     ctx.kernel.window_procs.insert(hwnd, default_proc);
     ctx.kernel.publish_broadcast_window(hwnd);
     ctx.kernel.window_extra.insert((hwnd, 4), dialog_proc);
-    let args = [
-        ctx.cpu.read_reg(ArmReg::R0)?,
-        ctx.cpu.read_reg(ArmReg::R1)?,
-        ctx.cpu.read_reg(ArmReg::R2)?,
-        ctx.cpu.read_reg(ArmReg::R3)?,
-    ];
-    let frame = GuestCallFrame {
-        args,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-    };
+    let frame = GuestCallFrame::capture(ctx.cpu)?;
     // DialogProc's four arguments all travel in registers, so the guest
     // stack needs no adjustment here.
-    ctx.cpu.write_reg(ArmReg::R0, hwnd)?;
-    ctx.cpu.write_reg(ArmReg::R1, WM_INITDIALOG)?;
-    ctx.cpu.write_reg(ArmReg::R2, 0)?;
-    ctx.cpu.write_reg(ArmReg::R3, init_param)?;
-    ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
+    prepare_window_callback(
+        ctx.cpu,
+        ctx.thunk.thunk_va,
+        [hwnd, WM_INITDIALOG, 0, init_param],
+    )?;
     if let Some(parent) = ctx.kernel.dialog_frame.take() {
         ctx.kernel
             .dialog_frame_stack

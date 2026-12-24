@@ -410,16 +410,7 @@ fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, Kernel
     let state = FileDialog {
         thread: ctx.kernel.current_thread,
         thunk: ctx.thunk.thunk_va,
-        frame: GuestCallFrame {
-            args: [
-                ctx.arg_u32(0)?,
-                ctx.arg_u32(1)?,
-                ctx.arg_u32(2)?,
-                ctx.arg_u32(3)?,
-            ],
-            sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-            lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-        },
+        frame: capture_modal_frame(ctx)?,
         ofn,
         hwnd,
         previous_active: ctx.kernel.active_window,
@@ -575,14 +566,7 @@ fn finish(
     discard_window_metadata(ctx, &state.hwnd)?;
     ctx.kernel.active_window = state.previous_active;
     ctx.kernel.controls.focus = state.previous_focus;
-    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(state.frame.args)
-    {
-        ctx.cpu.write_reg(reg, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, state.frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, state.frame.lr)?;
+    restore_modal_frame(ctx, state.frame)?;
     queue_visible_window_paints(ctx.kernel, state.previous_active);
     repaint_controls(ctx);
     ctx.kernel.framebuffer.mark_dirty();
@@ -590,10 +574,7 @@ fn finish(
 }
 fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError> {
     let mut state = if let Some(state) = ctx.kernel.controls.file_dialog.take() {
-        if state.thread != ctx.kernel.current_thread
-            || state.thunk != ctx.thunk.thunk_va
-            || state.frame.sp != ctx.cpu.read_reg(ArmReg::Sp)?
-        {
+        if !owns_modal_frame(ctx, state.thread, state.thunk, state.frame.sp)? {
             ctx.kernel.controls.file_dialog = Some(state);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
@@ -731,13 +712,7 @@ fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError
         ctx.kernel.framebuffer.mark_dirty();
     }
     ctx.kernel.controls.file_dialog = Some(state);
-    if let Some(outcome) = wait_display_until(
-        ctx,
-        std::time::Instant::now() + std::time::Duration::from_millis(1),
-    )? {
-        return Ok(outcome);
-    }
-    Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va))
+    retry_modal_call(ctx)
 }
 
 #[cfg(test)]

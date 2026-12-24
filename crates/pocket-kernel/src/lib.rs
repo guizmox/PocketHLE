@@ -988,6 +988,33 @@ pub struct GuestCallFrame {
     pub sp: u32,
 }
 
+impl GuestCallFrame {
+    /// Capture register arguments before redirecting the guest to a callback.
+    pub fn capture(cpu: &mut dyn Cpu) -> Result<Self, KernelError> {
+        Ok(Self {
+            args: [
+                cpu.read_reg(ArmReg::R0)?,
+                cpu.read_reg(ArmReg::R1)?,
+                cpu.read_reg(ArmReg::R2)?,
+                cpu.read_reg(ArmReg::R3)?,
+            ],
+            lr: cpu.read_reg(ArmReg::Lr)?,
+            sp: cpu.read_reg(ArmReg::Sp)?,
+        })
+    }
+
+    /// The interrupted API still needs the callback result in R0.
+    /// Full message dispatch has its own nonvolatile register contract.
+    pub fn restore_preserving_r0(&self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
+        cpu.write_reg(ArmReg::Sp, self.sp)?;
+        cpu.write_reg(ArmReg::R1, self.args[1])?;
+        cpu.write_reg(ArmReg::R2, self.args[2])?;
+        cpu.write_reg(ArmReg::R3, self.args[3])?;
+        cpu.write_reg(ArmReg::Lr, self.lr)?;
+        Ok(())
+    }
+}
+
 /// Registers saved by the DispatchMessage guest callback boundary.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct DispatchMessageFrame {
@@ -1016,16 +1043,12 @@ impl DispatchMessageFrame {
         for (value, reg) in nonvolatile.iter_mut().zip(Self::NONVOLATILE) {
             *value = cpu.read_reg(reg)?;
         }
+        let GuestCallFrame { args, lr, sp } = GuestCallFrame::capture(cpu)?;
         Ok(Self {
             message,
-            args: [
-                cpu.read_reg(ArmReg::R0)?,
-                cpu.read_reg(ArmReg::R1)?,
-                cpu.read_reg(ArmReg::R2)?,
-                cpu.read_reg(ArmReg::R3)?,
-            ],
-            lr: cpu.read_reg(ArmReg::Lr)?,
-            sp: cpu.read_reg(ArmReg::Sp)?,
+            args,
+            lr,
+            sp,
             nonvolatile,
         })
     }

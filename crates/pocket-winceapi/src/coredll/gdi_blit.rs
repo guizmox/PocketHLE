@@ -3,6 +3,79 @@
 use super::paint_presentation::{before_copy, CopySource};
 use super::*;
 
+/// Offset locates the first byte of a pixel. The surface column selects
+/// the high or low sub-byte index even for a cropped, byte-aligned fetch.
+struct DibFormat<'a> {
+    bpp: u16,
+    rgb555: bool,
+    palette: &'a [u16],
+}
+
+impl<'a> DibFormat<'a> {
+    fn from_bitmap(bm: &'a pocket_kernel::gdi::Bitmap) -> Self {
+        Self {
+            bpp: bm.bpp,
+            rgb555: bm.dib_rgb555,
+            palette: &bm.dib_palette,
+        }
+    }
+
+    #[inline]
+    fn pixel(&self, raw: &[u8], offset: usize, x: usize) -> u16 {
+        let bytes = raw.get(offset..).unwrap_or_default();
+        match self.bpp {
+            1 | 4 | 8 => {
+                let byte = bytes.first().copied().unwrap_or_default();
+                let index = match self.bpp {
+                    1 => (byte >> (7 - (x & 7))) & 1,
+                    4 if x & 1 == 0 => byte >> 4,
+                    4 => byte & 15,
+                    _ => byte,
+                };
+                self.palette
+                    .get(index as usize)
+                    .copied()
+                    .unwrap_or_default()
+            }
+            16 if bytes.len() >= 2 => {
+                let value = u16::from_le_bytes([bytes[0], bytes[1]]);
+                if self.rgb555 {
+                    pocket_kernel::gdi::rgb555_to_rgb565(value)
+                } else {
+                    value
+                }
+            }
+            24 | 32 if bytes.len() >= 3 => {
+                pocket_kernel::framebuffer::pack_rgb565(bytes[2], bytes[1], bytes[0])
+            }
+            _ => 0,
+        }
+    }
+
+    /// The output is tightly packed, top-down RGB565. Input rows can have
+    /// DWORD padding. Native RGB565 callers retain their direct copy paths.
+    fn decode_rows(
+        &self,
+        raw: &[u8],
+        stride: usize,
+        bottom_up: bool,
+        row_bytes: usize,
+        out: &mut [u8],
+    ) {
+        if row_bytes == 0 {
+            return;
+        }
+        let height = out.len() / row_bytes;
+        for (y, row) in out.chunks_exact_mut(row_bytes).enumerate() {
+            let src = if bottom_up { height - 1 - y } else { y };
+            for (x, pixel) in row.chunks_exact_mut(2).enumerate() {
+                let offset = src * stride + x * usize::from(self.bpp) / 8;
+                pixel.copy_from_slice(&self.pixel(raw, offset, x).to_le_bytes());
+            }
+        }
+    }
+}
+
 pub(super) fn gapi_transfer_changes(
     ctx: &mut CallCtx<'_>,
     len: usize,
@@ -513,48 +586,7 @@ pub(super) fn snapshot_dib_into(
         return true;
     }
 
-    for src_y in 0..bm.height {
-        let dst_y = if bm.dib_bottom_up {
-            bm.height - 1 - src_y
-        } else {
-            src_y
-        };
-        let row_off = (src_y as usize) * stride;
-        let dst_row = (dst_y as usize) * row_bytes;
-        for x in 0..bm.width {
-            let rgb = match bm.bpp {
-                8 => {
-                    let idx = raw[row_off + x as usize] as usize;
-                    *bm.dib_palette.get(idx).unwrap_or(&0)
-                }
-                4 => {
-                    let b = raw[row_off + (x as usize) / 2];
-                    let nib = if x & 1 == 0 { b >> 4 } else { b & 0x0F };
-                    *bm.dib_palette.get(nib as usize).unwrap_or(&0)
-                }
-                1 => {
-                    let b = raw[row_off + (x as usize) / 8];
-                    let bit = 7 - (x & 7);
-                    let v = ((b >> bit) & 1) as usize;
-                    *bm.dib_palette.get(v).unwrap_or(&0)
-                }
-                24 => pocket_kernel::framebuffer::pack_rgb565(
-                    raw[row_off + x as usize * 3 + 2],
-                    raw[row_off + x as usize * 3 + 1],
-                    raw[row_off + x as usize * 3],
-                ),
-                32 => pocket_kernel::framebuffer::pack_rgb565(
-                    raw[row_off + x as usize * 4 + 2],
-                    raw[row_off + x as usize * 4 + 1],
-                    raw[row_off + x as usize * 4],
-                ),
-                _ => 0,
-            };
-            let off = dst_row + (x as usize) * 2;
-            out[off] = rgb as u8;
-            out[off + 1] = (rgb >> 8) as u8;
-        }
-    }
+    DibFormat::from_bitmap(bm).decode_rows(raw, stride, bm.dib_bottom_up, row_bytes, out);
     true
 }
 
@@ -1024,6 +1056,7 @@ pub(super) fn decode_dib_window(
         _ => 16,
     };
     let prefix_bytes = (aligned_sx as u32 * bits_per_px / 8) as usize;
+    let format = DibFormat::from_bitmap(bm);
     for row in 0..copy_h as usize {
         let src_row = row * stride;
         // Raw rows arrive in guest fetch order. Bottom-up DIBs store
@@ -1048,62 +1081,7 @@ pub(super) fn decode_dib_window(
             let x = sx0 + col as i32;
             let bit_pos = (x as u32 * bits_per_px) as usize - prefix_bytes * 8;
             let byte_off = src_row + bit_pos / 8;
-            let rgb: u16 = match bm.bpp {
-                16 => {
-                    let off = byte_off;
-                    if off + 1 >= raw.len() {
-                        0
-                    } else if bm.dib_rgb555 {
-                        pocket_kernel::gdi::rgb555_to_rgb565(u16::from_le_bytes([
-                            raw[off],
-                            raw[off + 1],
-                        ]))
-                    } else {
-                        u16::from_le_bytes([raw[off], raw[off + 1]])
-                    }
-                }
-                8 => {
-                    let off = byte_off;
-                    *bm.dib_palette
-                        .get(raw.get(off).copied().unwrap_or(0) as usize)
-                        .unwrap_or(&0)
-                }
-                4 => {
-                    let b = raw.get(byte_off).copied().unwrap_or(0);
-                    let nib = if x & 1 == 0 { b >> 4 } else { b & 0x0F };
-                    *bm.dib_palette.get(nib as usize).unwrap_or(&0)
-                }
-                1 => {
-                    let b = raw.get(byte_off).copied().unwrap_or(0);
-                    let v = ((b >> (7 - (x & 7))) & 1) as usize;
-                    *bm.dib_palette.get(v).unwrap_or(&0)
-                }
-                24 => {
-                    let off = byte_off;
-                    if off + 2 >= raw.len() {
-                        0
-                    } else {
-                        pocket_kernel::framebuffer::pack_rgb565(
-                            raw[off + 2],
-                            raw[off + 1],
-                            raw[off],
-                        )
-                    }
-                }
-                32 => {
-                    let off = byte_off;
-                    if off + 2 >= raw.len() {
-                        0
-                    } else {
-                        pocket_kernel::framebuffer::pack_rgb565(
-                            raw[off + 2],
-                            raw[off + 1],
-                            raw[off],
-                        )
-                    }
-                }
-                _ => 0,
-            };
+            let rgb = format.pixel(raw, byte_off, x as usize);
             let off = dst_row + col * 2;
             if off + 1 < scratch.len() {
                 scratch[off..off + 2].copy_from_slice(&rgb.to_le_bytes());
@@ -1925,55 +1903,18 @@ fn decode_dib(
         return Ok(Some((raw, width, height)));
     }
     let mut out = vec![0u8; decoded_bytes as usize];
-    for src_y in 0..height {
-        let dst_y = if bottom_up { height - 1 - src_y } else { src_y };
-        let row_off = src_y as usize * row_stride as usize;
-        let dst_row = (dst_y * width * 2) as usize;
-        for x in 0..width {
-            let rgb = match bi_bpp {
-                8 => {
-                    let idx = raw[row_off + x as usize] as usize;
-                    *palette_565.get(idx).unwrap_or(&0)
-                }
-                4 => {
-                    let b = raw[row_off + (x as usize) / 2];
-                    let nib = if x & 1 == 0 { b >> 4 } else { b & 0x0F };
-                    *palette_565.get(nib as usize).unwrap_or(&0)
-                }
-                1 => {
-                    let b = raw[row_off + (x as usize) / 8];
-                    let bit = 7 - (x & 7);
-                    let v = ((b >> bit) & 1) as usize;
-                    *palette_565.get(v).unwrap_or(&0)
-                }
-                16 => {
-                    let p = u16::from_le_bytes([
-                        raw[row_off + x as usize * 2],
-                        raw[row_off + x as usize * 2 + 1],
-                    ]);
-                    if rgb555 {
-                        pocket_kernel::gdi::rgb555_to_rgb565(p)
-                    } else {
-                        p
-                    }
-                }
-                24 => pocket_kernel::framebuffer::pack_rgb565(
-                    raw[row_off + x as usize * 3 + 2],
-                    raw[row_off + x as usize * 3 + 1],
-                    raw[row_off + x as usize * 3],
-                ),
-                32 => pocket_kernel::framebuffer::pack_rgb565(
-                    raw[row_off + x as usize * 4 + 2],
-                    raw[row_off + x as usize * 4 + 1],
-                    raw[row_off + x as usize * 4],
-                ),
-                _ => 0,
-            };
-            let off = dst_row + (x as usize) * 2;
-            out[off] = rgb as u8;
-            out[off + 1] = (rgb >> 8) as u8;
-        }
+    DibFormat {
+        bpp: bi_bpp,
+        rgb555,
+        palette: &palette_565,
     }
+    .decode_rows(
+        &raw,
+        row_stride as usize,
+        bottom_up,
+        width as usize * 2,
+        &mut out,
+    );
     Ok(Some((out, width, height)))
 }
 
@@ -2133,4 +2074,61 @@ pub(super) fn select_clip_rgn(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
     let complexity = rects.as_deref().map_or(2, clipping::region_kind);
     ctx.kernel.gdi.dc_mut(dc).unwrap().clip_rects = rects;
     Ok(DispatchOutcome::ReturnedR0(complexity))
+}
+
+#[cfg(test)]
+mod dib_format_tests {
+    use super::DibFormat;
+
+    #[test]
+    fn packed_indices_are_most_significant_first_even_at_a_crop_boundary() {
+        let palette = [10, 20, 30, 40];
+        let mono = DibFormat {
+            bpp: 1,
+            rgb555: false,
+            palette: &palette,
+        };
+        assert_eq!(mono.pixel(&[0x81], 0, 7), 20);
+        assert_eq!(mono.pixel(&[0x81], 0, 6), 10);
+        let four = DibFormat { bpp: 4, ..mono };
+        assert_eq!(four.pixel(&[0x23], 0, 2), 30);
+        assert_eq!(four.pixel(&[0x23], 0, 3), 40);
+        assert_eq!(four.pixel(&[0xff], 0, 3), 0);
+    }
+
+    #[test]
+    fn padded_bottom_up_rows_are_reordered_without_copying_padding() {
+        let format = DibFormat {
+            bpp: 8,
+            rgb555: false,
+            palette: &[0, 0x1234, 0xabcd],
+        };
+        let mut pixels = [0; 8];
+        format.decode_rows(&[1, 2, 99, 99, 2, 1, 99, 99], 4, true, 4, &mut pixels);
+        assert_eq!(pixels, [0xcd, 0xab, 0x34, 0x12, 0x34, 0x12, 0xcd, 0xab]);
+    }
+
+    #[test]
+    fn direct_color_respects_masks_and_ignores_alpha() {
+        let native = DibFormat {
+            bpp: 16,
+            rgb555: false,
+            palette: &[],
+        };
+        assert_eq!(native.pixel(&[0xe0, 3], 0, 0), 0x03e0);
+        let narrow = DibFormat {
+            rgb555: true,
+            ..native
+        };
+        assert_eq!(narrow.pixel(&[0xe0, 3], 0, 0), 0x07e0);
+        for bpp in [24, 32] {
+            let bgr = DibFormat {
+                bpp,
+                rgb555: false,
+                palette: &[],
+            };
+            assert_eq!(bgr.pixel(&[0, 0, 255, 42], 0, 0), 0xf800);
+            assert_eq!(bgr.pixel(&[255, 255], 0, 0), 0);
+        }
+    }
 }

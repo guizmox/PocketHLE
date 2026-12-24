@@ -1167,6 +1167,153 @@ pub(super) fn map_resource_module_inner(
     explicit: bool,
     graph: &mut NativeModuleGraph,
 ) -> Result<Option<u32>, KernelError> {
+    let Some(plan) = prepare_module(ctx, host_path, request, graph.mode)? else {
+        return Ok(None);
+    };
+    let Some(reservation) = reserve_module(ctx, &plan, graph.mode) else {
+        return Ok(None);
+    };
+    let image_entry = install_module(ctx, &plan, &reservation, graph.mode)?;
+    let ModulePlan {
+        slot,
+        base,
+        image,
+        guest_path,
+        forwarders,
+        executable,
+        hle_imports,
+        ..
+    } = plan;
+    let resident = reservation.resident;
+    if ctx.kernel.free_module_bases.last() == Some(&slot) {
+        ctx.kernel.free_module_bases.pop();
+    } else {
+        ctx.kernel.next_module_base = slot + MODULE_REGION_STRIDE;
+    }
+    let name = module_file_name(request);
+    log::info!(
+        "loaded module {name} from {} at 0x{base:08x} ({} sections, {} resources)",
+        host_path.display(),
+        image.sections.len(),
+        image.resources.len()
+    );
+    if let Some(table) = executable.then(|| image.ce_function_table(base)).flatten() {
+        ctx.kernel
+            .image_metadata
+            .ce_function_tables
+            .insert(base, table);
+    }
+    ctx.kernel.modules.push(LoadedModule {
+        dependencies: Vec::new(),
+        attached: false,
+        satellites: Vec::new(),
+        resident_regions: resident,
+        handle: base,
+        name,
+        guest_path: guest_path.clone(),
+        base,
+        image_size: image.size_of_image,
+        image_entry,
+        resources: image.resources,
+        refcount: u32::from(explicit),
+    });
+    graph.new.push(base);
+    ctx.kernel.image_metadata.versions.insert(
+        base,
+        (u32::from(image.subsystem_version.0) << 16) | u32::from(image.subsystem_version.1),
+    );
+    ctx.kernel.image_metadata.slots.insert(base, slot);
+    if graph.mode == ModuleLoadMode::DataFile {
+        ctx.kernel.image_metadata.datafiles.insert(base);
+    }
+    graph.paths.insert(base, host_path.into());
+    let forwarded_keys: Vec<_> = forwarders.keys().cloned().collect();
+    for (name, target) in forwarders {
+        graph.forwarders.insert((base, name), target);
+    }
+    // Publish exports before following edges, so circular imports can bind
+    // addresses without recursively allocating the same DLL again.
+    for (_, import) in image
+        .imports
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| executable && !hle_imports[*index])
+    {
+        let dependency = if let Some(module) = ctx.kernel.module_by_name(&import.dll) {
+            module.base
+        } else {
+            let Some(path) = ctx
+                .kernel
+                .find_module_dependency(&import.dll, host_path, &guest_path)
+            else {
+                set_thread_error(ctx, 126);
+                return Ok(None);
+            };
+            let Some(dependency) =
+                map_resource_module_inner(ctx, &path, &import.dll, false, graph)?
+            else {
+                return Ok(None);
+            };
+            dependency
+        };
+        let key = module_export_key(&import.binding);
+        let Some(address) = resolve_graph_export(
+            ctx,
+            graph,
+            dependency,
+            &key,
+            &mut std::collections::HashSet::new(),
+        )?
+        else {
+            set_thread_error(ctx, 127);
+            return Ok(None);
+        };
+        ctx.cpu.write_mem(import.iat_va, &address.to_le_bytes())?;
+        record_dependency(ctx.kernel, base, dependency);
+    }
+    for key in forwarded_keys {
+        if resolve_graph_export(
+            ctx,
+            graph,
+            base,
+            &key,
+            &mut std::collections::HashSet::new(),
+        )?
+        .is_none()
+        {
+            set_thread_error(ctx, 127);
+            return Ok(None);
+        }
+    }
+    graph.order.push(base);
+    Ok(Some(base))
+}
+
+/// Planning validates the PE and assigns addresses before any heap reservation.
+/// Keep the ordinal tables and import decisions paired with this image.
+struct ModulePlan {
+    image: pocket_pe::LoadedImage,
+    guest_path: String,
+    local_gles: crate::gles_exports::Tables,
+    forwarders: std::collections::BTreeMap<String, pocket_pe::ExportForwarder>,
+    hle_imports: Vec<bool>,
+    section_mappings: Vec<(u32, u32)>,
+    slot: u32,
+    base: u32,
+    executable: bool,
+    fixed: bool,
+    thunk_base: u32,
+    thunk_size: u32,
+    copy_helper: u32,
+    copy_helper_size: u32,
+}
+
+fn prepare_module(
+    ctx: &mut CallCtx<'_>,
+    host_path: &std::path::Path,
+    request: &str,
+    mode: ModuleLoadMode,
+) -> Result<Option<ModulePlan>, KernelError> {
     let bytes = match std::fs::read(host_path) {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -1185,7 +1332,7 @@ pub(super) fn map_resource_module_inner(
             return Ok(None);
         }
     };
-    let mut local_gles = if graph.mode == ModuleLoadMode::DataFile {
+    let mut local_gles = if mode == ModuleLoadMode::DataFile {
         std::collections::HashMap::new()
     } else {
         crate::gles_exports::local_tables(host_path, &image).map_err(KernelError::Loader)?
@@ -1221,7 +1368,7 @@ pub(super) fn map_resource_module_inner(
         set_thread_error(ctx, 8);
         return Ok(None);
     }
-    let executable = graph.mode != ModuleLoadMode::DataFile
+    let executable = mode != ModuleLoadMode::DataFile
         && (image.entry_point != 0 || !image.exports.is_empty() || !image.imports.is_empty());
     let fixed = executable
         && !pocket_pe::runtime_module_has_relocations(&image, &bytes)
@@ -1237,7 +1384,7 @@ pub(super) fn map_resource_module_inner(
     } else {
         Default::default()
     };
-    if graph.mode == ModuleLoadMode::DataFile {
+    if mode == ModuleLoadMode::DataFile {
         // Passive handles own resource bytes, not the ROM module's executable
         // code or its separately addressed RAM globals. Resources may live in
         // any section, so select by actual resource ranges rather than names.
@@ -1332,6 +1479,44 @@ pub(super) fn map_resource_module_inner(
             return Ok(None);
         }
     };
+
+    Ok(Some(ModulePlan {
+        image,
+        guest_path,
+        local_gles,
+        forwarders,
+        hle_imports,
+        section_mappings,
+        slot,
+        base,
+        executable,
+        fixed,
+        thunk_base,
+        thunk_size,
+        copy_helper,
+        copy_helper_size,
+    }))
+}
+
+struct ModuleReservation {
+    resident: Vec<(u32, u32)>,
+    arena_regions: Vec<(u32, u32)>,
+    lazy: bool,
+}
+
+fn reserve_module(
+    ctx: &mut CallCtx<'_>,
+    plan: &ModulePlan,
+    mode: ModuleLoadMode,
+) -> Option<ModuleReservation> {
+    let ModulePlan {
+        executable,
+        fixed,
+        thunk_base,
+        thunk_size,
+        ..
+    } = *plan;
+    let section_mappings = &plan.section_mappings;
     let mut resident: Vec<(u32, u32)> = section_mappings
         .iter()
         .copied()
@@ -1363,7 +1548,7 @@ pub(super) fn map_resource_module_inner(
         })
     {
         set_thread_error(ctx, 487);
-        return Ok(None);
+        return None;
     }
     let mut reserved = Vec::new();
     for &(start, size) in &arena_regions {
@@ -1372,11 +1557,11 @@ pub(super) fn map_resource_module_inner(
                 ctx.kernel.heap.release_arena_region(base, bytes);
             }
             set_thread_error(ctx, 487);
-            return Ok(None);
+            return None;
         }
         reserved.push((start, size));
     }
-    let lazy = graph.mode != ModuleLoadMode::Resident && ctx.cpu.supports_image_paging();
+    let lazy = mode != ModuleLoadMode::Resident && ctx.cpu.supports_image_paging();
     let charge = if lazy {
         if executable && thunk_size != 0 {
             vec![(thunk_base, thunk_size)]
@@ -1395,13 +1580,40 @@ pub(super) fn map_resource_module_inner(
             ctx.kernel.heap.release_arena_region(start, size);
         }
         set_thread_error(ctx, 8);
-        return Ok(None);
+        return None;
     }
+
+    Some(ModuleReservation {
+        resident,
+        arena_regions,
+        lazy,
+    })
+}
+
+/// The rollback list contains only new mappings, never borrowed arena pages.
+fn install_module(
+    ctx: &mut CallCtx<'_>,
+    plan: &ModulePlan,
+    reservation: &ModuleReservation,
+    mode: ModuleLoadMode,
+) -> Result<u32, KernelError> {
+    let ModulePlan {
+        base,
+        executable,
+        thunk_base,
+        thunk_size,
+        copy_helper,
+        copy_helper_size,
+        ..
+    } = *plan;
+    let image = &plan.image;
+    let arena_regions = &reservation.arena_regions;
+    let lazy = reservation.lazy;
     let mut mapped = Vec::new();
     let mut image_entry = 0;
     let mapping = (|| -> Result<(), KernelError> {
-        for (s, &(address, aligned)) in image.sections.iter().zip(&section_mappings) {
-            let prot = if graph.mode == ModuleLoadMode::DataFile {
+        for (s, &(address, aligned)) in image.sections.iter().zip(&plan.section_mappings) {
+            let prot = if mode == ModuleLoadMode::DataFile {
                 Prot::READ
             } else {
                 pocket_kernel::image_memory::image_section_protection(
@@ -1452,13 +1664,13 @@ pub(super) fn map_resource_module_inner(
                 .imports
                 .iter()
                 .enumerate()
-                .filter(|(index, _)| hle_imports[*index])
+                .filter(|(index, _)| plan.hle_imports[*index])
             {
                 let address = thunk_base + index as u32 * pocket_kernel::THUNK_STRIDE;
                 let friendly_name = match &import.binding {
                     pocket_pe::ImportBinding::Name(name) => Some(name.clone()),
                     pocket_pe::ImportBinding::Ordinal(ordinal) => crate::gles_exports::resolve(
-                        &local_gles,
+                        &plan.local_gles,
                         &import.dll,
                         *ordinal,
                         ctx.cpu.arch(),
@@ -1523,7 +1735,7 @@ pub(super) fn map_resource_module_inner(
             ctx.kernel.dynamic_exports.insert(base, exports);
             if image.entry_point != 0 {
                 image_entry = (image.entry_va() & !1)
-                    | u32::from(pocket_kernel::image_uses_thumb_entry(ctx.cpu, &image)?);
+                    | u32::from(pocket_kernel::image_uses_thumb_entry(ctx.cpu, image)?);
             }
         }
         Ok(())
@@ -1532,7 +1744,7 @@ pub(super) fn map_resource_module_inner(
         for &(start, size) in mapped.iter().rev() {
             ctx.cpu.unmap_region(start, size)?;
         }
-        for &(start, size) in &resident {
+        for &(start, size) in &reservation.resident {
             if arena_regions.contains(&(start, size)) {
                 ctx.kernel.heap.release_arena_region(start, size);
             } else {
@@ -1545,119 +1757,28 @@ pub(super) fn map_resource_module_inner(
         ctx.kernel.dynamic_exports.remove(&base);
         return Err(error);
     }
-    if ctx.kernel.free_module_bases.last() == Some(&slot) {
-        ctx.kernel.free_module_bases.pop();
-    } else {
-        ctx.kernel.next_module_base = slot + MODULE_REGION_STRIDE;
+
+    Ok(image_entry)
+}
+
+pub(super) fn module_export_key(binding: &pocket_pe::ImportBinding) -> String {
+    match binding {
+        pocket_pe::ImportBinding::Name(name) => name.clone(),
+        pocket_pe::ImportBinding::Ordinal(ordinal) => format!("#{ordinal}"),
     }
-    let name = module_file_name(request);
-    log::info!(
-        "loaded module {name} from {} at 0x{base:08x} ({} sections, {} resources)",
-        host_path.display(),
-        image.sections.len(),
-        image.resources.len()
-    );
-    if let Some(table) = executable.then(|| image.ce_function_table(base)).flatten() {
-        ctx.kernel
-            .image_metadata
-            .ce_function_tables
-            .insert(base, table);
+}
+
+/// Edges are recorded after a provider has successfully resolved. Preserve
+/// first-seen order for unloading, including repeated name/ordinal imports.
+pub(super) fn record_dependency(kernel: &mut KernelState, base: u32, dependency: u32) {
+    let module = kernel
+        .modules
+        .iter_mut()
+        .find(|module| module.base == base)
+        .expect("published module owns this import");
+    if !module.dependencies.contains(&dependency) {
+        module.dependencies.push(dependency);
     }
-    ctx.kernel.modules.push(LoadedModule {
-        dependencies: Vec::new(),
-        attached: false,
-        satellites: Vec::new(),
-        resident_regions: resident,
-        handle: base,
-        name,
-        guest_path: guest_path.clone(),
-        base,
-        image_size: image.size_of_image,
-        image_entry,
-        resources: image.resources,
-        refcount: u32::from(explicit),
-    });
-    graph.new.push(base);
-    ctx.kernel.image_metadata.versions.insert(
-        base,
-        (u32::from(image.subsystem_version.0) << 16) | u32::from(image.subsystem_version.1),
-    );
-    ctx.kernel.image_metadata.slots.insert(base, slot);
-    if graph.mode == ModuleLoadMode::DataFile {
-        ctx.kernel.image_metadata.datafiles.insert(base);
-    }
-    graph.paths.insert(base, host_path.into());
-    let forwarded_keys: Vec<_> = forwarders.keys().cloned().collect();
-    for (name, target) in forwarders {
-        graph.forwarders.insert((base, name), target);
-    }
-    // Publish exports before following edges, so circular imports can bind
-    // addresses without recursively allocating the same DLL again.
-    for (_, import) in image
-        .imports
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| executable && !hle_imports[*index])
-    {
-        let dependency = if let Some(module) = ctx.kernel.module_by_name(&import.dll) {
-            module.base
-        } else {
-            let Some(path) = ctx
-                .kernel
-                .find_module_dependency(&import.dll, host_path, &guest_path)
-            else {
-                set_thread_error(ctx, 126);
-                return Ok(None);
-            };
-            let Some(dependency) =
-                map_resource_module_inner(ctx, &path, &import.dll, false, graph)?
-            else {
-                return Ok(None);
-            };
-            dependency
-        };
-        let key = match &import.binding {
-            pocket_pe::ImportBinding::Name(name) => name.clone(),
-            pocket_pe::ImportBinding::Ordinal(ordinal) => format!("#{ordinal}"),
-        };
-        let Some(address) = resolve_graph_export(
-            ctx,
-            graph,
-            dependency,
-            &key,
-            &mut std::collections::HashSet::new(),
-        )?
-        else {
-            set_thread_error(ctx, 127);
-            return Ok(None);
-        };
-        ctx.cpu.write_mem(import.iat_va, &address.to_le_bytes())?;
-        let module = ctx
-            .kernel
-            .modules
-            .iter_mut()
-            .find(|module| module.base == base)
-            .unwrap();
-        if !module.dependencies.contains(&dependency) {
-            module.dependencies.push(dependency);
-        }
-    }
-    for key in forwarded_keys {
-        if resolve_graph_export(
-            ctx,
-            graph,
-            base,
-            &key,
-            &mut std::collections::HashSet::new(),
-        )?
-        .is_none()
-        {
-            set_thread_error(ctx, 127);
-            return Ok(None);
-        }
-    }
-    graph.order.push(base);
-    Ok(Some(base))
 }
 
 pub(super) fn get_module_file_name_w(
@@ -1815,4 +1936,22 @@ pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str)
                 0
             }
         })
+}
+
+#[cfg(test)]
+mod binding_key_tests {
+    use super::*;
+    use pocket_pe::ImportBinding;
+
+    #[test]
+    fn provider_keys_preserve_names_and_use_hash_prefixed_ordinals() {
+        for name in ["FunctionW", "functionW", "#18", "ord 18"] {
+            assert_eq!(module_export_key(&ImportBinding::Name(name.into())), name);
+        }
+        assert_eq!(module_export_key(&ImportBinding::Ordinal(18)), "#18");
+        assert_eq!(
+            module_export_key(&ImportBinding::Ordinal(u16::MAX)),
+            "#65535"
+        );
+    }
 }

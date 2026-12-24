@@ -255,58 +255,8 @@ pub(crate) fn message(
         .filter(|_| shell_projection(ctx.kernel, hwnd))
         .map(|b| b.menu);
     if let Some(menu) = shell_menu {
-        match msg {
-            0x592 => {
-                return Ok(Some(crate::aygshell::menu_bar::source_menu(
-                    ctx.kernel, hwnd, menu,
-                )));
-            }
-            0x591 => {
-                return Ok(Some(
-                    ctx.kernel
-                        .menu_items
-                        .get(&menu)
-                        .and_then(|items| items.iter().find(|i| i.id == lp))
-                        .map_or(0, |i| i.submenu),
-                ));
-            }
-            0x41d => {
-                let Some(rect) = ctx.kernel.gdi.shell_menus.item_rect(
-                    hwnd,
-                    wp as usize,
-                    ctx.kernel.framebuffer.width as i32,
-                    &ctx.kernel.menu_items,
-                    &ctx.kernel.gdi.shell_toolbars,
-                ) else {
-                    return Ok(Some(0));
-                };
-                let bytes = rect
-                    .into_iter()
-                    .flat_map(i32::to_le_bytes)
-                    .collect::<Vec<_>>();
-                return Ok(Some(u32::from(ctx.cpu.write_mem(lp, &bytes).is_ok())));
-            }
-            0x590 => {
-                let Some(item) = ctx
-                    .kernel
-                    .menu_items
-                    .get_mut(&menu)
-                    .and_then(|items| items.iter_mut().find(|i| i.id == wp))
-                else {
-                    return Ok(Some(0));
-                };
-                let old = item.submenu;
-                item.submenu = lp;
-                item.data = lp;
-                if let Some(toolbar) = ctx.kernel.gdi.shell_toolbars.get_mut(&hwnd) {
-                    if let Some(record) = toolbar.state.buttons.iter_mut().find(|b| b[1] == wp) {
-                        record[3] = lp;
-                    }
-                }
-                ctx.kernel.framebuffer.mark_dirty();
-                return Ok(Some(old));
-            }
-            _ => {}
+        if let Some(result) = shell_message(ctx, hwnd, menu, msg, wp, lp)? {
+            return Ok(Some(result));
         }
     }
     if shell_menu.is_none()
@@ -320,56 +270,7 @@ pub(crate) fn message(
         return Ok(None);
     }
     if msg == 0x451 {
-        // CE uses the low word as an image-count bound and consumes labels
-        // only for image indices present on the toolbar.
-        let count = if lp == 0 { 0 } else { u32::from(wp as u16) };
-        let used: std::collections::BTreeSet<_> = state(ctx.kernel, hwnd)
-            .unwrap()
-            .buttons
-            .iter()
-            .filter(|b| b[2] & 0x100 == 0 && b[0] < count && b[0] < 4096)
-            .map(|b| b[0])
-            .collect();
-        let length = used.last().map_or(0, |index| index + 1);
-        let mut labels = Vec::new();
-        let mut total = 0usize;
-        for i in 0..length {
-            if !used.contains(&i) {
-                labels.push(Vec::new());
-                continue;
-            }
-            let Some(address) = lp.checked_add(i * 4) else {
-                return Ok(Some(0));
-            };
-            if !common_controls::accessible(ctx, address, 4, Prot::READ)? {
-                return Ok(Some(0));
-            }
-            let pointer = ctx.cpu.read_u32_le(address)?;
-            let Some(text) = common_controls::text(ctx, pointer, true)? else {
-                log::debug!("CE toolbar help: unreadable string {i}/{wp} at 0x{pointer:08x}");
-                return Ok(Some(0));
-            };
-            let text: Vec<_> = text.encode_utf16().collect();
-            total += text.len();
-            if text.len() > 4096 || total > 65536 {
-                set_thread_error(ctx, 87);
-                return Ok(Some(0));
-            }
-            labels.push(text);
-        }
-        log::debug!(
-            "CE toolbar help: copied {} labels for 0x{hwnd:08x}",
-            labels.len()
-        );
-        if shell_menu.is_some() {
-            let mut state = state(ctx.kernel, hwnd).unwrap();
-            state.tooltips = labels;
-            ctx.kernel.gdi.shell_toolbars.entry(hwnd).or_default().state = state;
-        } else {
-            ctx.kernel.controls.get_mut(hwnd).unwrap().toolbar.tooltips = labels;
-        }
-        repaint_controls(ctx);
-        return Ok(Some(1));
+        return set_help(ctx, hwnd, shell_menu.is_some(), wp, lp);
     }
     if msg == 0x421 {
         autosize(ctx, hwnd)?;
@@ -391,13 +292,349 @@ pub(crate) fn message(
                 .unwrap_or(parent),
         ));
     }
+    if msg == 0x413 {
+        if wp == 0 || wp > 4096 {
+            return Ok(Some(u32::MAX));
+        }
+        let Ok(b) = ctx.cpu.read_mem(lp, 8) else {
+            return Ok(Some(u32::MAX));
+        };
+        let module = u32::from_le_bytes(b[..4].try_into().unwrap());
+        let resource = u32::from_le_bytes(b[4..].try_into().unwrap());
+        return Ok(Some(add_bitmap(ctx, hwnd, module, resource, wp)?));
+    }
+    let Some(ButtonBatch {
+        records,
+        labels,
+        strings,
+    }) = read_buttons(ctx, hwnd, shell_menu, msg, wp, lp)?
+    else {
+        return Ok(Some(0));
+    };
+    let mut bar = state(ctx.kernel, hwnd).unwrap();
+    let before = (
+        bar.buttons.clone(),
+        bar.button_size,
+        bar.bitmap_size,
+        bar.bitmaps.clone(),
+    );
+    let id = bar.buttons.iter().position(|b| b[1] == wp);
+    let mut text_changed = false;
+    let out = match msg {
+        0x41e => u32::from(wp == 20),
+        0x414 | 0x444 | 0x415 | 0x443 | 0x416 => {
+            let Some(edit) = ButtonEdit::plan(msg, wp, bar.buttons.len(), records, labels) else {
+                return Ok(Some(0));
+            };
+            let items = shell_menu.map(|menu| ctx.kernel.menu_items.entry(menu).or_default());
+            u32::from(edit.apply(&mut bar, items))
+        }
+        0x417 => {
+            if let Some(b) = bar.buttons.get(wp as usize) {
+                u32::from(
+                    ctx.cpu
+                        .write_mem(
+                            lp,
+                            &b.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>(),
+                        )
+                        .is_ok(),
+                )
+            } else {
+                0
+            }
+        }
+        0x418 => bar.buttons.len() as u32,
+        0x419 => id.map_or(u32::MAX, |i| i as u32),
+        0x412 => id.map_or(u32::MAX, |i| bar.buttons[i][2] & 255),
+        0x411 => {
+            if let Some(i) = id {
+                bar.buttons[i][2] = (bar.buttons[i][2] & !255) | (lp & 255);
+                1
+            } else {
+                0
+            }
+        }
+        0x401..=0x405 => {
+            let mask = button_mask(msg);
+            if let Some(i) = id {
+                if msg == 0x402 {
+                    bar.set_checked(i, lp & 65535 != 0);
+                } else {
+                    bar.buttons[i][2] =
+                        (bar.buttons[i][2] & !mask) | if lp & 65535 != 0 { mask } else { 0 };
+                }
+                1
+            } else {
+                0
+            }
+        }
+        0x409..=0x40d => {
+            let mask = button_mask(msg);
+            id.map_or(0, |i| u32::from(bar.buttons[i][2] & mask != 0))
+        }
+        0x41f | 0x420 => {
+            let size = ((lp & 65535) as i32, (lp >> 16) as i32);
+            if size.0 == 0 || size.1 == 0 || size.0 > 4096 || size.1 > 4096 {
+                0
+            } else {
+                if msg == 0x41f {
+                    bar.button_size = size;
+                } else {
+                    bar.bitmap_size = size;
+                }
+                1
+            }
+        }
+        0x440 => {
+            let Some(i) = id else {
+                return Ok(Some(0));
+            };
+            let Some(changed) = update_button(ctx, &mut bar, i, shell_menu, lp)? else {
+                return Ok(Some(0));
+            };
+            text_changed = changed;
+            1
+        }
+        0x43a => (bar.button_size.0 as u32) | ((bar.button_size.1 as u32) << 16),
+        0x41d => {
+            if let Some((_, rect)) = bar.button_rects().find(|(index, _)| *index == wp as usize) {
+                let bytes: Vec<_> = rect.into_iter().flat_map(i32::to_le_bytes).collect();
+                u32::from(ctx.cpu.write_mem(lp, &bytes).is_ok())
+            } else {
+                0
+            }
+        }
+        0x41c | 0x42b => 0,
+        _ => return Ok(None),
+    };
+    let changed = text_changed
+        || before.0 != bar.buttons
+        || before.1 != bar.button_size
+        || before.2 != bar.bitmap_size
+        || before.3 != bar.bitmaps;
+    if changed {
+        commit_toolbar(ctx, hwnd, shell_menu, bar, strings);
+    }
+    Ok(Some(out))
+}
+
+/// Validate an edit before changing either the raw toolbar or its shell menu.
+/// Resolve append sentinels against each projection before insertion.
+enum ButtonEdit {
+    Remove(usize),
+    Insert(u32, [u32; 5], Vec<u16>),
+    Append(Vec<[u32; 5]>, Vec<Vec<u16>>),
+}
+impl ButtonEdit {
+    fn plan(
+        msg: u32,
+        wp: u32,
+        len: usize,
+        records: Vec<[u32; 5]>,
+        mut labels: Vec<Vec<u16>>,
+    ) -> Option<Self> {
+        match msg {
+            0x416 if (wp as usize) < len => Some(Self::Remove(wp as usize)),
+            0x415 | 0x443 if len < 4096 => {
+                let at = insertion_index(wp, len);
+                if at > len {
+                    return None;
+                }
+                Some(Self::Insert(wp, *records.first()?, labels.pop()?))
+            }
+            0x414 | 0x444 if records.len() == labels.len() && len + records.len() <= 4096 => {
+                Some(Self::Append(records, labels))
+            }
+            _ => None,
+        }
+    }
+    fn apply(
+        self,
+        bar: &mut pocket_kernel::controls::ToolbarState,
+        items: Option<&mut Vec<pocket_kernel::MenuItem>>,
+    ) -> bool {
+        match self {
+            Self::Remove(at) => {
+                if items.as_ref().is_some_and(|menu| at >= menu.len()) {
+                    return false;
+                }
+                bar.remove_button(at);
+                if let Some(items) = items {
+                    items.remove(at);
+                }
+            }
+            Self::Insert(position, record, text) => {
+                if items
+                    .as_ref()
+                    .is_some_and(|menu| insertion_index(position, menu.len()) > menu.len())
+                {
+                    return false;
+                }
+                bar.insert_button(insertion_index(position, bar.buttons.len()), record);
+                if let Some(items) = items {
+                    items.insert(
+                        insertion_index(position, items.len()),
+                        projection_from_record(record, text),
+                    );
+                }
+            }
+            Self::Append(records, labels) => {
+                bar.buttons.extend_from_slice(&records);
+                if let Some(items) = items {
+                    items.extend(
+                        records
+                            .into_iter()
+                            .zip(labels)
+                            .map(|(record, text)| projection_from_record(record, text)),
+                    );
+                }
+            }
+        }
+        true
+    }
+}
+
+fn shell_message(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    menu: u32,
+    msg: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<Option<u32>, KernelError> {
+    match msg {
+        0x592 => {
+            return Ok(Some(crate::aygshell::menu_bar::source_menu(
+                ctx.kernel, hwnd, menu,
+            )));
+        }
+        0x591 => {
+            return Ok(Some(
+                ctx.kernel
+                    .menu_items
+                    .get(&menu)
+                    .and_then(|items| items.iter().find(|i| i.id == lp))
+                    .map_or(0, |i| i.submenu),
+            ));
+        }
+        0x41d => {
+            let Some(rect) = ctx.kernel.gdi.shell_menus.item_rect(
+                hwnd,
+                wp as usize,
+                ctx.kernel.framebuffer.width as i32,
+                &ctx.kernel.menu_items,
+                &ctx.kernel.gdi.shell_toolbars,
+            ) else {
+                return Ok(Some(0));
+            };
+            let bytes = rect
+                .into_iter()
+                .flat_map(i32::to_le_bytes)
+                .collect::<Vec<_>>();
+            return Ok(Some(u32::from(ctx.cpu.write_mem(lp, &bytes).is_ok())));
+        }
+        0x590 => {
+            let Some(item) = ctx
+                .kernel
+                .menu_items
+                .get_mut(&menu)
+                .and_then(|items| items.iter_mut().find(|i| i.id == wp))
+            else {
+                return Ok(Some(0));
+            };
+            let old = item.submenu;
+            item.submenu = lp;
+            item.data = lp;
+            if let Some(toolbar) = ctx.kernel.gdi.shell_toolbars.get_mut(&hwnd) {
+                if let Some(record) = toolbar.state.buttons.iter_mut().find(|b| b[1] == wp) {
+                    record[3] = lp;
+                }
+            }
+            ctx.kernel.framebuffer.mark_dirty();
+            return Ok(Some(old));
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+fn set_help(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    shell: bool,
+    wp: u32,
+    lp: u32,
+) -> Result<Option<u32>, KernelError> {
+    // CE uses the low word as an image-count bound and consumes labels
+    // only for image indices present on the toolbar.
+    let count = if lp == 0 { 0 } else { u32::from(wp as u16) };
+    let used: std::collections::BTreeSet<_> = state(ctx.kernel, hwnd)
+        .unwrap()
+        .buttons
+        .iter()
+        .filter(|b| b[2] & 0x100 == 0 && b[0] < count && b[0] < 4096)
+        .map(|b| b[0])
+        .collect();
+    let length = used.last().map_or(0, |index| index + 1);
+    let mut labels = Vec::new();
+    let mut total = 0usize;
+    for i in 0..length {
+        if !used.contains(&i) {
+            labels.push(Vec::new());
+            continue;
+        }
+        let Some(address) = lp.checked_add(i * 4) else {
+            return Ok(Some(0));
+        };
+        if !common_controls::accessible(ctx, address, 4, Prot::READ)? {
+            return Ok(Some(0));
+        }
+        let pointer = ctx.cpu.read_u32_le(address)?;
+        let Some(text) = common_controls::text(ctx, pointer, true)? else {
+            log::debug!("CE toolbar help: unreadable string {i}/{wp} at 0x{pointer:08x}");
+            return Ok(Some(0));
+        };
+        let text: Vec<_> = text.encode_utf16().collect();
+        total += text.len();
+        if text.len() > 4096 || total > 65536 {
+            set_thread_error(ctx, 87);
+            return Ok(Some(0));
+        }
+        labels.push(text);
+    }
+    log::debug!(
+        "CE toolbar help: copied {} labels for 0x{hwnd:08x}",
+        labels.len()
+    );
+    if shell {
+        let mut state = state(ctx.kernel, hwnd).unwrap();
+        state.tooltips = labels;
+        ctx.kernel.gdi.shell_toolbars.entry(hwnd).or_default().state = state;
+    } else {
+        ctx.kernel.controls.get_mut(hwnd).unwrap().toolbar.tooltips = labels;
+    }
+    repaint_controls(ctx);
+    Ok(Some(1))
+}
+struct ButtonBatch {
+    records: Vec<[u32; 5]>,
+    labels: Vec<Vec<u16>>,
+    strings: Option<Vec<Vec<u16>>>,
+}
+fn read_buttons(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    shell_menu: Option<u32>,
+    msg: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<Option<ButtonBatch>, KernelError> {
     let mut records = if matches!(msg, 0x414 | 0x415 | 0x443 | 0x444) {
         let n = if matches!(msg, 0x415 | 0x443) { 1 } else { wp };
         if n > 4096 {
-            return Ok(Some(0));
+            return Ok(None);
         }
         let Ok(b) = ctx.cpu.read_mem(lp, n * 20) else {
-            return Ok(Some(0));
+            return Ok(None);
         };
         b.chunks_exact(20)
             .map(|b| {
@@ -411,17 +648,6 @@ pub(crate) fn message(
     } else {
         Vec::new()
     };
-    if msg == 0x413 {
-        if wp == 0 || wp > 4096 {
-            return Ok(Some(u32::MAX));
-        }
-        let Ok(b) = ctx.cpu.read_mem(lp, 8) else {
-            return Ok(Some(u32::MAX));
-        };
-        let module = u32::from_le_bytes(b[..4].try_into().unwrap());
-        let resource = u32::from_le_bytes(b[4..].try_into().unwrap());
-        return Ok(Some(add_bitmap(ctx, hwnd, module, resource, wp)?));
-    }
     let mut labels = if records.is_empty() {
         Vec::new()
     } else {
@@ -457,7 +683,7 @@ pub(crate) fn message(
         for (record, label) in records.iter_mut().zip(&mut labels) {
             if record[4] > 0xffff && record[4] != u32::MAX {
                 if pool.len() >= 4096 {
-                    return Ok(Some(0));
+                    return Ok(None);
                 }
                 record[4] = pool.len() as u32;
                 pool.push(label.clone());
@@ -466,260 +692,137 @@ pub(crate) fn message(
             }
         }
     }
-    let mut bar = state(ctx.kernel, hwnd).unwrap();
-    let before = (
-        bar.buttons.clone(),
-        bar.button_size,
-        bar.bitmap_size,
-        bar.bitmaps.clone(),
-    );
-    let id = bar.buttons.iter().position(|b| b[1] == wp);
-    let mut text_changed = false;
-    let out = match msg {
-        0x41e => u32::from(wp == 20),
-        0x414 | 0x444 => {
-            if bar.buttons.len() + records.len() > 4096 {
-                0
-            } else {
-                bar.buttons.extend_from_slice(&records);
-                1
-            }
-        }
-        0x415 | 0x443 => {
-            let at = if matches!(wp, 0xffff | u32::MAX) {
-                bar.buttons.len()
-            } else {
-                wp as usize
-            };
-            if at > bar.buttons.len() || bar.buttons.len() >= 4096 {
-                0
-            } else {
-                bar.insert_button(at, records[0]);
-                1
-            }
-        }
-        0x416 => {
-            if (wp as usize) < bar.buttons.len() {
-                bar.remove_button(wp as usize);
-                1
-            } else {
-                0
-            }
-        }
-        0x417 => {
-            if let Some(b) = bar.buttons.get(wp as usize) {
-                u32::from(
-                    ctx.cpu
-                        .write_mem(
-                            lp,
-                            &b.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>(),
-                        )
-                        .is_ok(),
-                )
-            } else {
-                0
-            }
-        }
-        0x418 => bar.buttons.len() as u32,
-        0x419 => id.map_or(u32::MAX, |i| i as u32),
-        0x412 => id.map_or(u32::MAX, |i| bar.buttons[i][2] & 255),
-        0x411 => {
-            if let Some(i) = id {
-                bar.buttons[i][2] = (bar.buttons[i][2] & !255) | (lp & 255);
-                1
-            } else {
-                0
-            }
-        }
-        0x401..=0x405 => {
-            let mask = match msg {
-                0x401 => 4,
-                0x402 => 1,
-                0x403 => 2,
-                0x404 => 8,
-                _ => 16,
-            };
-            if let Some(i) = id {
-                if msg == 0x402 {
-                    bar.set_checked(i, lp & 65535 != 0);
-                } else {
-                    bar.buttons[i][2] =
-                        (bar.buttons[i][2] & !mask) | if lp & 65535 != 0 { mask } else { 0 };
-                }
-                1
-            } else {
-                0
-            }
-        }
-        0x409..=0x40d => {
-            let mask = match msg {
-                0x409 => 4,
-                0x40a => 1,
-                0x40b => 2,
-                0x40c => 8,
-                _ => 16,
-            };
-            id.map_or(0, |i| u32::from(bar.buttons[i][2] & mask != 0))
-        }
-        0x41f | 0x420 => {
-            let size = ((lp & 65535) as i32, (lp >> 16) as i32);
-            if size.0 == 0 || size.1 == 0 || size.0 > 4096 || size.1 > 4096 {
-                0
-            } else {
-                if msg == 0x41f {
-                    bar.button_size = size;
-                } else {
-                    bar.bitmap_size = size;
-                }
-                1
-            }
-        }
-        0x440 => {
-            const TBIF_IMAGE: u32 = 0x01;
-            const TBIF_TEXT: u32 = 0x02;
-            const TBIF_SIZE: u32 = 0x40;
-            if let Some(i) = id {
-                if !common_controls::accessible(ctx, lp, 32, Prot::READ)? {
-                    return Ok(Some(0));
-                }
-                let info = ctx.cpu.read_mem(lp, 32)?;
-                let word =
-                    |offset| u32::from_le_bytes(info[offset..offset + 4].try_into().unwrap());
-                let mask = word(4);
-                if word(0) != 32 || mask & !(TBIF_IMAGE | TBIF_TEXT | TBIF_SIZE) != 0 {
-                    return Ok(Some(0));
-                }
-                if mask & TBIF_TEXT != 0 {
-                    let Some(text) = common_controls::text(ctx, word(24), true)? else {
-                        return Ok(Some(0));
-                    };
-                    let label: Vec<_> = text.encode_utf16().collect();
-                    if label.len() > 4096 {
-                        return Ok(Some(0));
-                    }
-                    if let Some(menu) = shell_menu {
-                        if let Some(item) = ctx
-                            .kernel
-                            .menu_items
-                            .get_mut(&menu)
-                            .and_then(|items| items.get_mut(i))
-                        {
-                            item.text = label;
-                        }
-                    } else {
-                        let other_units = bar
-                            .labels
-                            .iter()
-                            .filter(|(index, _)| **index != i)
-                            .map(|(_, text)| text.len())
-                            .sum::<usize>();
-                        if other_units + label.len() > 65536 {
-                            return Ok(Some(0));
-                        }
-                        if label.is_empty() {
-                            bar.labels.remove(&i);
-                        } else {
-                            bar.labels.insert(i, label);
-                        }
-                    }
-                    text_changed = true;
-                }
-                if mask & TBIF_IMAGE != 0 {
-                    bar.buttons[i][0] = word(12);
-                }
-                if mask & TBIF_SIZE != 0 {
-                    bar.buttons[i][2] = (bar.buttons[i][2] & 0xffff) | (word(16) & 0xffff0000);
-                }
-                1
-            } else {
-                0
-            }
-        }
-        0x43a => (bar.button_size.0 as u32) | ((bar.button_size.1 as u32) << 16),
-        0x41d => {
-            if let Some((_, rect)) = bar.button_rects().find(|(index, _)| *index == wp as usize) {
-                let bytes: Vec<_> = rect.into_iter().flat_map(i32::to_le_bytes).collect();
-                u32::from(ctx.cpu.write_mem(lp, &bytes).is_ok())
-            } else {
-                0
-            }
-        }
-        0x41c | 0x42b => 0,
-        _ => return Ok(None),
-    };
-    let changed = text_changed
-        || before
-            != (
-                bar.buttons.clone(),
-                bar.button_size,
-                bar.bitmap_size,
-                bar.bitmaps.clone(),
-            );
-    if out != 0 && matches!(msg, 0x414 | 0x415 | 0x443 | 0x444 | 0x416) {
-        if let Some(menu) = shell_menu {
-            let items = ctx.kernel.menu_items.entry(menu).or_default();
-            match msg {
-                0x416 => {
-                    items.remove(wp as usize);
-                }
-                0x415 | 0x443 => {
-                    let at = if matches!(wp, 0xffff | u32::MAX) {
-                        items.len()
-                    } else {
-                        wp as usize
-                    };
-                    let item = projection_from_record(records[0], labels.remove(0));
-                    items.insert(at, item);
-                }
-                _ => {
-                    let added = records
-                        .iter()
-                        .zip(labels)
-                        .map(|(record, text)| projection_from_record(*record, text))
-                        .collect::<Vec<_>>();
-                    ctx.kernel.menu_items.entry(menu).or_default().extend(added);
-                }
-            }
-        }
+    Ok(Some(ButtonBatch {
+        records,
+        labels,
+        strings,
+    }))
+}
+
+fn update_button(
+    ctx: &mut CallCtx<'_>,
+    bar: &mut pocket_kernel::controls::ToolbarState,
+    i: usize,
+    shell_menu: Option<u32>,
+    lp: u32,
+) -> Result<Option<bool>, KernelError> {
+    const TBIF_IMAGE: u32 = 0x01;
+    const TBIF_TEXT: u32 = 0x02;
+    const TBIF_SIZE: u32 = 0x40;
+    if !common_controls::accessible(ctx, lp, 32, Prot::READ)? {
+        return Ok(None);
     }
-    if changed {
+    let info = ctx.cpu.read_mem(lp, 32)?;
+    let word = |offset| u32::from_le_bytes(info[offset..offset + 4].try_into().unwrap());
+    let mask = word(4);
+    if word(0) != 32 || mask & !(TBIF_IMAGE | TBIF_TEXT | TBIF_SIZE) != 0 {
+        return Ok(None);
+    }
+    if mask & TBIF_TEXT != 0 {
+        let Some(text) = common_controls::text(ctx, word(24), true)? else {
+            return Ok(None);
+        };
+        let label: Vec<_> = text.encode_utf16().collect();
+        if label.len() > 4096 {
+            return Ok(None);
+        }
         if let Some(menu) = shell_menu {
-            // State changes affect both menu hit testing and raw TB_GETBUTTON.
-            for (item, record) in ctx
+            if let Some(item) = ctx
                 .kernel
                 .menu_items
-                .entry(menu)
-                .or_default()
-                .iter_mut()
-                .zip(&bar.buttons)
+                .get_mut(&menu)
+                .and_then(|items| items.get_mut(i))
             {
-                item.kind = if record[2] & 0x100 != 0 { 0x800 } else { 0 };
-                let flags = ctx
-                    .kernel
-                    .menus
-                    .entry(menu)
-                    .or_default()
-                    .entry(item.id)
-                    .or_default();
-                *flags = (*flags & !11)
-                    | if record[2] & 4 == 0 || record[2] & 8 != 0 {
-                        3
-                    } else {
-                        0
-                    }
-                    | if record[2] & 1 != 0 { 8 } else { 0 };
+                item.text = label;
             }
-            let toolbar = ctx.kernel.gdi.shell_toolbars.entry(hwnd).or_default();
-            toolbar.state = bar;
-            toolbar.strings = strings.unwrap();
-            ctx.kernel.framebuffer.mark_dirty();
         } else {
-            ctx.kernel.controls.get_mut(hwnd).unwrap().toolbar = bar;
-            ctx.kernel.gdi.pending_window_erases.insert(hwnd);
-            queue_window_paint(ctx.kernel, hwnd);
+            let other_units = bar
+                .labels
+                .iter()
+                .filter(|(index, _)| **index != i)
+                .map(|(_, text)| text.len())
+                .sum::<usize>();
+            if other_units + label.len() > 65536 {
+                return Ok(None);
+            }
+            if label.is_empty() {
+                bar.labels.remove(&i);
+            } else {
+                bar.labels.insert(i, label);
+            }
         }
     }
-    Ok(Some(out))
+    if mask & TBIF_IMAGE != 0 {
+        bar.buttons[i][0] = word(12);
+    }
+    if mask & TBIF_SIZE != 0 {
+        bar.buttons[i][2] = (bar.buttons[i][2] & 0xffff) | (word(16) & 0xffff0000);
+    }
+    Ok(Some(mask & TBIF_TEXT != 0))
+}
+
+fn commit_toolbar(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    shell_menu: Option<u32>,
+    bar: pocket_kernel::controls::ToolbarState,
+    strings: Option<Vec<Vec<u16>>>,
+) {
+    if let Some(menu) = shell_menu {
+        // State changes affect both menu hit testing and raw TB_GETBUTTON.
+        for (item, record) in ctx
+            .kernel
+            .menu_items
+            .entry(menu)
+            .or_default()
+            .iter_mut()
+            .zip(&bar.buttons)
+        {
+            item.kind = if record[2] & 0x100 != 0 { 0x800 } else { 0 };
+            let flags = ctx
+                .kernel
+                .menus
+                .entry(menu)
+                .or_default()
+                .entry(item.id)
+                .or_default();
+            *flags = (*flags & !11)
+                | if record[2] & 4 == 0 || record[2] & 8 != 0 {
+                    3
+                } else {
+                    0
+                }
+                | if record[2] & 1 != 0 { 8 } else { 0 };
+        }
+        let toolbar = ctx.kernel.gdi.shell_toolbars.entry(hwnd).or_default();
+        toolbar.state = bar;
+        toolbar.strings = strings.unwrap();
+        ctx.kernel.framebuffer.mark_dirty();
+    } else {
+        ctx.kernel.controls.get_mut(hwnd).unwrap().toolbar = bar;
+        ctx.kernel.gdi.pending_window_erases.insert(hwnd);
+        queue_window_paint(ctx.kernel, hwnd);
+    }
+}
+
+// TB_ENABLEBUTTON through TB_INDETERMINATE and their query counterparts
+// are eight messages apart and refer to the same five state bits.
+fn button_mask(msg: u32) -> u32 {
+    match msg {
+        0x401 | 0x409 => 4,
+        0x402 | 0x40a => 1,
+        0x403 | 0x40b => 2,
+        0x404 | 0x40c => 8,
+        0x405 | 0x40d => 16,
+        _ => unreachable!("outside toolbar state messages"),
+    }
+}
+
+fn insertion_index(position: u32, len: usize) -> usize {
+    match position {
+        0xffff | u32::MAX => len,
+        _ => position as usize,
+    }
 }
 
 fn projection_from_record(record: [u32; 5], text: Vec<u16>) -> pocket_kernel::MenuItem {
@@ -1239,5 +1342,74 @@ mod tests {
             ),
             0x07e0
         );
+    }
+}
+
+#[cfg(test)]
+mod toolbar_contract_tests {
+    use super::*;
+
+    #[test]
+    fn query_and_update_share_the_same_state_bit() {
+        for (msg, mask) in (0x401..=0x405).zip([4, 1, 2, 8, 16]) {
+            assert_eq!(button_mask(msg), mask);
+            assert_eq!(button_mask(msg + 8), mask);
+        }
+    }
+
+    #[test]
+    fn both_append_sentinels_follow_the_current_projection_length() {
+        for len in [0, 1, 4095, 4096] {
+            assert_eq!(insertion_index(0xffff, len), len);
+            assert_eq!(insertion_index(u32::MAX, len), len);
+            assert_eq!(insertion_index(12, len), 12);
+        }
+    }
+
+    #[test]
+    fn edits_keep_shell_order_and_raw_ids_in_sync() {
+        let mut bar = pocket_kernel::controls::ToolbarState::default();
+        let mut items = Vec::new();
+        for (msg, pos, id) in [
+            (0x414, 1, 1),
+            (0x443, 0, 2),
+            (0x415, 0xffff, 3),
+            (0x416, 1, 0),
+        ] {
+            let record = [0, id, 0x4000, 0, 0];
+            let edit = ButtonEdit::plan(
+                msg,
+                pos,
+                bar.buttons.len(),
+                vec![record],
+                vec![vec![id as u16]],
+            )
+            .unwrap();
+            assert!(edit.apply(&mut bar, Some(&mut items)));
+            assert!(bar
+                .buttons
+                .iter()
+                .map(|r| r[1])
+                .eq(items.iter().map(|item| item.id)));
+        }
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text, [2]);
+        assert_eq!(items[1].text, [3]);
+    }
+
+    #[test]
+    fn invalid_edits_are_rejected_before_projection() {
+        assert!(ButtonEdit::plan(0x416, 1, 1, vec![], vec![]).is_none());
+        assert!(ButtonEdit::plan(0x443, 2, 1, vec![[0; 5]], vec![vec![]]).is_none());
+        assert!(ButtonEdit::plan(0x444, 1, 4096, vec![[0; 5]], vec![vec![]]).is_none());
+    }
+
+    #[test]
+    fn missing_shell_entry_does_not_remove_the_raw_button() {
+        let mut bar = pocket_kernel::controls::ToolbarState::default();
+        bar.buttons.push([0; 5]);
+        let edit = ButtonEdit::plan(0x416, 0, 1, vec![], vec![]).unwrap();
+        assert!(!edit.apply(&mut bar, Some(&mut Vec::new())));
+        assert_eq!(bar.buttons, [[0; 5]]);
     }
 }

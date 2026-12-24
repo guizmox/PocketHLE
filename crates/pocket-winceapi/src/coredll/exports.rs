@@ -3,6 +3,22 @@
 use super::*;
 
 pub fn register(d: &mut WinCeDispatcher) {
+    bootstrap(d);
+    process_and_modules(d);
+    compiler_helpers(d);
+    strings_and_formatting(d);
+    file_io(d);
+    arithmetic_heap_and_resources(d);
+    windows_and_controls(d);
+    messages_and_devices(d);
+    graphics(d);
+    desktop_and_menus(d);
+    kernel_and_threads(d);
+    time_and_timers(d);
+    locale_and_shell(d);
+}
+
+fn bootstrap(d: &mut WinCeDispatcher) {
     nonlocal_return::register(d);
     send_timeout::register(d, "coredll.dll");
     doc_list::register(d);
@@ -20,9 +36,11 @@ pub fn register(d: &mut WinCeDispatcher) {
     control_panel::register(d);
     keyboard_hook::register(d);
     fibers::register(d);
-    let dll = "coredll.dll";
     crate::wavein::register(d);
+}
 
+fn process_and_modules(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- Process / module / library ----
     d.register_handler(dll, "GetTickCount", get_tick_count);
     d.register_constant(dll, "GetIdleTime", u32::MAX, time_api::get_idle_time);
@@ -68,7 +86,10 @@ pub fn register(d: &mut WinCeDispatcher) {
         "DisableThreadLibraryCalls",
         disable_thread_library_calls,
     );
+}
 
+fn compiler_helpers(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- CRT prologue helpers ----
     d.register_handler(dll, "__chkstk", chkstk);
     d.register_handler(dll, "_setjmp", setjmp);
@@ -152,7 +173,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "__d_to_ll", soft_dtoi64);
     d.register_handler(dll, "__f_to_ull", soft_stou64);
     d.register_handler(dll, "__d_to_ull", soft_dtou64);
+}
 
+fn strings_and_formatting(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- Memory / string CRT ----
     d.register_handler(dll, "memset", memset);
     d.register_handler(dll, "memcpy", memcpy);
@@ -285,7 +309,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     // without consuming its arguments is fine while an unimplemented
     // call is not — the warning alone hid the missing printer above.
     d.register_handler(dll, "NKDbgPrintfW", nk_dbg_printf_w);
+}
 
+fn file_io(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- File I/O backed by the VFS ----
     d.register_handler(dll, "CreateFileW", create_file_w);
     d.register_handler(dll, "ReadFile", read_file);
@@ -389,7 +416,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "fputws", crt_stdio::crt_fputws);
     d.register_handler(dll, "fgetws", crt_stdio::crt_fgetws);
     d.register_handler(dll, "rewind", crt_stdio::crt_rewind);
+}
 
+fn arithmetic_heap_and_resources(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- ARM signed/unsigned division helpers (MS compiler).
     // Microsoft's `__rt_*div` family has `r0=divisor, r1=dividend`
     // (flipped from the AEABI helpers). Result is in r0, remainder
@@ -482,7 +512,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "SHLoadDIBitmap", sh_load_dibitmap);
     d.register_handler(dll, "GetObjectW", get_object_w);
     d.register_handler(dll, "LoadStringW", load_string_w);
+}
 
+fn windows_and_controls(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- Window / message stubs ----
     d.register_handler(dll, "RegisterClassW", register_class_w);
     d.register_handler(dll, "UnregisterClassW", unregister_class_w);
@@ -575,6 +608,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler("sdlaunch.dll", "SDCreateProcess", sd_create_process);
     d.register_handler(dll, "PostMessageW", post_message_w);
     d.register_handler(dll, "PostThreadMessageW", post_thread_message_w);
+}
+
+fn messages_and_devices(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     d.register_handler(dll, "CreateMsgQueue", create_msg_queue);
     d.register_handler(dll, "ReadMsgQueue", read_msg_queue);
     d.register_handler(dll, "WriteMsgQueue", write_msg_queue);
@@ -669,7 +706,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "RegisterHotKey", register_hot_key);
     d.register_handler(dll, "UnregisterHotKey", unregister_hot_key);
     d.register_constant(dll, "UnregisterFunc1", 0, zero_returning);
+}
 
+fn graphics(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- GDI (real, framebuffer-backed) ----
     d.register_handler(dll, "GetDoubleClickTime", control_panel::double_click_time);
     d.register_handler(dll, "MulDiv", mul_div);
@@ -778,7 +818,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     d.register_handler(dll, "SetSysColors", set_sys_colors);
     d.register_handler(dll, "GetSysColor", get_sys_color);
     d.register_handler(dll, "GetSysColorBrush", get_sys_color_brush);
+}
 
+fn desktop_and_menus(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- Window / desktop helpers ----
     d.register_handler(dll, "GetDesktopWindow", get_desktop_window);
     d.register_handler(dll, "GetForegroundWindow", get_foreground_window);
@@ -847,7 +890,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     // Same argument order (r0:r1 = divisor, r2:r3 = dividend), but the
     // result is the remainder. Games use these for wall-clock maths;
     // returning 0 froze Sonic Unleashed's frame timer.
+}
 
+fn kernel_and_threads(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- Misc kernel/IPC stubs ----
     d.register_handler(dll, "KernelIoControl", kernel_io_control);
     if std::env::var_os("POCKETHLE_NE2000_PROBE").is_some() {
@@ -956,7 +1002,10 @@ pub fn register(d: &mut WinCeDispatcher) {
         "InterlockedCompareExchange",
         interlocked_compare_exchange,
     );
+}
 
+fn time_and_timers(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- Misc time / random ----
     d.register_handler(dll, "GetSystemTime", time_api::get_system_time);
     d.register_handler(dll, "GetLocalTime", time_api::get_system_time);
@@ -1012,7 +1061,10 @@ pub fn register(d: &mut WinCeDispatcher) {
     registry_api::register(d, dll);
 
     crt_math::register(d, dll);
+}
 
+fn locale_and_shell(d: &mut WinCeDispatcher) {
+    let dll = "coredll.dll";
     // ---- lstr* string helpers ----
     d.register_handler(dll, "lstrlenW", lstrlen_w);
     d.register_handler(dll, "lstrlenA", lstrlen_a);
