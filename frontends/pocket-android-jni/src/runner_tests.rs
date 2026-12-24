@@ -1,5 +1,6 @@
 //! Exercise the Android runner with real ARM diagnostics, without JNI or sensors.
 use super::*;
+use pocket_core::kernel::memory_division::MemoryDivision;
 use std::{fs, path::Path, time::SystemTime};
 
 struct Files(PathBuf);
