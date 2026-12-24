@@ -5919,7 +5919,26 @@ fn hidden_main_window_waits_for_explicit_show_before_sizing_and_focus() {
 
 #[test]
 fn ce_first_show_activates_once_before_focus_unless_suppressed() {
+    check_first_show_activation(|kernel| {
+        kernel.ce_version = Some((6, 0, 0));
+        kernel.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
+    });
+}
+
+#[test]
+fn gizmondo_first_show_activates_once_before_focus_unless_suppressed() {
+    check_first_show_activation(|kernel| {
+        kernel.registry.set_volatile_value(
+            r"HKLM\System\Platform",
+            "PlatformType",
+            pocket_kernel::registry::RegistryValue::Sz("Gizmondo Terminal".into()),
+        );
+    });
+}
+
+fn check_first_show_activation(configure: impl Fn(&mut KernelState)) {
     for (cmd, ex_style, activates) in [
+        (1, 0, true),
         (5, 0, true),
         (4, 0, false),
         (8, 0, false),
@@ -5928,8 +5947,7 @@ fn ce_first_show_activates_once_before_focus_unless_suppressed() {
     ] {
         let mut cpu = StubCpu::new();
         let mut kernel = fresh_kernel();
-        kernel.ce_version = Some((6, 0, 0));
-        kernel.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
+        configure(&mut kernel);
         kernel.active_window = 42;
         kernel.window_procs.insert(FAKE_HWND, 0x10000);
         kernel.window_styles.insert(FAKE_HWND, (0, ex_style));
@@ -5965,6 +5983,10 @@ fn ce_first_show_activates_once_before_focus_unless_suppressed() {
         ctx.cpu.write_reg(ArmReg::R1, cmd).unwrap();
         show_window(&mut ctx).unwrap();
         assert!(ctx.kernel.pending_startup.is_empty());
+        assert_eq!(
+            ctx.kernel.active_window,
+            if activates { FAKE_HWND } else { 42 }
+        );
     }
 }
 

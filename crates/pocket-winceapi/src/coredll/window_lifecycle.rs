@@ -916,7 +916,8 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         }
     }
     let previous = ctx.kernel.active_window;
-    let ce_image = ctx.kernel.ce_version.is_some();
+    let notify_activation =
+        ctx.kernel.ce_version.is_some() || (hwnd == FAKE_HWND && ctx.kernel.is_gizmondo());
     let activate = show
         && !matches!(cmd_show, 4 | 8)
         && ctx
@@ -925,7 +926,7 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
             .get(&hwnd)
             .is_some_and(|&(style, ex)| {
                 style & 0x4000_0000 == 0
-                    && (!ce_image
+                    && (!notify_activation
                         || (ex & WS_EX_NOACTIVATE == 0 && !matches!(cmd_show, SW_MINIMIZE | 7)))
             });
     if activate {
@@ -985,10 +986,10 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     {
         if newly_shown && ctx.kernel.pending_startup.is_empty() {
             // Hidden windows received no implicit activation at creation.
-            // CE desktop applications can initialize controls on WA_ACTIVE.
+            // CE desktop apps and Gizmondo games can wait for WA_ACTIVE before updating.
             ctx.kernel.pending_startup.push_back((WM_SHOWWINDOW, 1, 0));
             if activate {
-                if ce_image && previous != hwnd {
+                if notify_activation && previous != hwnd {
                     ctx.kernel
                         .pending_startup
                         .push_back((WM_ACTIVATE, 1, previous));
