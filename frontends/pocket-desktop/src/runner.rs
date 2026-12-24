@@ -1,6 +1,7 @@
 //! Background runner that drives [`pocket_core::Emulator`] for the
 //! desktop GUI.
 
+use pocket_session::pacing::presentation_phase;
 use pocket_core::child_jobs::{self, ChildJob};
 use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaInput, SystemMediaStatus};
 use std::path::PathBuf;
@@ -33,26 +34,6 @@ fn frame_interval(limit: Option<u32>) -> Option<Duration> {
         Some(fps) => Some(Duration::from_nanos(1_000_000_000 / u64::from(fps))),
         None => Some(IMPLICIT_FRAME_INTERVAL),
     }
-}
-
-fn presentation_phase(
-    last: Option<Instant>,
-    now: Instant,
-    interval: Option<Duration>,
-) -> Option<Instant> {
-    let Some(interval) = interval else {
-        return Some(now);
-    };
-    let Some(last) = last else {
-        return Some(now);
-    };
-    let elapsed = now.saturating_duration_since(last);
-    if elapsed < interval {
-        return None;
-    }
-    // Preserve phase without generating catch-up bursts after a pause.
-    let remainder = Duration::from_nanos((elapsed.as_nanos() % interval.as_nanos()) as u64);
-    Some(now - remainder)
 }
 
 #[derive(Debug, Clone)]
@@ -3036,4 +3017,18 @@ mod deferred_read_tests {
             &[255, 0, 0, 255]
         );
     }
+}
+
+#[cfg(all(test, feature = "unicorn"))]
+#[path = "../../tests/child_startup.rs"]
+mod child_startup;
+
+#[cfg(all(test, feature = "unicorn"))]
+fn run_test_child(root: &std::path::Path, game: &GameEntry, startup: ProcessStartup) -> (String, u32) {
+    let root = root.to_path_buf();
+    let (outcome, status) = Runner::default().run_process(
+        &root, game, &root, Some(r"\worker.exe"), None, None, Some(startup),
+        &mut RunHook::new(None, None),
+    );
+    (outcome.summary, status)
 }

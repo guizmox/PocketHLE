@@ -51,17 +51,7 @@ mod snapshots;
 const FRAME_PUSH_INTERVAL: Duration = Duration::from_millis(16);
 
 fn presentation_phase(last: Option<Instant>, now: Instant) -> Option<Instant> {
-    let Some(last) = last else {
-        return Some(now);
-    };
-    let elapsed = now.saturating_duration_since(last);
-    if elapsed < FRAME_PUSH_INTERVAL {
-        return None;
-    }
-    // Skip missed slots after a pause; never send a burst of catch-up frames.
-    let remainder =
-        Duration::from_nanos((elapsed.as_nanos() % FRAME_PUSH_INTERVAL.as_nanos()) as u64);
-    Some(now - remainder)
+    pocket_session::pacing::presentation_phase(last, now, Some(FRAME_PUSH_INTERVAL))
 }
 
 /// Snapshot of the guest framebuffer plus the dimensions Kotlin
@@ -2676,4 +2666,28 @@ mod snapshot_integration_tests {
             "{result}"
         );
     }
+}
+
+#[cfg(all(test, feature = "unicorn"))]
+#[path = "../../tests/child_startup.rs"]
+mod child_startup;
+
+#[cfg(all(test, feature = "unicorn"))]
+fn run_test_child(
+    root: &std::path::Path,
+    game: &GameEntry,
+    startup: ProcessStartup,
+) -> (String, u32) {
+    let (_tx, rx) = channel();
+    let mut hook = SessionHook::new(Arc::new(SessionState::new()), rx);
+    run_process(
+        root,
+        game,
+        root,
+        Some(r"\worker.exe"),
+        None,
+        None,
+        Some(startup),
+        &mut hook,
+    )
 }

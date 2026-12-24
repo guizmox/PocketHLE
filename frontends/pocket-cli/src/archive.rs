@@ -840,12 +840,13 @@ fn prepare_rar(path: &Path) -> Result<Launcher> {
     let mut written = Vec::new();
     archive
         .extract_to(None, |meta| {
-            let relative = safe_archive_path(meta.name_bytes()).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("RAR entry has an unsafe path: {:?}", meta.name_lossy()),
-                )
-            })?;
+            let relative = pocket_library::archive_path::relative_path(meta.name_bytes())
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("RAR entry has an unsafe path: {:?}", meta.name_lossy()),
+                    )
+                })?;
             if relative.as_os_str().is_empty() {
                 return Ok(Box::new(std::io::sink()) as Box<dyn std::io::Write>);
             }
@@ -891,21 +892,6 @@ fn prepare_rar(path: &Path) -> Result<Launcher> {
         origin,
         _tempdir: Some(tmp),
     })
-}
-
-fn safe_archive_path(raw: &[u8]) -> Option<PathBuf> {
-    let name = String::from_utf8_lossy(raw);
-    let mut path = PathBuf::new();
-    for component in name.replace('\\', "/").split('/') {
-        if component.is_empty() || component == "." {
-            continue;
-        }
-        if component == ".." || component.contains(':') {
-            return None;
-        }
-        path.push(component);
-    }
-    Some(path)
 }
 
 fn prepare_zip(path: &Path) -> Result<Launcher> {

@@ -29,6 +29,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub mod add_data;
+pub mod archive_path;
 pub mod backup;
 pub mod cab_cleanup;
 pub mod cab_defaults;
@@ -3804,7 +3805,7 @@ impl Library {
         let mut written = Vec::new();
         archive
             .extract_to(None, |meta| {
-                let Some(relative) = safe_archive_path(meta.name_bytes()) else {
+                let Some(relative) = archive_path::relative_path(meta.name_bytes()) else {
                     return Err(rars::Error::UnsupportedSignature);
                 };
                 if relative.as_os_str().is_empty() {
@@ -4439,21 +4440,6 @@ fn setup_install_dir(files: &[pocket_cab::CabFile]) -> Option<String> {
     // the directory form every other guest path is built against.
     let root = pocket_cab::WinCeSetupScript::parse_bytes(&data).install_root()?;
     Some(format!("{root}\\"))
-}
-
-fn safe_archive_path(raw: &[u8]) -> Option<PathBuf> {
-    let name = String::from_utf8_lossy(raw);
-    let mut path = PathBuf::new();
-    for component in name.replace('\\', "/").split('/') {
-        if component.is_empty() || component == "." {
-            continue;
-        }
-        if component == ".." || component.contains(':') {
-            return None;
-        }
-        path.push(component);
-    }
-    Some(path)
 }
 
 fn sanitize_id(stem: Option<&str>) -> String {
