@@ -1400,40 +1400,8 @@ pub(super) fn classic_message_retry_delay(kernel: &KernelState, now: u64) -> std
 }
 
 pub(super) fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if let Some(out) = keyboard_hook::service(ctx)? {
+    if let Some(out) = service_message_pump(ctx)? {
         return Ok(out);
-    }
-    if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
-        return Ok(out);
-    }
-    if let Some(out) = crate::ce_file_changes::service(ctx)? {
-        return Ok(out);
-    }
-    if let Some(out) = crate::wininet::service(ctx)? {
-        return Ok(out);
-    }
-    if let Some(out) = send_timeout::service(ctx)? {
-        return Ok(out);
-    }
-    ctx.kernel.sync_power_notifications();
-    ctx.kernel
-        .object_handles
-        .pump_broadcasts(&mut ctx.kernel.posted_messages);
-    crate::ce_database::pump_notifications(ctx.kernel, ctx.cpu)?;
-    crate::shell::service(ctx);
-    // A real driver retires wave buffers on its own thread; the
-    // message pump is our equivalent "time has passed" hook, so do it
-    // before handing the guest its next message.
-    service_wave_out(ctx)?;
-    let thunk_va = ctx.thunk.thunk_va;
-    if let Some(outcome) = wave_out_enter_callback(ctx, thunk_va)? {
-        return Ok(outcome);
-    }
-    // Publish retained GAPI pixels at the next event-loop boundary, after
-    // wave_out_enter_callback has restored the original call on reentry.
-    // Mini Kayak copies scanlines from WM_TIMER without GXEndDraw/Sleep.
-    if let Some(outcome) = crate::gx::publish_held_framebuffer(ctx)? {
-        return Ok(outcome);
     }
     let lp_msg = ctx.arg_u32(0)?;
     let filter = ctx.arg_u32(1)?;
@@ -1460,72 +1428,8 @@ pub(super) fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
     // forever and the main thread — the one that actually renders —
     // would never get the CPU back.
     if let Some(thread_index) = ctx.kernel.current_thread.checked_sub(1) {
-        let wait_key = (
-            ctx.kernel.current_thread,
-            ctx.thunk.thunk_va,
-            ctx.cpu.read_reg(ArmReg::Sp)?,
-        );
-        ctx.kernel.wait_deadlines.remove(&wait_key);
-        if let Some((hwnd, msg, wp, lp)) = take_posted_message(ctx) {
-            write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(u32::from(msg != WM_QUIT)));
-        }
-        let queued = ctx
-            .kernel
-            .threads
-            .get_mut(thread_index)
-            .and_then(|thread| thread.messages.pop_front());
-        if let Some((msg, wp, lp)) = queued {
-            write_retrieved_message(ctx, lp_msg, 0, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(u32::from(msg != WM_QUIT)));
-        }
-        if let Some((hwnd, msg, wp, lp)) = next_host_input_message(ctx) {
-            write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        // GetMessageW blocks with lpMsg still live. Re-entering the thunk
-        // must preserve r0-r3; otherwise r0 becomes NULL and the queued
-        // message is consumed into address 0 when the worker wakes.
-        if let Some((hwnd, msg, wp, lp)) = invalidated_window_paint(ctx, 0, 0, 0) {
-            write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        if let Some((hwnd, msg, wp, lp)) = timer_message_if_due(ctx, true) {
-            write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
-            // A timer may be due every time the pump runs. Yield at the
-            // completed GetMessage boundary, with the MSG and BOOL intact,
-            // instead of waiting for an empty queue that may never occur.
-            if monotonic_ms() >= ctx.kernel.worker_preempt_after_ms {
-                if let Some(outcome) = park_worker(ctx, 1)? {
-                    return Ok(outcome);
-                }
-            }
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        if let Some(next) = ctx
-            .kernel
-            .timers
-            .iter()
-            .filter(|(key, _)| key.0 == ctx.kernel.current_thread)
-            .map(|(_, timer)| timer.1)
-            .min()
-        {
-            ctx.kernel.wait_deadlines.insert(wait_key, next);
-            if let Some(thread) = ctx.kernel.threads.get_mut(thread_index) {
-                thread.sleep_until_ms = next;
-            }
-        }
-        if ctx
-            .kernel
-            .internet
-            .pending_notification(ctx.kernel.current_thread)
-        {
-            if let Some(outcome) = park_worker_for_retry(ctx, monotonic_ms().saturating_add(5))? {
-                return Ok(outcome);
-            }
-        }
-        if let Some(outcome) = park_worker_and_reevaluate(ctx)? {
-            return Ok(outcome);
+        if let Some(result) = get_worker_message(ctx, thread_index, lp_msg)? {
+            return Ok(result);
         }
     }
     if let Some((hwnd, create_lparam)) = ctx.kernel.pending_create.take() {
@@ -1583,7 +1487,7 @@ pub(super) fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
         };
         if let Some(delay) = delay {
             ctx.kernel.wait_retry_delay = Some(delay);
-            return Ok(DispatchOutcome::JumpTo(thunk_va));
+            return Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va));
         }
     }
     let (hwnd, msg, wp, lp) = next_message(ctx);
@@ -1593,37 +1497,8 @@ pub(super) fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
 }
 
 pub(super) fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if let Some(out) = keyboard_hook::service(ctx)? {
+    if let Some(out) = service_message_pump(ctx)? {
         return Ok(out);
-    }
-    if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
-        return Ok(out);
-    }
-    if let Some(out) = crate::ce_file_changes::service(ctx)? {
-        return Ok(out);
-    }
-    if let Some(out) = crate::wininet::service(ctx)? {
-        return Ok(out);
-    }
-    if let Some(out) = send_timeout::service(ctx)? {
-        return Ok(out);
-    }
-    ctx.kernel.sync_power_notifications();
-    ctx.kernel
-        .object_handles
-        .pump_broadcasts(&mut ctx.kernel.posted_messages);
-    crate::ce_database::pump_notifications(ctx.kernel, ctx.cpu)?;
-    crate::shell::service(ctx);
-    service_wave_out(ctx)?;
-    let thunk_va = ctx.thunk.thunk_va;
-    if let Some(outcome) = wave_out_enter_callback(ctx, thunk_va)? {
-        return Ok(outcome);
-    }
-    // Publish retained GAPI pixels at the next event-loop boundary, after
-    // wave_out_enter_callback has restored the original call on reentry.
-    // Mini Kayak copies scanlines from WM_TIMER without GXEndDraw/Sleep.
-    if let Some(outcome) = crate::gx::publish_held_framebuffer(ctx)? {
-        return Ok(outcome);
     }
     let lp_msg = ctx.arg_u32(0)?;
     let remove_mode = ctx.arg_u32(4)?;
@@ -1641,45 +1516,10 @@ pub(super) fn peek_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     // Worker threads see only what was posted to them; an empty queue
     // is a yield back to the main thread, not a window message.
     if let Some(thread_index) = ctx.kernel.current_thread.checked_sub(1) {
-        if let Some(i) = ctx
-            .kernel
-            .posted_messages
-            .iter()
-            .position(|m| posted_message_belongs_to(ctx.kernel, m, ctx.kernel.current_thread))
+        if let Some(result) =
+            poll_worker_messages(ctx, thread_index, lp_msg, WorkerRead::Peek(remove_mode))?
         {
-            let (hwnd, msg, wp, lp) = if remove_mode & 1 != 0 {
-                take_posted_message_at(ctx.kernel, i).unwrap()
-            } else {
-                ctx.kernel.posted_messages[i]
-            };
-            write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        let queued = ctx.kernel.threads.get_mut(thread_index).and_then(|thread| {
-            if remove_mode & 0x0001 != 0 {
-                thread.messages.pop_front()
-            } else {
-                thread.messages.front().copied()
-            }
-        });
-        if let Some((msg, wp, lp)) = queued {
-            write_retrieved_message(ctx, lp_msg, 0, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        if let Some(message @ (hwnd, msg, wp, lp)) = next_host_input_message(ctx) {
-            if remove_mode & 1 == 0 {
-                ctx.kernel.posted_messages.push_front(message);
-            }
-            write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        if let Some((hwnd, msg, wp, lp)) = invalidated_window_paint(ctx, 0, 0, 0) {
-            write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(1));
-        }
-        if let Some((hwnd, msg, wp, lp)) = timer_message_if_due(ctx, remove_mode & 1 != 0) {
-            write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
-            return Ok(DispatchOutcome::ReturnedR0(1));
+            return Ok(result);
         }
         if remove_mode & 2 == 0 {
             if let Some(outcome) = park_worker(ctx, 0)? {
@@ -2238,4 +2078,164 @@ pub(crate) fn registered_window_message_id(name: &str) -> u32 {
         hash = hash.wrapping_mul(0x0100_0193);
     }
     0xC000 + (hash % 0x4000)
+}
+
+// Both pumps must yield to callbacks in the same order. Message filtering
+// and wait policy begin only after every service has declined the call.
+fn service_message_pump(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    if let Some(out) = keyboard_hook::service(ctx)? {
+        return Ok(Some(out));
+    }
+    if let Some(out) = crate::ce_api_sets::legacy_shel::service(ctx)? {
+        return Ok(Some(out));
+    }
+    if let Some(out) = crate::ce_file_changes::service(ctx)? {
+        return Ok(Some(out));
+    }
+    if let Some(out) = crate::wininet::service(ctx)? {
+        return Ok(Some(out));
+    }
+    if let Some(out) = send_timeout::service(ctx)? {
+        return Ok(Some(out));
+    }
+    ctx.kernel.sync_power_notifications();
+    ctx.kernel
+        .object_handles
+        .pump_broadcasts(&mut ctx.kernel.posted_messages);
+    crate::ce_database::pump_notifications(ctx.kernel, ctx.cpu)?;
+    crate::shell::service(ctx);
+    // A real driver retires wave buffers on its own thread; the
+    // message pump is our equivalent "time has passed" hook, so do it
+    // before handing the guest its next message.
+    service_wave_out(ctx)?;
+    let thunk_va = ctx.thunk.thunk_va;
+    if let Some(outcome) = wave_out_enter_callback(ctx, thunk_va)? {
+        return Ok(Some(outcome));
+    }
+    // Publish retained GAPI pixels at the next event-loop boundary, after
+    // wave_out_enter_callback has restored the original call on reentry.
+    // Mini Kayak copies scanlines from WM_TIMER without GXEndDraw/Sleep.
+    if let Some(outcome) = crate::gx::publish_held_framebuffer(ctx)? {
+        return Ok(Some(outcome));
+    }
+    Ok(None)
+}
+
+fn get_worker_message(
+    ctx: &mut CallCtx<'_>,
+    thread_index: usize,
+    lp_msg: u32,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    let wait_key = (
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        ctx.cpu.read_reg(ArmReg::Sp)?,
+    );
+    ctx.kernel.wait_deadlines.remove(&wait_key);
+    if let Some(result) = poll_worker_messages(ctx, thread_index, lp_msg, WorkerRead::Get)? {
+        return Ok(Some(result));
+    }
+    // GetMessageW blocks with lpMsg still live. Re-entering the thunk
+    // must preserve r0-r3; otherwise r0 becomes NULL and the queued
+    // message is consumed into address 0 when the worker wakes.
+    if let Some(next) = ctx
+        .kernel
+        .timers
+        .iter()
+        .filter(|(key, _)| key.0 == ctx.kernel.current_thread)
+        .map(|(_, timer)| timer.1)
+        .min()
+    {
+        ctx.kernel.wait_deadlines.insert(wait_key, next);
+        if let Some(thread) = ctx.kernel.threads.get_mut(thread_index) {
+            thread.sleep_until_ms = next;
+        }
+    }
+    if ctx
+        .kernel
+        .internet
+        .pending_notification(ctx.kernel.current_thread)
+    {
+        if let Some(outcome) = park_worker_for_retry(ctx, monotonic_ms().saturating_add(5))? {
+            return Ok(Some(outcome));
+        }
+    }
+    park_worker_and_reevaluate(ctx)
+}
+
+#[derive(Clone, Copy)]
+enum WorkerRead {
+    Get,
+    Peek(u32),
+}
+
+// Keep the priority order identical across both APIs. Get defers posted
+// paints behind input and reports WM_QUIT as false. Peek can retain a message.
+fn poll_worker_messages(
+    ctx: &mut CallCtx<'_>,
+    thread_index: usize,
+    lp_msg: u32,
+    read: WorkerRead,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    let blocking = matches!(read, WorkerRead::Get);
+    let remove = match read {
+        WorkerRead::Get => true,
+        WorkerRead::Peek(flags) => flags & 1 != 0,
+    };
+    let posted = if blocking {
+        take_posted_message(ctx)
+    } else {
+        let index = ctx
+            .kernel
+            .posted_messages
+            .iter()
+            .position(|m| posted_message_belongs_to(ctx.kernel, m, ctx.kernel.current_thread));
+        index.map(|i| {
+            if remove {
+                take_posted_message_at(ctx.kernel, i).unwrap()
+            } else {
+                ctx.kernel.posted_messages[i]
+            }
+        })
+    };
+    let queued = posted.or_else(|| {
+        let queued = ctx.kernel.threads.get_mut(thread_index).and_then(|thread| {
+            if remove {
+                thread.messages.pop_front()
+            } else {
+                thread.messages.front().copied()
+            }
+        });
+        queued.map(|(msg, wp, lp)| (0, msg, wp, lp))
+    });
+    if let Some((hwnd, msg, wp, lp)) = queued {
+        write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
+        return Ok(Some(DispatchOutcome::ReturnedR0(u32::from(
+            !blocking || msg != WM_QUIT,
+        ))));
+    }
+    if let Some(message @ (hwnd, msg, wp, lp)) = next_host_input_message(ctx) {
+        if !remove {
+            ctx.kernel.posted_messages.push_front(message);
+        }
+        write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
+        return Ok(Some(DispatchOutcome::ReturnedR0(1)));
+    }
+    if let Some((hwnd, msg, wp, lp)) = invalidated_window_paint(ctx, 0, 0, 0) {
+        write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
+        return Ok(Some(DispatchOutcome::ReturnedR0(1)));
+    }
+    if let Some((hwnd, msg, wp, lp)) = timer_message_if_due(ctx, remove) {
+        write_retrieved_message(ctx, lp_msg, hwnd, msg, wp, lp)?;
+        // A timer may be due every time the pump runs. Yield at the
+        // completed GetMessage boundary, with the MSG and BOOL intact,
+        // instead of waiting for an empty queue that may never occur.
+        if blocking && monotonic_ms() >= ctx.kernel.worker_preempt_after_ms {
+            if let Some(outcome) = park_worker(ctx, 1)? {
+                return Ok(Some(outcome));
+            }
+        }
+        return Ok(Some(DispatchOutcome::ReturnedR0(1)));
+    }
+    Ok(None)
 }

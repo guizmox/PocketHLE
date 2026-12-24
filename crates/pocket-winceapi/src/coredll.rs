@@ -30,6 +30,7 @@ pub(crate) mod command_bar;
 mod common_controls;
 #[path = "coredll/control_color.rs"]
 mod control_color;
+mod control_items;
 #[path = "coredll/coordinates.rs"]
 mod coordinates;
 mod crt_math;

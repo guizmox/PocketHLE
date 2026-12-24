@@ -115,11 +115,7 @@ pub(super) fn leave_critical_section(
     Ok(DispatchOutcome::ReturnedR0(0))
 }
 
-/// `HANDLE CreateEventW(LPSECURITY_ATTRIBUTES, BOOL bManualReset,
-///                       BOOL bInitialState, LPCWSTR lpName)`
-///
-/// Hands out a fake handle and remembers the event's real state, which
-/// `WaitForSingleObject` needs in order to answer honestly.
+/// Decode the optional object name using the encoding of the imported entry point.
 fn object_name(ctx: &mut CallCtx<'_>, argument: u8) -> Result<Option<String>, KernelError> {
     let pointer = ctx.arg_u32(argument)?;
     if pointer == 0 {
@@ -133,15 +129,20 @@ fn object_name(ctx: &mut CallCtx<'_>, argument: u8) -> Result<Option<String>, Ke
     )?)))
 }
 
-pub(super) fn create_event_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let manual_reset = ctx.arg_u32(1)? != 0;
-    let initial = ctx.arg_u32(2)? != 0;
-    let name = object_name(ctx, 3)?;
+// Existing objects keep their state. The initializer runs only for a
+// newly reserved handle, after binding its name in the shared object table.
+fn create_sync_object(
+    ctx: &mut CallCtx<'_>,
+    name_arg: u8,
+    make: fn(u32) -> HandleObject,
+    initialize: impl FnOnce(&mut CallCtx<'_>, u32),
+) -> Result<DispatchOutcome, KernelError> {
+    let name = object_name(ctx, name_arg)?;
     if let Some(object) = name
         .as_ref()
         .and_then(|name| ctx.kernel.object_handles.named(name))
     {
-        if !matches!(object, HandleObject::Event(_)) {
+        if std::mem::discriminant(&object) != std::mem::discriminant(&make(0)) {
             set_thread_error(ctx, ERROR_INVALID_HANDLE);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
@@ -156,20 +157,28 @@ pub(super) fn create_event_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         set_thread_error(ctx, 8);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    let object = HandleObject::Event(handle);
+    let object = make(handle);
     ctx.kernel.object_handles.bind(handle, object);
     if let Some(name) = name {
         ctx.kernel.object_handles.name(name, object);
     }
-    ctx.kernel.events.insert(
-        handle,
-        pocket_kernel::EventObject {
-            manual_reset,
-            signalled: initial,
-        },
-    );
+    initialize(ctx, handle);
     set_thread_error(ctx, 0);
     Ok(DispatchOutcome::ReturnedR0(handle))
+}
+
+pub(super) fn create_event_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let manual_reset = ctx.arg_u32(1)? != 0;
+    let initial = ctx.arg_u32(2)? != 0;
+    create_sync_object(ctx, 3, HandleObject::Event, |ctx, handle| {
+        ctx.kernel.events.insert(
+            handle,
+            pocket_kernel::EventObject {
+                manual_reset,
+                signalled: initial,
+            },
+        );
+    })
 }
 
 fn open_named_object(ctx: &mut CallCtx<'_>, event: bool) -> Result<DispatchOutcome, KernelError> {
@@ -492,41 +501,16 @@ pub(super) fn create_semaphore_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let name = object_name(ctx, 3)?;
-    if let Some(object) = name
-        .as_ref()
-        .and_then(|name| ctx.kernel.object_handles.named(name))
-    {
-        if !matches!(object, HandleObject::Semaphore(_)) {
-            set_thread_error(ctx, ERROR_INVALID_HANDLE);
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        let Some(handle) = ctx.kernel.object_handles.duplicate(object) else {
-            set_thread_error(ctx, 8);
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        };
-        set_thread_error(ctx, 183);
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
-    let Some(handle) = ctx.kernel.object_handles.reserve() else {
-        set_thread_error(ctx, 8);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    let object = HandleObject::Semaphore(handle);
-    ctx.kernel.object_handles.bind(handle, object);
-    if let Some(name) = name {
-        ctx.kernel.object_handles.name(name, object);
-    }
-    ctx.kernel.semaphores.insert(
-        handle,
-        pocket_kernel::SemaphoreObject {
-            count: initial_count.min(max_count),
-            max_count,
-        },
-    );
-    log::debug!("CreateSemaphore(initial={initial_count}, max={max_count}) -> 0x{handle:08x}");
-    set_thread_error(ctx, 0);
-    Ok(DispatchOutcome::ReturnedR0(handle))
+    create_sync_object(ctx, 3, HandleObject::Semaphore, |ctx, handle| {
+        ctx.kernel.semaphores.insert(
+            handle,
+            pocket_kernel::SemaphoreObject {
+                count: initial_count.min(max_count),
+                max_count,
+            },
+        );
+        log::debug!("CreateSemaphore(initial={initial_count}, max={max_count}) -> 0x{handle:08x}");
+    })
 }
 
 /// `BOOL ReleaseSemaphore(HANDLE, LONG lReleaseCount, LPLONG lpPreviousCount)`.
@@ -577,44 +561,19 @@ pub(super) fn release_semaphore(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
 
 pub(super) fn create_mutex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let initially_owned = ctx.arg_u32(1)? != 0;
-    let name = object_name(ctx, 2)?;
-    if let Some(object) = name
-        .as_ref()
-        .and_then(|n| ctx.kernel.object_handles.named(n))
-    {
-        if !matches!(object, HandleObject::Mutex(_)) {
-            set_thread_error(ctx, ERROR_INVALID_HANDLE);
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        let Some(handle) = ctx.kernel.object_handles.duplicate(object) else {
-            set_thread_error(ctx, 8);
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        };
-        set_thread_error(ctx, 183);
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
-    let Some(handle) = ctx.kernel.object_handles.reserve() else {
-        set_thread_error(ctx, 8);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    let object = HandleObject::Mutex(handle);
-    ctx.kernel.object_handles.bind(handle, object);
-    if let Some(name) = name {
-        ctx.kernel.object_handles.name(name, object);
-    }
-    ctx.kernel.mutexes.insert(
-        handle,
-        pocket_kernel::MutexObject {
-            owner: initially_owned.then_some((
-                ctx.kernel.object_handles.process_id(),
-                ctx.kernel.current_thread,
-            )),
-            depth: u32::from(initially_owned),
-            abandoned: false,
-        },
-    );
-    set_thread_error(ctx, 0);
-    Ok(DispatchOutcome::ReturnedR0(handle))
+    create_sync_object(ctx, 2, HandleObject::Mutex, |ctx, handle| {
+        ctx.kernel.mutexes.insert(
+            handle,
+            pocket_kernel::MutexObject {
+                owner: initially_owned.then_some((
+                    ctx.kernel.object_handles.process_id(),
+                    ctx.kernel.current_thread,
+                )),
+                depth: u32::from(initially_owned),
+                abandoned: false,
+            },
+        );
+    })
 }
 
 pub(super) fn open_mutex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -720,6 +679,51 @@ pub(super) fn tls_call(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
         _ => {
             set_thread_error(ctx, ERROR_INVALID_PARAMETER);
             Ok(DispatchOutcome::ReturnedR0(0))
+        }
+    }
+}
+
+#[cfg(test)]
+mod named_object_tests {
+    use super::super::advanced_controls_tests::{fixture, value, wide};
+
+    #[test]
+    fn reopening_an_event_keeps_its_state_and_rejects_other_object_types() {
+        let (mut cpu, mut kernel, mut dispatcher) = fixture();
+        let name = 0x50001000;
+        wide(&mut cpu, name, "PocketHLE.Test.ReopenEvent");
+        let first = value(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "CreateEventW",
+            &[0, 1, 1, name],
+        );
+        assert_ne!(first, 0);
+        let second = value(
+            &mut cpu,
+            &mut kernel,
+            &mut dispatcher,
+            "CreateEventW",
+            &[0, 0, 0, name],
+        );
+        assert_ne!(second, 0);
+        assert_ne!(first, second);
+        assert!(kernel.events.get(&first).unwrap().manual_reset);
+        assert!(kernel.events.get(&first).unwrap().signalled);
+        for (api, args) in [
+            ("CreateMutexW", [0, 0, name, 0]),
+            ("CreateSemaphoreW", [0, 0, 1, name]),
+        ] {
+            assert_eq!(
+                value(&mut cpu, &mut kernel, &mut dispatcher, api, &args),
+                0,
+                "{api}"
+            );
+            assert_eq!(
+                value(&mut cpu, &mut kernel, &mut dispatcher, "GetLastError", &[]),
+                6
+            );
         }
     }
 }

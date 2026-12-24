@@ -277,6 +277,41 @@ fn url(ctx: &mut CallCtx<'_>, mut p: u32) -> Result<Option<Vec<u8>>, KernelError
     }
     Ok(None)
 }
+fn query_interface(
+    ctx: &mut CallCtx<'_>,
+    r: u32,
+    kind: usize,
+) -> Result<DispatchOutcome, KernelError> {
+    let (iid, out) = (ctx.arg_u32(1)?, ctx.arg_u32(2)?);
+    if !com::access(ctx, out, 4, Prot::WRITE)? {
+        return ret(POINTER);
+    }
+    put(ctx, out, 0)?;
+    if !com::access(ctx, iid, 16, Prot::READ)? {
+        return ret(POINTER);
+    }
+    let guid = ctx.cpu.read_mem(iid, 16)?;
+    let Some(k) = iface(&guid, kind >= 4) else {
+        return ret(NO_INTERFACE);
+    };
+    if k == COMMAND_KIND {
+        // Reuse the slot thunks already installed in saved processes.
+        // Initialize the interface when first requested by a document.
+        put(ctx, r + HEADS[k], r + COMMAND_TABLE)?;
+        put(ctx, r + HEADS[k] + 4, r)?;
+        put(ctx, r + HEADS[k] + 8, k as u32)?;
+        for slot in 0..5 {
+            let target = word(ctx, r + TABLES[HOST_UI_KIND] + slot * 4)?;
+            put(ctx, r + COMMAND_TABLE + slot * 4, target)?;
+        }
+    }
+    if add(ctx, r)?.is_none() {
+        return ret(UNEXPECTED);
+    }
+    put(ctx, out, r + HEADS[k])?;
+    ret(0)
+}
+
 fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if com::active(ctx)? {
         return resume(ctx);
@@ -292,34 +327,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(usize::MAX);
     if slot == 0 {
-        let (iid, out) = (ctx.arg_u32(1)?, ctx.arg_u32(2)?);
-        if !com::access(ctx, out, 4, Prot::WRITE)? {
-            return ret(POINTER);
-        }
-        put(ctx, out, 0)?;
-        if !com::access(ctx, iid, 16, Prot::READ)? {
-            return ret(POINTER);
-        }
-        let guid = ctx.cpu.read_mem(iid, 16)?;
-        let Some(k) = iface(&guid, kind >= 4) else {
-            return ret(NO_INTERFACE);
-        };
-        if k == COMMAND_KIND {
-            // Reuse the slot thunks already installed in saved processes.
-            // Initialize the interface when first requested by a document.
-            put(ctx, r + HEADS[k], r + COMMAND_TABLE)?;
-            put(ctx, r + HEADS[k] + 4, r)?;
-            put(ctx, r + HEADS[k] + 8, k as u32)?;
-            for slot in 0..5 {
-                let target = word(ctx, r + TABLES[HOST_UI_KIND] + slot * 4)?;
-                put(ctx, r + COMMAND_TABLE + slot * 4, target)?;
-            }
-        }
-        if add(ctx, r)?.is_none() {
-            return ret(UNEXPECTED);
-        }
-        put(ctx, out, r + HEADS[k])?;
-        return ret(0);
+        return query_interface(ctx, r, kind);
     }
     if slot == 1 {
         return ret(add(ctx, r)?.unwrap_or(0));
@@ -355,42 +363,6 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 _ => unreachable!(),
             },
         ),
-        (7, 4) => {
-            let p = ctx.arg_u32(1)?;
-            if !com::access(ctx, p, 20, Prot::READ | Prot::WRITE)? || word(ctx, p)? < 20 {
-                return ret(POINTER);
-            }
-            put(ctx, p + 4, 4)?;
-            put(ctx, p + 8, 0)?;
-            put(ctx, p + 12, 0)?;
-            put(ctx, p + 16, 0)?;
-            ret(0)
-        }
-        // The shell already provides the application chrome. Keep its active
-        // document for keyboard routing instead of installing MSHTML's menu bar.
-        (7, 5) => {
-            let active = ctx.arg_u32(2)?;
-            set_reference(ctx, r, 92, active, false)
-        }
-        (7, 6) => set_reference(ctx, r, 92, 0, false),
-        (7, 8) => {
-            let enable = ctx.arg_u32(1)?;
-            forward(ctx, r, 32, 9, &[enable])
-        }
-        (7, 3 | 12) => ret(1),
-        (7, 13..=17) => {
-            let out = ctx.arg_u32(match slot {
-                13 | 15 => 1,
-                14 | 17 => 2,
-                16 => 3,
-                _ => unreachable!(),
-            })?;
-            if !com::access(ctx, out, 4, Prot::WRITE)? {
-                return ret(POINTER);
-            }
-            put(ctx, out, 0)?;
-            ret(1)
-        }
         (4, 3..=8) => {
             let count = match slot {
                 4 => 3,
@@ -403,12 +375,82 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             }
             forward(ctx, r, 24, slot as u32, &args)
         }
-        (5, 3) => {
+        (3, 3) => {
+            if word(ctx, r + 56)? != 0 {
+                return ret(UNEXPECTED);
+            }
+            let allocator = ctx.arg_u32(1)?;
+            if com::method(ctx, allocator, 2)?.is_none() {
+                return ret(POINTER);
+            }
+            set_reference(ctx, r, 72, allocator, true)
+        }
+        (7, _) => dispatch_host_ui(ctx, r, slot),
+        (5, _) => dispatch_in_place(ctx, r, slot),
+        (6, _) => dispatch_frame(ctx, r, slot),
+        (0, _) => dispatch_folder(ctx, r, slot),
+        (1, _) => dispatch_persist(ctx, r, slot),
+        (2, _) => dispatch_view(ctx, r, slot),
+        _ => ret(NOT_IMPLEMENTED),
+    }
+}
+
+fn dispatch_host_ui(
+    ctx: &mut CallCtx<'_>,
+    r: u32,
+    slot: usize,
+) -> Result<DispatchOutcome, KernelError> {
+    match slot {
+        4 => {
+            let p = ctx.arg_u32(1)?;
+            if !com::access(ctx, p, 20, Prot::READ | Prot::WRITE)? || word(ctx, p)? < 20 {
+                return ret(POINTER);
+            }
+            put(ctx, p + 4, 4)?;
+            put(ctx, p + 8, 0)?;
+            put(ctx, p + 12, 0)?;
+            put(ctx, p + 16, 0)?;
+            ret(0)
+        }
+        5 => {
+            let active = ctx.arg_u32(2)?;
+            set_reference(ctx, r, 92, active, false)
+        }
+        6 => set_reference(ctx, r, 92, 0, false),
+        8 => {
+            let enable = ctx.arg_u32(1)?;
+            forward(ctx, r, 32, 9, &[enable])
+        }
+        3 | 12 => ret(1),
+        13..=17 => {
+            let out = ctx.arg_u32(match slot {
+                13 | 15 => 1,
+                14 | 17 => 2,
+                16 => 3,
+                _ => unreachable!(),
+            })?;
+            if !com::access(ctx, out, 4, Prot::WRITE)? {
+                return ret(POINTER);
+            }
+            put(ctx, out, 0)?;
+            ret(1)
+        }
+        _ => ret(NOT_IMPLEMENTED),
+    }
+}
+
+fn dispatch_in_place(
+    ctx: &mut CallCtx<'_>,
+    r: u32,
+    slot: usize,
+) -> Result<DispatchOutcome, KernelError> {
+    match slot {
+        3 => {
             let out = ctx.arg_u32(1)?;
             forward(ctx, r, 32, 3, &[out])
         }
-        (5, 8) => window_context(ctx, r),
-        (5, 5) => {
+        8 => window_context(ctx, r),
+        5 => {
             let hwnd = word(ctx, r + 104)?;
             ret(
                 if crate::coredll::window_exists(ctx.kernel, hwnd) && word(ctx, r + 112)? == 0 {
@@ -418,7 +460,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 },
             )
         }
-        (5, 6 | 7 | 10 | 11) => {
+        6 | 7 | 10 | 11 => {
             let old = word(ctx, r + 116)?;
             let flags = match slot {
                 6 => old | 2,
@@ -430,7 +472,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             put(ctx, r + 116, flags)?;
             ret(0)
         }
-        (5, 14) => {
+        14 => {
             let rect = ctx.arg_u32(1)?;
             if !com::access(ctx, rect, 16, Prot::READ)? {
                 return ret(POINTER);
@@ -439,7 +481,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             ctx.cpu.write_mem(r + 40, &bytes)?;
             forward(ctx, r, 20, 6, &[r + 40])
         }
-        (5, 4 | 9) => {
+        4 | 9 => {
             let count = match slot {
                 4 | 10 => 1,
                 9 => 2,
@@ -451,11 +493,21 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             }
             forward(ctx, r, 28, slot as u32, &args)
         }
-        (6, 3 | 4) => {
+        _ => ret(NOT_IMPLEMENTED),
+    }
+}
+
+fn dispatch_frame(
+    ctx: &mut CallCtx<'_>,
+    r: u32,
+    slot: usize,
+) -> Result<DispatchOutcome, KernelError> {
+    match slot {
+        3 | 4 => {
             let arg = ctx.arg_u32(1)?;
             forward(ctx, r, 32, slot as u32, &[arg])
         }
-        (6, 5) => {
+        5 => {
             let out = ctx.arg_u32(1)?;
             if !com::access(ctx, out, 16, Prot::WRITE)? {
                 return ret(POINTER);
@@ -464,7 +516,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             ctx.cpu.write_mem(out, &rect)?;
             ret(0)
         }
-        (6, 6 | 7) => {
+        6 | 7 => {
             let border = ctx.arg_u32(1)?;
             if border == 0 && slot == 7 {
                 return ret(0);
@@ -478,11 +530,11 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 0x800401a1
             })
         }
-        (6, 8) => {
+        8 => {
             let obj = ctx.arg_u32(1)?;
             set_reference(ctx, r, 92, obj, false)
         }
-        (6, 9..=14) => {
+        9..=14 => {
             let (target, count) = match slot {
                 9 => (5, 2),
                 10 => (6, 3),
@@ -498,47 +550,18 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             }
             forward(ctx, r, 32, target, &args)
         }
-        (0, 3) => parse_display_name(ctx, r),
-        (1, 3) => {
-            let out = ctx.arg_u32(1)?;
-            if !com::access(ctx, out, 16, Prot::WRITE)? {
-                return ret(POINTER);
-            }
-            ctx.cpu.write_mem(out, &CLASS)?;
-            ret(0)
-        }
-        (1, 4) => {
-            if word(ctx, r + 56)? != 0 || word(ctx, r + 16)? != 0 {
-                return ret(UNEXPECTED);
-            }
-            let pidl = ctx.arg_u32(1)?;
-            let Some(bytes) = url(ctx, pidl)? else {
-                if com::access(ctx, pidl, 22, Prot::READ)?
-                    && ctx.cpu.read_mem(pidl, 22)? == INTERNET_ROOT
-                {
-                    put(ctx, r + 84, 1)?;
-                    return ret(0);
-                }
-                return ret(INVALID);
-            };
-            let p = alloc(ctx, bytes.len() as u32)?;
-            if p == 0 {
-                return ret(MEMORY);
-            }
-            if let Err(e) = ctx.cpu.write_mem(p, &bytes) {
-                ctx.kernel.heap.free(p);
-                return Err(e.into());
-            }
-            let old = word(ctx, r + 8)?;
-            put(ctx, r + 8, p)?;
-            put(ctx, r + 12, bytes.len() as u32)?;
-            put(ctx, r + 84, 1)?;
-            if old != 0 {
-                ctx.kernel.heap.free(old);
-            }
-            ret(0)
-        }
-        (0, 5) => {
+        _ => ret(NOT_IMPLEMENTED),
+    }
+}
+
+fn dispatch_folder(
+    ctx: &mut CallCtx<'_>,
+    r: u32,
+    slot: usize,
+) -> Result<DispatchOutcome, KernelError> {
+    match slot {
+        3 => parse_display_name(ctx, r),
+        5 => {
             let (pidl, iid, out) = (ctx.arg_u32(1)?, ctx.arg_u32(3)?, ctx.arg_u32(4)?);
             if !com::access(ctx, iid, 16, Prot::READ)? || !com::access(ctx, out, 4, Prot::WRITE)? {
                 return ret(POINTER);
@@ -571,17 +594,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             put(ctx, leaf + 84, 1)?;
             ret(0)
         }
-        (3, 3) => {
-            if word(ctx, r + 56)? != 0 {
-                return ret(UNEXPECTED);
-            }
-            let allocator = ctx.arg_u32(1)?;
-            if com::method(ctx, allocator, 2)?.is_none() {
-                return ret(POINTER);
-            }
-            set_reference(ctx, r, 72, allocator, true)
-        }
-        (0, 8) => {
+        8 => {
             let (iid, out) = (ctx.arg_u32(2)?, ctx.arg_u32(3)?);
             if !com::access(ctx, out, 4, Prot::WRITE)? {
                 return ret(POINTER);
@@ -599,7 +612,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             put(ctx, out, r + HEADS[2])?;
             ret(0)
         }
-        (0, 9) => {
+        9 => {
             let out = ctx.arg_u32(3)?;
             if !com::access(ctx, out, 4, Prot::READ | Prot::WRITE)? {
                 return ret(POINTER);
@@ -608,7 +621,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             put(ctx, out, flags & 0x08000000)?;
             ret(0)
         }
-        (0, 11) => {
+        11 => {
             let out = ctx.arg_u32(3)?;
             if !com::access(ctx, out, 8, Prot::WRITE)? {
                 return ret(POINTER);
@@ -639,7 +652,66 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             put(ctx, out + 4, copy)?;
             ret(0)
         }
-        (2, 3) => {
+        _ => ret(NOT_IMPLEMENTED),
+    }
+}
+
+fn dispatch_persist(
+    ctx: &mut CallCtx<'_>,
+    r: u32,
+    slot: usize,
+) -> Result<DispatchOutcome, KernelError> {
+    match slot {
+        3 => {
+            let out = ctx.arg_u32(1)?;
+            if !com::access(ctx, out, 16, Prot::WRITE)? {
+                return ret(POINTER);
+            }
+            ctx.cpu.write_mem(out, &CLASS)?;
+            ret(0)
+        }
+        4 => {
+            if word(ctx, r + 56)? != 0 || word(ctx, r + 16)? != 0 {
+                return ret(UNEXPECTED);
+            }
+            let pidl = ctx.arg_u32(1)?;
+            let Some(bytes) = url(ctx, pidl)? else {
+                if com::access(ctx, pidl, 22, Prot::READ)?
+                    && ctx.cpu.read_mem(pidl, 22)? == INTERNET_ROOT
+                {
+                    put(ctx, r + 84, 1)?;
+                    return ret(0);
+                }
+                return ret(INVALID);
+            };
+            let p = alloc(ctx, bytes.len() as u32)?;
+            if p == 0 {
+                return ret(MEMORY);
+            }
+            if let Err(e) = ctx.cpu.write_mem(p, &bytes) {
+                ctx.kernel.heap.free(p);
+                return Err(e.into());
+            }
+            let old = word(ctx, r + 8)?;
+            put(ctx, r + 8, p)?;
+            put(ctx, r + 12, bytes.len() as u32)?;
+            put(ctx, r + 84, 1)?;
+            if old != 0 {
+                ctx.kernel.heap.free(old);
+            }
+            ret(0)
+        }
+        _ => ret(NOT_IMPLEMENTED),
+    }
+}
+
+fn dispatch_view(
+    ctx: &mut CallCtx<'_>,
+    r: u32,
+    slot: usize,
+) -> Result<DispatchOutcome, KernelError> {
+    match slot {
+        3 => {
             let out = ctx.arg_u32(1)?;
             if !com::access(ctx, out, 4, Prot::WRITE)? {
                 return ret(POINTER);
@@ -648,25 +720,25 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             put(ctx, out, hwnd)?;
             ret(if hwnd == 0 { 0x80004005 } else { 0 })
         }
-        (2, 5) => {
+        5 => {
             if word(ctx, r + 116)? & 1 == 0 || word(ctx, r + 92)? == 0 {
                 return ret(1);
             }
             let msg = ctx.arg_u32(1)?;
             forward(ctx, r, 92, 5, &[msg])
         }
-        (2, 6) => {
+        6 => {
             let enabled = ctx.arg_u32(1)?;
             forward(ctx, r, 32, 9, &[enabled])
         }
-        (2, 7) => {
+        7 => {
             let active = u32::from(ctx.arg_u32(1)? != 0);
             forward(ctx, r, 20, 10, &[active])
         }
-        (2, 8) => query_call(ctx, r, 16, &COMMAND, 4, &[0, 22, 2, 0, 0], 0),
-        (2, 9) => initialize(ctx, r),
-        (2, 10) => cleanup(ctx, r, false),
-        (2, 11) => {
+        8 => query_call(ctx, r, 16, &COMMAND, 4, &[0, 22, 2, 0, 0], 0),
+        9 => initialize(ctx, r),
+        10 => cleanup(ctx, r, false),
+        11 => {
             let out = ctx.arg_u32(1)?;
             if !com::access(ctx, out, 8, Prot::WRITE)? {
                 return ret(POINTER);
@@ -675,7 +747,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             ctx.cpu.write_mem(out, &settings)?;
             ret(0)
         }
-        (2, 15) => {
+        15 => {
             let (iid, out) = (ctx.arg_u32(2)?, ctx.arg_u32(3)?);
             if !com::access(ctx, iid, 16, Prot::READ)? || !com::access(ctx, out, 4, Prot::WRITE)? {
                 return ret(POINTER);
@@ -685,6 +757,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         _ => ret(NOT_IMPLEMENTED),
     }
 }
+
 fn navigate(ctx: &mut CallCtx<'_>, r: u32) -> Result<DispatchOutcome, KernelError> {
     let flags = ctx.arg_u32(1)?;
     let link = ctx.arg_u32(4)?;
@@ -1282,267 +1355,316 @@ fn resume(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let r = f.get(ctx, 0)?;
     let t = f.get(ctx, 1)?;
     log::debug!("Shell document continuation phase={phase} result={code:#010x}");
-    if phase == 99 {
-        log::debug!("Shell document active view result={code:#x}");
-        let view = word(ctx, t + 16)?;
-        if view != 0 {
-            com::own(ctx, &f, view)?;
+    match phase {
+        99 => resume_active_view(ctx, f, code, t),
+        100 => resume_hyperlink(ctx, f, code, t),
+        101 | 86 | 70 => finish(ctx, f, code),
+        94..=96 => resume_close_view(ctx, f, phase, code),
+        87 => {
+            let browser = word(ctx, t + 4)?;
+            com::own(ctx, &f, browser)?;
+            let link = word(ctx, t)?;
+            call(ctx, &f, 88, link, 1, &[])
         }
-        if code & 0x80000000 != 0 {
-            return finish(ctx, f, code);
+        88 => {
+            let link = word(ctx, t)?;
+            com::own(ctx, &f, link)?;
+            call(ctx, &f, 91, link, 6, &[1, t + 16, t + 12])
         }
-        if view == 0 {
-            return finish(ctx, f, POINTER);
+        91 => resume_location(ctx, f, code, t),
+        93 => navigate_target(ctx, f, t, r, code),
+        92 => {
+            log::debug!("Shell document BrowseObject result={code:#x}");
+            if code & 0x80000000 != 0 || f.get(ctx, 9)? == 0 {
+                return finish(ctx, f, code);
+            }
+            let browser = word(ctx, t + 4)?;
+            put(ctx, t + 16, 0)?;
+            call(ctx, &f, 99, browser, 15, &[t + 16])
         }
-        ctx.cpu.write_mem(t + 64, &HLINK_TARGET)?;
-        put(ctx, t + 24, 0)?;
-        return call(ctx, &f, 100, view, 15, &[0, t + 64, t + 24]);
+        84 => {
+            let source = word(ctx, t)?;
+            com::own(ctx, &f, source)?;
+            call(ctx, &f, 85, source, 0, &[t + 16, t + 4])
+        }
+        85 => resume_query(ctx, f, code, t),
+        DOWNLOAD_COMMAND_RETURN => resume_download_command(ctx, f, code, r, t),
+        DOWNLOAD_BROWSER_SERVICE_RETURN => resume_download_service(ctx, f, code, r, t),
+        DOWNLOAD_NAVIGATE_STATE_RETURN | 90 | 82 | 78 => {
+            let result = f.get(ctx, 3)?;
+            finish(ctx, f, result)
+        }
+        80 | 81 => {
+            let doc = f.get(ctx, 13)?;
+            call(ctx, &f, 82, doc, 3, &[0])
+        }
+        75 => replace_reference(ctx, f),
+        76 => resume_allocation(ctx, f, code, r, t),
+        77 => context_return(ctx, f, code),
+        79 => publish_context(ctx, f),
+        71 => resume_binding(ctx, f, code, t),
+        _ if code & 0x80000000 != 0 => finish(ctx, f, code),
+        _ => resume_initialization(ctx, f, phase, code, r, t),
     }
-    if phase == 100 {
-        log::debug!("Shell document hyperlink target result={code:#x}");
-        let target = word(ctx, t + 24)?;
-        if target != 0 {
-            com::own(ctx, &f, target)?;
-        }
-        if code & 0x80000000 != 0 {
-            return finish(ctx, f, code);
-        }
-        if target == 0 {
-            return finish(ctx, f, POINTER);
-        }
-        let flags = f.get(ctx, 8)?;
-        return call(ctx, &f, 101, target, 5, &[flags, t + NAVIGATION_LOCATION]);
-    }
-    if phase == 101 {
-        return finish(ctx, f, code);
-    }
-    if matches!(phase, 94..=96) {
-        if code & 0x80000000 != 0 && f.get(ctx, 3)? & 0x80000000 == 0 {
-            f.set(ctx, 3, code)?;
-        }
-        let view = f.get(ctx, 17)?;
-        if phase == 94 {
-            return call(ctx, &f, 95, view, 9, &[0]);
-        }
-        if phase == 95 {
-            return call(ctx, &f, 96, view, 3, &[0]);
-        }
-        let doc = f.get(ctx, 13)?;
-        if doc != 0 {
-            return call(ctx, &f, 80, doc, 6, &[1]);
-        }
-        let result = f.get(ctx, 3)?;
-        return finish(ctx, f, result);
-    }
-    if phase == 87 {
-        let browser = word(ctx, t + 4)?;
-        com::own(ctx, &f, browser)?;
-        let link = word(ctx, t)?;
-        return call(ctx, &f, 88, link, 1, &[]);
-    }
-    if phase == 88 {
-        let link = word(ctx, t)?;
-        com::own(ctx, &f, link)?;
-        return call(ctx, &f, 91, link, 6, &[1, t + 16, t + 12]);
-    }
-    if phase == 91 {
-        let location = word(ctx, t + 12)?;
-        let text = if location == 0 {
-            Ok(Some(String::new()))
-        } else {
-            crate::guest_memory::text(ctx, location, 32700)
-        };
-        if location != 0 && !ctx.kernel.owns_system_block(location) {
-            crate::coredll::do_free(ctx, location);
-        }
-        put(ctx, t + 12, 0)?;
-        if code & 0x80000000 != 0 {
-            return finish(ctx, f, code);
-        }
-        let Some(text) = text? else {
-            return finish(ctx, f, POINTER);
-        };
-        let bytes: Vec<_> = text
-            .encode_utf16()
-            .chain([0])
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        ctx.cpu.write_mem(t + 128, &bytes)?;
-        put(ctx, t + 12, t + 128)?;
-        let moniker = word(ctx, t + 16)?;
-        com::own(ctx, &f, moniker)?;
-        let binding = word(ctx, t + 20)?;
-        return call(ctx, &f, 93, moniker, 20, &[binding, 0, t + 8]);
-    }
-    if phase == 93 {
-        return navigate_target(ctx, f, t, r, code);
-    }
-    if phase == 92 {
-        log::debug!("Shell document BrowseObject result={code:#x}");
-        if code & 0x80000000 != 0 || f.get(ctx, 9)? == 0 {
-            return finish(ctx, f, code);
-        }
-        let browser = word(ctx, t + 4)?;
-        put(ctx, t + 16, 0)?;
-        return call(ctx, &f, 99, browser, 15, &[t + 16]);
-    }
-    if phase == 84 {
-        let source = word(ctx, t)?;
-        com::own(ctx, &f, source)?;
-        return call(ctx, &f, 85, source, 0, &[t + 16, t + 4]);
-    }
-    if phase == 85 {
-        if code & 0x80000000 != 0 {
-            return finish(ctx, f, code);
-        }
-        let object = word(ctx, t + 4)?;
-        com::own(ctx, &f, object)?;
-        let slot = f.get(ctx, 8)?;
-        let count = f.get(ctx, 9)?;
-        let mut args = Vec::new();
-        for i in 0..count {
-            args.push(word(ctx, t + 32 + i * 4)?);
-        }
-        let completion_phase = f.get(ctx, 18)?;
-        return call(
-            ctx,
-            &f,
-            if completion_phase == 0 {
-                86
-            } else {
-                completion_phase
-            },
-            object,
-            slot,
-            &args,
-        );
-    }
-    if phase == 86 {
-        return finish(ctx, f, code);
-    }
-    if phase == DOWNLOAD_COMMAND_RETURN {
-        let document = f.get(ctx, 19)?;
-        if code & 0x80000000 != 0 || !same_live_document(ctx, r, document)? {
-            return finish(ctx, f, code);
-        }
-        let browser = word(ctx, r + 32)?;
-        let Some(target) = com::method(ctx, browser, 0)? else {
-            return finish(ctx, f, code);
-        };
-        // The shell tracks downloads and navigation separately. The document
-        // site bridges the hosted document's completion to its browser.
-        f.set(ctx, 3, code)?;
-        ctx.cpu.write_mem(t + 16, &BROWSER_SERVICE)?;
-        put(ctx, t + 8, 0)?;
-        return f.call_args(
-            ctx,
-            DOWNLOAD_BROWSER_SERVICE_RETURN,
-            target,
-            &[browser, t + 16, t + 8],
-        );
-    }
-    if phase == DOWNLOAD_BROWSER_SERVICE_RETURN {
-        let result = f.get(ctx, 3)?;
-        if code & 0x80000000 != 0 {
-            return finish(ctx, f, result);
-        }
-        let service = word(ctx, t + 8)?;
-        if service == 0 {
-            return finish(ctx, f, result);
-        }
-        com::own(ctx, &f, service)?;
-        let document = f.get(ctx, 19)?;
-        if !same_live_document(ctx, r, document)? {
-            return finish(ctx, f, result);
-        }
-        let Some(target) = com::method(ctx, service, SET_NAVIGATE_STATE)? else {
-            return finish(ctx, f, result);
-        };
-        return f.call_args(
-            ctx,
-            DOWNLOAD_NAVIGATE_STATE_RETURN,
-            target,
-            &[service, BNS_NORMAL],
-        );
-    }
-    if phase == DOWNLOAD_NAVIGATE_STATE_RETURN {
-        let result = f.get(ctx, 3)?;
-        return finish(ctx, f, result);
-    }
-    if phase == 90 {
-        let result = f.get(ctx, 3)?;
-        return finish(ctx, f, result);
-    }
-    if matches!(phase, 80 | 81) {
-        let doc = f.get(ctx, 13)?;
-        return call(ctx, &f, 82, doc, 3, &[0]);
-    }
-    if phase == 82 {
-        let result = f.get(ctx, 3)?;
-        return finish(ctx, f, result);
-    }
-    if phase == 70 {
-        return finish(ctx, f, code);
-    }
-    if phase == 75 {
-        return replace_reference(ctx, f);
-    }
-    if phase == 76 {
-        if code == 0 {
-            return finish(ctx, f, MEMORY);
-        }
-        let n = f.get(ctx, 11)?;
-        let out = f.get(ctx, 8)?;
-        let eaten = f.get(ctx, 9)?;
-        let attrs = f.get(ctx, 10)?;
-        let good = com::access(ctx, code, n + 6, Prot::READ | Prot::WRITE)?
-            && com::access(ctx, out, 4, Prot::WRITE)?
-            && (eaten == 0 || com::access(ctx, eaten, 4, Prot::WRITE)?)
-            && (attrs == 0 || com::access(ctx, attrs, 4, Prot::READ | Prot::WRITE)?);
-        if !good {
-            f.set(ctx, 3, POINTER)?;
-            let allocator = word(ctx, r + 72)?;
-            return call(ctx, &f, 78, allocator, 5, &[code]);
-        }
-        let bytes = ctx.cpu.read_mem(t + 128, n)?;
-        ctx.cpu.write_mem(code + 6, &bytes)?;
-        if eaten != 0 {
-            put(ctx, eaten, n / 2 - 1)?;
-        }
-        if attrs != 0 {
-            let mask = word(ctx, attrs)?;
-            put(ctx, attrs, mask & 0x08000000)?;
-        }
-        put(ctx, out, code)?;
-        return finish(ctx, f, 0);
-    }
-    if phase == 78 {
-        let result = f.get(ctx, 3)?;
-        return finish(ctx, f, result);
-    }
-    if phase == 77 {
-        return context_return(ctx, f, code);
-    }
-    if phase == 79 {
-        return publish_context(ctx, f);
-    }
-    if phase == 71 {
-        if code & 0x80000000 != 0 {
-            return finish(ctx, f, code);
-        }
-        let value = word(ctx, t)?;
-        com::own(ctx, &f, value)?;
-        let out = f.get(ctx, 8)?;
-        if !com::access(ctx, out, 4, Prot::WRITE)? {
-            return finish(ctx, f, POINTER);
-        }
-        put(ctx, out, value)?;
-        com::scope(ctx, &f)?.references.clear();
-        return finish(ctx, f, 0);
+}
+
+fn resume_active_view(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    code: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    log::debug!("Shell document active view result={code:#x}");
+    let view = word(ctx, t + 16)?;
+    if view != 0 {
+        com::own(ctx, &f, view)?;
     }
     if code & 0x80000000 != 0 {
         return finish(ctx, f, code);
     }
+    if view == 0 {
+        return finish(ctx, f, POINTER);
+    }
+    ctx.cpu.write_mem(t + 64, &HLINK_TARGET)?;
+    put(ctx, t + 24, 0)?;
+    return call(ctx, &f, 100, view, 15, &[0, t + 64, t + 24]);
+}
+
+fn resume_hyperlink(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    code: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    log::debug!("Shell document hyperlink target result={code:#x}");
+    let target = word(ctx, t + 24)?;
+    if target != 0 {
+        com::own(ctx, &f, target)?;
+    }
+    if code & 0x80000000 != 0 {
+        return finish(ctx, f, code);
+    }
+    if target == 0 {
+        return finish(ctx, f, POINTER);
+    }
+    let flags = f.get(ctx, 8)?;
+    return call(ctx, &f, 101, target, 5, &[flags, t + NAVIGATION_LOCATION]);
+}
+
+fn resume_close_view(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    phase: u32,
+    code: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if code & 0x80000000 != 0 && f.get(ctx, 3)? & 0x80000000 == 0 {
+        f.set(ctx, 3, code)?;
+    }
+    let view = f.get(ctx, 17)?;
+    if phase == 94 {
+        return call(ctx, &f, 95, view, 9, &[0]);
+    }
+    if phase == 95 {
+        return call(ctx, &f, 96, view, 3, &[0]);
+    }
+    let doc = f.get(ctx, 13)?;
+    if doc != 0 {
+        return call(ctx, &f, 80, doc, 6, &[1]);
+    }
+    let result = f.get(ctx, 3)?;
+    return finish(ctx, f, result);
+}
+
+fn resume_location(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    code: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    let location = word(ctx, t + 12)?;
+    let text = if location == 0 {
+        Ok(Some(String::new()))
+    } else {
+        crate::guest_memory::text(ctx, location, 32700)
+    };
+    if location != 0 && !ctx.kernel.owns_system_block(location) {
+        crate::coredll::do_free(ctx, location);
+    }
+    put(ctx, t + 12, 0)?;
+    if code & 0x80000000 != 0 {
+        return finish(ctx, f, code);
+    }
+    let Some(text) = text? else {
+        return finish(ctx, f, POINTER);
+    };
+    let bytes: Vec<_> = text
+        .encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    ctx.cpu.write_mem(t + 128, &bytes)?;
+    put(ctx, t + 12, t + 128)?;
+    let moniker = word(ctx, t + 16)?;
+    com::own(ctx, &f, moniker)?;
+    let binding = word(ctx, t + 20)?;
+    return call(ctx, &f, 93, moniker, 20, &[binding, 0, t + 8]);
+}
+
+fn resume_query(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    code: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if code & 0x80000000 != 0 {
+        return finish(ctx, f, code);
+    }
+    let object = word(ctx, t + 4)?;
+    com::own(ctx, &f, object)?;
+    let slot = f.get(ctx, 8)?;
+    let count = f.get(ctx, 9)?;
+    let mut args = Vec::new();
+    for i in 0..count {
+        args.push(word(ctx, t + 32 + i * 4)?);
+    }
+    let completion_phase = f.get(ctx, 18)?;
+    return call(
+        ctx,
+        &f,
+        if completion_phase == 0 {
+            86
+        } else {
+            completion_phase
+        },
+        object,
+        slot,
+        &args,
+    );
+}
+
+fn resume_download_command(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    code: u32,
+    r: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    let document = f.get(ctx, 19)?;
+    if code & 0x80000000 != 0 || !same_live_document(ctx, r, document)? {
+        return finish(ctx, f, code);
+    }
+    let browser = word(ctx, r + 32)?;
+    let Some(target) = com::method(ctx, browser, 0)? else {
+        return finish(ctx, f, code);
+    };
+    // The shell tracks downloads and navigation separately. The document
+    // site bridges the hosted document's completion to its browser.
+    f.set(ctx, 3, code)?;
+    ctx.cpu.write_mem(t + 16, &BROWSER_SERVICE)?;
+    put(ctx, t + 8, 0)?;
+    return f.call_args(
+        ctx,
+        DOWNLOAD_BROWSER_SERVICE_RETURN,
+        target,
+        &[browser, t + 16, t + 8],
+    );
+}
+
+fn resume_download_service(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    code: u32,
+    r: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    let result = f.get(ctx, 3)?;
+    if code & 0x80000000 != 0 {
+        return finish(ctx, f, result);
+    }
+    let service = word(ctx, t + 8)?;
+    if service == 0 {
+        return finish(ctx, f, result);
+    }
+    com::own(ctx, &f, service)?;
+    let document = f.get(ctx, 19)?;
+    if !same_live_document(ctx, r, document)? {
+        return finish(ctx, f, result);
+    }
+    let Some(target) = com::method(ctx, service, SET_NAVIGATE_STATE)? else {
+        return finish(ctx, f, result);
+    };
+    return f.call_args(
+        ctx,
+        DOWNLOAD_NAVIGATE_STATE_RETURN,
+        target,
+        &[service, BNS_NORMAL],
+    );
+}
+
+fn resume_allocation(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    code: u32,
+    r: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if code == 0 {
+        return finish(ctx, f, MEMORY);
+    }
+    let n = f.get(ctx, 11)?;
+    let out = f.get(ctx, 8)?;
+    let eaten = f.get(ctx, 9)?;
+    let attrs = f.get(ctx, 10)?;
+    let good = com::access(ctx, code, n + 6, Prot::READ | Prot::WRITE)?
+        && com::access(ctx, out, 4, Prot::WRITE)?
+        && (eaten == 0 || com::access(ctx, eaten, 4, Prot::WRITE)?)
+        && (attrs == 0 || com::access(ctx, attrs, 4, Prot::READ | Prot::WRITE)?);
+    if !good {
+        f.set(ctx, 3, POINTER)?;
+        let allocator = word(ctx, r + 72)?;
+        return call(ctx, &f, 78, allocator, 5, &[code]);
+    }
+    let bytes = ctx.cpu.read_mem(t + 128, n)?;
+    ctx.cpu.write_mem(code + 6, &bytes)?;
+    if eaten != 0 {
+        put(ctx, eaten, n / 2 - 1)?;
+    }
+    if attrs != 0 {
+        let mask = word(ctx, attrs)?;
+        put(ctx, attrs, mask & 0x08000000)?;
+    }
+    put(ctx, out, code)?;
+    return finish(ctx, f, 0);
+}
+
+fn resume_binding(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    code: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if code & 0x80000000 != 0 {
+        return finish(ctx, f, code);
+    }
+    let value = word(ctx, t)?;
+    com::own(ctx, &f, value)?;
+    let out = f.get(ctx, 8)?;
+    if !com::access(ctx, out, 4, Prot::WRITE)? {
+        return finish(ctx, f, POINTER);
+    }
+    put(ctx, out, value)?;
+    com::scope(ctx, &f)?.references.clear();
+    return finish(ctx, f, 0);
+}
+
+fn resume_initialization(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    phase: u32,
+    code: u32,
+    r: u32,
+    t: u32,
+) -> Result<DispatchOutcome, KernelError> {
     match phase {
         1 => {
             let b = word(ctx, t)?;
@@ -1721,6 +1843,7 @@ fn resume(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         )),
     }
 }
+
 fn bind_url(
     ctx: &mut CallCtx<'_>,
     f: Frame,

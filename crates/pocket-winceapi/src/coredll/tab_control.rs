@@ -27,150 +27,9 @@ pub(super) fn message(
             std::mem::replace(&mut t.image_list, lp)
         }
         0x1304 => ctx.kernel.controls.get(hwnd).unwrap().tab.items.len() as u32,
-        0x1305 | 0x133c => {
-            let Some(item) = ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .unwrap()
-                .tab
-                .items
-                .get(wp as usize)
-                .cloned()
-            else {
-                return Ok(Some(0));
-            };
-            let mask = ctx.cpu.read_u32_le(lp)?;
-            if mask & 1 != 0 {
-                let ptr = ctx.cpu.read_u32_le(lp + 12)?;
-                let capacity = ctx.cpu.read_u32_le(lp + 16)?.min(32768) as usize;
-                if ptr != 0 && capacity > 0 {
-                    let bytes = if msg == 0x133c {
-                        item.text
-                            .encode_utf16()
-                            .take(capacity - 1)
-                            .chain(Some(0))
-                            .flat_map(u16::to_le_bytes)
-                            .collect::<Vec<_>>()
-                    } else {
-                        item.text
-                            .bytes()
-                            .take(capacity - 1)
-                            .chain(Some(0))
-                            .collect()
-                    };
-                    ctx.cpu.write_mem(ptr, &bytes)?;
-                }
-            }
-            if mask & 2 != 0 {
-                ctx.cpu.write_mem(lp + 20, &item.image.to_le_bytes())?;
-            }
-            if mask & 8 != 0 {
-                let size = ctx.kernel.controls.get(hwnd).unwrap().tab.extra;
-                let mut bytes = item.extra.clone();
-                bytes.resize(size, 0);
-                for (i, b) in item.data.to_le_bytes().iter().enumerate().take(size.min(4)) {
-                    bytes[i] = *b;
-                }
-                ctx.cpu.write_mem(lp + 24, &bytes)?;
-            }
-            if mask & 0x10 != 0 {
-                let state_mask = ctx.cpu.read_u32_le(lp + 8)?;
-                ctx.cpu
-                    .write_mem(lp + 4, &(item.state & state_mask).to_le_bytes())?;
-            }
-            1
-        }
-        0x1306 | 0x1307 | 0x133d | 0x133e => {
-            let insert = matches!(msg, 0x1307 | 0x133e);
-            let count = ctx.kernel.controls.get(hwnd).unwrap().tab.items.len();
-            if (wp as i32) < 0 || (!insert && wp as usize >= count) || count >= 4096 && insert {
-                return Ok(Some(u32::MAX * u32::from(insert)));
-            }
-            let mask = ctx.cpu.read_u32_le(lp)?;
-            let mut item = if insert {
-                TabItem {
-                    image: -1,
-                    ..Default::default()
-                }
-            } else {
-                ctx.kernel.controls.get(hwnd).unwrap().tab.items[wp as usize].clone()
-            };
-            if mask & 1 != 0 {
-                let ptr = ctx.cpu.read_u32_le(lp + 12)?;
-                item.text = if ptr == 0 || ptr == u32::MAX {
-                    String::new()
-                } else if msg >= 0x133d {
-                    String::from_utf16_lossy(&read_wstr(ctx, ptr, 32768)?)
-                        .trim_end_matches('\0')
-                        .to_string()
-                } else {
-                    crate::crt_ansi::decode(&read_cstr(ctx, ptr, 32768)?)
-                };
-            }
-            if mask & 2 != 0 {
-                item.image = ctx.cpu.read_u32_le(lp + 20)? as i32;
-            }
-            if mask & 8 != 0 {
-                let size = ctx.kernel.controls.get(hwnd).unwrap().tab.extra;
-                item.extra = ctx.cpu.read_mem(lp + 24, size as u32)?;
-                let mut value = [0; 4];
-                let n = size.min(4);
-                value[..n].copy_from_slice(&item.extra[..n]);
-                item.data = u32::from_le_bytes(value);
-            }
-            if mask & 0x10 != 0 {
-                let m = ctx.cpu.read_u32_le(lp + 8)?;
-                item.state = (item.state & !m) | (ctx.cpu.read_u32_le(lp + 4)? & m);
-            }
-            let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
-            if insert {
-                let index = (wp as usize).min(t.items.len());
-                t.items.insert(index, item);
-                if t.items.len() == 1 {
-                    t.selected = Some(0);
-                    t.focus = Some(0);
-                } else {
-                    if let Some(i) = &mut t.selected {
-                        if *i >= index {
-                            *i += 1;
-                        }
-                    }
-                    if let Some(i) = &mut t.focus {
-                        if *i >= index {
-                            *i += 1;
-                        }
-                    }
-                }
-                index as u32
-            } else {
-                t.items[wp as usize] = item;
-                1
-            }
-        }
-        0x1308 => {
-            let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
-            let index = wp as usize;
-            if index >= t.items.len() {
-                return Ok(Some(0));
-            }
-            t.items.remove(index);
-            t.selected = t.selected.and_then(|i| {
-                if i == index {
-                    None
-                } else {
-                    Some(i - usize::from(i > index))
-                }
-            });
-            t.focus = t.focus.and_then(|i| {
-                if i == index {
-                    None
-                } else {
-                    Some(i - usize::from(i > index))
-                }
-            });
-            1
-        }
+        0x1305 | 0x133c => return tab_get_item(ctx, hwnd, wp, lp, msg),
+        0x1306 | 0x1307 | 0x133d | 0x133e => return tab_write_item(ctx, hwnd, wp, lp, msg),
+        0x1308 => return tab_delete_item(ctx, hwnd, wp),
         0x1309 => {
             let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
             t.items.clear();
@@ -178,14 +37,7 @@ pub(super) fn message(
             t.focus = None;
             1
         }
-        0x130a => {
-            let Some((x, y, w, h)) = ctx.kernel.controls.get(hwnd).unwrap().tab_rect(wp as usize)
-            else {
-                return Ok(Some(0));
-            };
-            write_rect_at(ctx, lp, [x, y, x + w, y + h])?;
-            1
-        }
+        0x130a => return tab_item_rect(ctx, hwnd, wp, lp),
         0x130b => ctx
             .kernel
             .controls
@@ -194,68 +46,17 @@ pub(super) fn message(
             .tab
             .selected
             .map_or(u32::MAX, |i| i as u32),
-        0x130c => {
-            let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
-            let old = t.selected.map_or(u32::MAX, |i| i as u32);
-            if wp == u32::MAX {
-                t.selected = None;
-            } else if (wp as usize) < t.items.len() {
-                t.selected = Some(wp as usize);
-                t.focus = t.selected;
-            }
-            // Programmatic selection never sends TCN_SELCHANGE.
-            old
-        }
-        0x130d => {
-            let x = ctx.cpu.read_u32_le(lp)? as i32;
-            let y = ctx.cpu.read_u32_le(lp + 4)? as i32;
-            let i = ctx.kernel.controls.get(hwnd).unwrap().tab_hit(x, y);
-            ctx.cpu
-                .write_mem(lp + 8, &if i.is_some() { 4u32 } else { 1u32 }.to_le_bytes())?;
-            i.map_or(u32::MAX, |i| i as u32)
-        }
-        0x130e => {
-            let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
-            if !t.items.is_empty() || wp > 4096 {
-                return Ok(Some(0));
-            }
-            t.extra = wp as usize;
-            1
-        }
-        0x1328 => {
-            let c = ctx.kernel.controls.get(hwnd).unwrap();
-            let strip = c.tab_rows() * c.tab.size.1.max(1);
-            let bottom = c.style & 2 != 0;
-            let inset = if bottom {
-                [2, 2, -2, -strip - 2]
-            } else {
-                [2, strip + 2, -2, -2]
-            };
-            let sign = if wp == 0 { 1i32 } else { -1 };
-            let mut rect = [0; 4];
-            for i in 0..4 {
-                rect[i] = (ctx.cpu.read_u32_le(lp + i as u32 * 4)? as i32)
-                    .saturating_add(sign * inset[i]);
-            }
-            write_rect_at(ctx, lp, rect)?;
-            0
-        }
+        0x130c => return tab_select(ctx, hwnd, wp),
+        0x130d => return tab_hit_test(ctx, hwnd, lp),
+        0x130e => return tab_set_extra(ctx, hwnd, wp),
+        0x1328 => return tab_adjust_rect(ctx, hwnd, wp, lp),
         0x1329 => {
             let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
             let old = (t.size.0 as u32 & 0xffff) | ((t.size.1 as u32 & 0xffff) << 16);
             t.size = ((lp & 0xffff) as i32, ((lp >> 16) as i32).max(1));
             old
         }
-        0x132a => {
-            for item in &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab.items {
-                if item.image == wp as i32 {
-                    item.image = -1;
-                } else if item.image > wp as i32 {
-                    item.image -= 1;
-                }
-            }
-            0
-        }
+        0x132a => return tab_remove_image(ctx, hwnd, wp),
         0x132b => {
             ctx.kernel.controls.get_mut(hwnd).unwrap().tab.padding =
                 ((lp & 0xffff) as i32, (lp >> 16) as i32);
@@ -280,41 +81,10 @@ pub(super) fn message(
             .tab
             .focus
             .map_or(u32::MAX, |i| i as u32),
-        0x1330 => {
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            if (wp as usize) < c.tab.items.len() {
-                c.tab.focus = Some(wp as usize);
-                ctx.kernel.posted_messages.push_back((hwnd, SELECT, wp, 0));
-            }
-            0
-        }
-        0x1331 => {
-            let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
-            let old = t.minimum_width;
-            t.minimum_width = if lp == u32::MAX {
-                0
-            } else {
-                (lp as i32).max(0)
-            };
-            old as u32
-        }
-        0x1332 => {
-            let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
-            for (i, item) in t.items.iter_mut().enumerate() {
-                if wp == 0 || t.selected != Some(i) {
-                    item.state &= !1;
-                }
-            }
-            0
-        }
-        0x1333 => {
-            let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
-            let Some(item) = t.items.get_mut(wp as usize) else {
-                return Ok(Some(0));
-            };
-            item.state = (item.state & !2) | if lp & 0xffff != 0 { 2 } else { 0 };
-            1
-        }
+        0x1330 => return tab_focus(ctx, hwnd, wp),
+        0x1331 => return tab_minimum_width(ctx, hwnd, lp),
+        0x1332 => return tab_deselect(ctx, hwnd, wp),
+        0x1333 => return tab_highlight(ctx, hwnd, wp, lp),
         0x1334 => {
             let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
             let old = t.extended_style;
@@ -325,9 +95,315 @@ pub(super) fn message(
         0x1335 => ctx.kernel.controls.get(hwnd).unwrap().tab.extended_style,
         _ => return Ok(None),
     };
+    finish_tab(ctx, result)
+}
+
+fn finish_tab(ctx: &mut CallCtx<'_>, result: u32) -> Result<Option<u32>, KernelError> {
     repaint_controls(ctx);
     Ok(Some(result))
 }
+
+fn tab_get_item(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wp: u32,
+    lp: u32,
+    msg: u32,
+) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let Some(item) = ctx
+            .kernel
+            .controls
+            .get(hwnd)
+            .unwrap()
+            .tab
+            .items
+            .get(wp as usize)
+            .cloned()
+        else {
+            return Ok(Some(0));
+        };
+        let mask = ctx.cpu.read_u32_le(lp)?;
+        if mask & 1 != 0 {
+            let ptr = ctx.cpu.read_u32_le(lp + 12)?;
+            let capacity = ctx.cpu.read_u32_le(lp + 16)?.min(32768) as usize;
+            if ptr != 0 && capacity > 0 {
+                let (bytes, _) = control_items::item_text(&item.text, capacity, msg == 0x133c);
+                ctx.cpu.write_mem(ptr, &bytes)?;
+            }
+        }
+        if mask & 2 != 0 {
+            ctx.cpu.write_mem(lp + 20, &item.image.to_le_bytes())?;
+        }
+        if mask & 8 != 0 {
+            let size = ctx.kernel.controls.get(hwnd).unwrap().tab.extra;
+            let mut bytes = item.extra.clone();
+            bytes.resize(size, 0);
+            for (i, b) in item.data.to_le_bytes().iter().enumerate().take(size.min(4)) {
+                bytes[i] = *b;
+            }
+            ctx.cpu.write_mem(lp + 24, &bytes)?;
+        }
+        if mask & 0x10 != 0 {
+            let state_mask = ctx.cpu.read_u32_le(lp + 8)?;
+            ctx.cpu
+                .write_mem(lp + 4, &(item.state & state_mask).to_le_bytes())?;
+        }
+        1
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_write_item(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wp: u32,
+    lp: u32,
+    msg: u32,
+) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let insert = matches!(msg, 0x1307 | 0x133e);
+        let count = ctx.kernel.controls.get(hwnd).unwrap().tab.items.len();
+        if !control_items::valid_item_index(wp, count, insert) {
+            return Ok(Some(u32::MAX * u32::from(insert)));
+        }
+        let mask = ctx.cpu.read_u32_le(lp)?;
+        let mut item = if insert {
+            TabItem {
+                image: -1,
+                ..Default::default()
+            }
+        } else {
+            ctx.kernel.controls.get(hwnd).unwrap().tab.items[wp as usize].clone()
+        };
+        if mask & 1 != 0 {
+            let ptr = ctx.cpu.read_u32_le(lp + 12)?;
+            item.text = if ptr == 0 || ptr == u32::MAX {
+                String::new()
+            } else if msg >= 0x133d {
+                String::from_utf16_lossy(&read_wstr(ctx, ptr, 32768)?)
+                    .trim_end_matches('\0')
+                    .to_string()
+            } else {
+                crate::crt_ansi::decode(&read_cstr(ctx, ptr, 32768)?)
+            };
+        }
+        if mask & 2 != 0 {
+            item.image = ctx.cpu.read_u32_le(lp + 20)? as i32;
+        }
+        if mask & 8 != 0 {
+            let size = ctx.kernel.controls.get(hwnd).unwrap().tab.extra;
+            item.extra = ctx.cpu.read_mem(lp + 24, size as u32)?;
+            let mut value = [0; 4];
+            let n = size.min(4);
+            value[..n].copy_from_slice(&item.extra[..n]);
+            item.data = u32::from_le_bytes(value);
+        }
+        if mask & 0x10 != 0 {
+            let m = ctx.cpu.read_u32_le(lp + 8)?;
+            item.state = (item.state & !m) | (ctx.cpu.read_u32_le(lp + 4)? & m);
+        }
+        let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
+        if insert {
+            let index = (wp as usize).min(t.items.len());
+            t.items.insert(index, item);
+            if t.items.len() == 1 {
+                t.selected = Some(0);
+                t.focus = Some(0);
+            } else {
+                if let Some(i) = &mut t.selected {
+                    if *i >= index {
+                        *i += 1;
+                    }
+                }
+                if let Some(i) = &mut t.focus {
+                    if *i >= index {
+                        *i += 1;
+                    }
+                }
+            }
+            index as u32
+        } else {
+            t.items[wp as usize] = item;
+            1
+        }
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_delete_item(ctx: &mut CallCtx<'_>, hwnd: u32, wp: u32) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
+        let index = wp as usize;
+        if index >= t.items.len() {
+            return Ok(Some(0));
+        }
+        t.items.remove(index);
+        t.selected = control_items::after_delete(t.selected, index);
+        t.focus = control_items::after_delete(t.focus, index);
+        1
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_item_rect(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let Some((x, y, w, h)) = ctx.kernel.controls.get(hwnd).unwrap().tab_rect(wp as usize)
+        else {
+            return Ok(Some(0));
+        };
+        write_rect_at(ctx, lp, [x, y, x + w, y + h])?;
+        1
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_select(ctx: &mut CallCtx<'_>, hwnd: u32, wp: u32) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
+        let old = t.selected.map_or(u32::MAX, |i| i as u32);
+        if wp == u32::MAX {
+            t.selected = None;
+        } else if (wp as usize) < t.items.len() {
+            t.selected = Some(wp as usize);
+            t.focus = t.selected;
+        }
+        // Programmatic selection never sends TCN_SELCHANGE.
+        old
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_hit_test(ctx: &mut CallCtx<'_>, hwnd: u32, lp: u32) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let x = ctx.cpu.read_u32_le(lp)? as i32;
+        let y = ctx.cpu.read_u32_le(lp + 4)? as i32;
+        let i = ctx.kernel.controls.get(hwnd).unwrap().tab_hit(x, y);
+        ctx.cpu
+            .write_mem(lp + 8, &if i.is_some() { 4u32 } else { 1u32 }.to_le_bytes())?;
+        i.map_or(u32::MAX, |i| i as u32)
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_set_extra(ctx: &mut CallCtx<'_>, hwnd: u32, wp: u32) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
+        if !t.items.is_empty() || wp > 4096 {
+            return Ok(Some(0));
+        }
+        t.extra = wp as usize;
+        1
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_adjust_rect(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get(hwnd).unwrap();
+        let strip = c.tab_rows() * c.tab.size.1.max(1);
+        let bottom = c.style & 2 != 0;
+        let inset = if bottom {
+            [2, 2, -2, -strip - 2]
+        } else {
+            [2, strip + 2, -2, -2]
+        };
+        let sign = if wp == 0 { 1i32 } else { -1 };
+        let mut rect = [0; 4];
+        for i in 0..4 {
+            rect[i] =
+                (ctx.cpu.read_u32_le(lp + i as u32 * 4)? as i32).saturating_add(sign * inset[i]);
+        }
+        write_rect_at(ctx, lp, rect)?;
+        0
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_remove_image(ctx: &mut CallCtx<'_>, hwnd: u32, wp: u32) -> Result<Option<u32>, KernelError> {
+    let result = {
+        for item in &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab.items {
+            if item.image == wp as i32 {
+                item.image = -1;
+            } else if item.image > wp as i32 {
+                item.image -= 1;
+            }
+        }
+        0
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_focus(ctx: &mut CallCtx<'_>, hwnd: u32, wp: u32) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        if (wp as usize) < c.tab.items.len() {
+            c.tab.focus = Some(wp as usize);
+            ctx.kernel.posted_messages.push_back((hwnd, SELECT, wp, 0));
+        }
+        0
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_minimum_width(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    lp: u32,
+) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
+        let old = t.minimum_width;
+        t.minimum_width = if lp == u32::MAX {
+            0
+        } else {
+            (lp as i32).max(0)
+        };
+        old as u32
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_deselect(ctx: &mut CallCtx<'_>, hwnd: u32, wp: u32) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
+        for (i, item) in t.items.iter_mut().enumerate() {
+            if wp == 0 || t.selected != Some(i) {
+                item.state &= !1;
+            }
+        }
+        0
+    };
+    finish_tab(ctx, result)
+}
+
+fn tab_highlight(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<Option<u32>, KernelError> {
+    let result = {
+        let t = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().tab;
+        let Some(item) = t.items.get_mut(wp as usize) else {
+            return Ok(Some(0));
+        };
+        item.state = (item.state & !2) | if lp & 0xffff != 0 { 2 } else { 0 };
+        1
+    };
+    finish_tab(ctx, result)
+}
+
 fn write_rect_at(ctx: &mut CallCtx<'_>, ptr: u32, r: [i32; 4]) -> Result<(), KernelError> {
     ctx.cpu.write_mem(
         ptr,

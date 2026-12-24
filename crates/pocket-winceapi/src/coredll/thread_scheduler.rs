@@ -396,10 +396,25 @@ pub(super) fn resume_worker(
     ctx: &mut CallCtx<'_>,
     return_r0: u32,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
+    handoff_to_worker(ctx, MainContinuation::Return(return_r0))
+}
+
+#[derive(Clone, Copy)]
+enum MainContinuation {
+    Return(u32),
+    Retry,
+}
+
+fn handoff_to_worker(
+    ctx: &mut CallCtx<'_>,
+    continuation: MainContinuation,
+) -> Result<Option<DispatchOutcome>, KernelError> {
     if ctx.kernel.current_thread != 0 {
         return Ok(None);
     }
-    service_mas_audio(ctx.kernel);
+    if matches!(continuation, MainContinuation::Return(_)) {
+        service_mas_audio(ctx.kernel);
+    }
     // A parked blocking call is runnable only when the thing it waits for can
     // actually satisfy it.  The old scheduler merely *preferred* non-parked
     // workers; once all workers were parked it immediately re-entered the first
@@ -427,16 +442,27 @@ pub(super) fn resume_worker(
     ctx.kernel.worker_round_seen.clear();
     ctx.kernel.worker_round_seen.push(thread_index);
     let mut main_regs = read_guest_regs(ctx.cpu)?;
-    main_regs[0] = return_r0;
-    main_regs[15] = ctx.cpu.read_reg(ArmReg::Lr)?;
+    match continuation {
+        MainContinuation::Return(return_r0) => {
+            main_regs[0] = return_r0;
+            main_regs[15] = ctx.cpu.read_reg(ArmReg::Lr)?;
+        }
+        MainContinuation::Retry => {
+            // Re-enter the *same* blocking call when the worker yields back.
+            // R0..R3 keep the original arguments (the MSG pointer most of all).
+            main_regs[15] = ctx.thunk.thunk_va;
+        }
+    }
     if let Some(thread) = ctx.kernel.threads.get_mut(thread_index) {
         thread.saved_regs = main_regs;
         thread.resume_pc = main_regs[15];
         thread.worker_saved = false;
         thread.sleep_until_ms = 0;
         thread.parked_in_pump = false;
-        thread.parked_wait_handles.clear();
-        thread.parked_wait_all = false;
+        if matches!(continuation, MainContinuation::Return(_)) {
+            thread.parked_wait_handles.clear();
+            thread.parked_wait_all = false;
+        }
     }
     switch_guest_fp(ctx, thread_index + 1)?;
     write_guest_regs(ctx.cpu, &worker_regs)?;
@@ -447,11 +473,22 @@ pub(super) fn resume_worker(
     ctx.kernel.worker_preempt_after_ms =
         monotonic_ms().saturating_add(timer_poll_interval(ctx.kernel));
 
-    log::debug!(
-        "scheduling worker thread {} at 0x{:08x}",
-        thread_index,
-        worker_regs[15]
-    );
+    match continuation {
+        MainContinuation::Return(_) => {
+            log::debug!(
+                "scheduling worker thread {} at 0x{:08x}",
+                thread_index,
+                worker_regs[15]
+            );
+        }
+        MainContinuation::Retry => {
+            log::debug!(
+                "scheduling worker thread {} at 0x{:08x} from a blocking wait",
+                thread_index,
+                worker_regs[15]
+            );
+        }
+    }
     Ok(Some(DispatchOutcome::JumpTo(guest_resume_pc(
         ctx.cpu,
         &worker_regs,
@@ -490,57 +527,7 @@ pub(super) fn resume_worker(
 pub(crate) fn resume_worker_reenter(
     ctx: &mut CallCtx<'_>,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
-    if ctx.kernel.current_thread != 0 {
-        return Ok(None);
-    }
-    let now = monotonic_ms();
-    let Some((thread_index, worker_regs)) = ctx
-        .kernel
-        .threads
-        .iter()
-        .enumerate()
-        .filter(|(_, thread)| thread.worker_saved && thread.started && !thread.finished)
-        .filter(|(index, thread)| worker_is_ready(ctx.kernel, *index, thread, now))
-        .min_by_key(|(index, _)| {
-            let count = ctx.kernel.threads.len().max(1);
-            (index + count - ctx.kernel.worker_schedule_cursor % count) % count
-        })
-        .map(|(index, thread)| (index, thread.worker_regs))
-    else {
-        return Ok(None);
-    };
-    ctx.kernel.worker_schedule_cursor = (thread_index + 1) % ctx.kernel.threads.len();
-    ctx.kernel.worker_round_seen.clear();
-    ctx.kernel.worker_round_seen.push(thread_index);
-    let mut main_regs = read_guest_regs(ctx.cpu)?;
-    // Re-enter the *same* blocking call when the worker yields back.
-    // R0..R3 keep the original arguments (the MSG pointer most of all).
-    main_regs[15] = ctx.thunk.thunk_va;
-    if let Some(thread) = ctx.kernel.threads.get_mut(thread_index) {
-        thread.saved_regs = main_regs;
-        thread.resume_pc = main_regs[15];
-        thread.worker_saved = false;
-        thread.sleep_until_ms = 0;
-        thread.parked_in_pump = false;
-    }
-    switch_guest_fp(ctx, thread_index + 1)?;
-    write_guest_regs(ctx.cpu, &worker_regs)?;
-    ctx.kernel.current_thread = thread_index + 1;
-    // Charge the worker's quantum from this handoff, not from the previous
-    // main-thread poll. Audio servicing or a blocking message pump may have
-    // consumed that old deadline before this worker executed anything.
-    ctx.kernel.worker_preempt_after_ms =
-        monotonic_ms().saturating_add(timer_poll_interval(ctx.kernel));
-
-    log::debug!(
-        "scheduling worker thread {} at 0x{:08x} from a blocking wait",
-        thread_index,
-        worker_regs[15]
-    );
-    Ok(Some(DispatchOutcome::JumpTo(guest_resume_pc(
-        ctx.cpu,
-        &worker_regs,
-    ))))
+    handoff_to_worker(ctx, MainContinuation::Retry)
 }
 
 /// Sleep or an expired audio quantum gives the remaining ready workers one

@@ -501,6 +501,26 @@ The [guest input contract](FRONTENDS.md#guest-input-delivery) covers held-key
 repeat, input ordering and the distinction between messages and key-state queries.
 
 
+### WinCE dispatch and shared behavior
+
+- Keep GLES2 context activation and uniform remapping in `gles2/renderer.rs`.
+  The call modules in `gles2/renderer/` own argument reads and host calls.
+  Guest object names pass through `GlIo` before reaching the driver.
+- Preserve the service order in `coredll/message_dispatch.rs`. Worker pumps
+  share queue priority. Only a blocking read reports WM_QUIT as false.
+  A retry must retain the original registers and wait handles when
+  `coredll/thread_scheduler.rs` hands execution to a worker.
+- Keep item bounds, selection shifts and raw string packing in
+  `coredll/control_items.rs`. Tree and header narrow text uses the ANSI codec.
+  Preserve early returns that bypass repaint and notification.
+- In `coredll/crt_format.rs`, byte capacities and UTF-16 capacities differ.
+  Test odd byte lengths and both inline and va_list arguments.
+- Named events, semaphores and mutexes share handle allocation. Reopening an
+  existing name must preserve its state and reject mismatched object types.
+- Shell document continuations handle phase-specific errors before the
+  general HRESULT check. Keep DirectShow shared slots ahead of interface
+  dispatch and validate source rectangles against native dimensions.
+
 ### Kernel resource lifetimes
 
 The [process mapper](../crates/pocket-kernel/src/process_mapping.rs) maps image

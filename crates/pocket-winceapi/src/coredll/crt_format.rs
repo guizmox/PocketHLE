@@ -606,35 +606,82 @@ pub(super) fn vsprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
 
 /// `int _vsnprintf(char *dst, size_t cap, const char *fmt, va_list args)`.
 pub(super) fn vsnprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cap = ctx.arg_u32(1)?;
-    let fmt_p = ctx.arg_u32(2)?;
-    let va_p = ctx.arg_u32(3)?;
-    let fmt = crate::crt_ansi::decode(&read_crt_cstr(ctx, fmt_p)?);
-    let s = render_printf_va(ctx, &fmt, false, va_p)?;
-    let mut bytes = crate::crt_ansi::encode(&s);
-    bytes.push(0);
-    if dst != 0 && cap > 0 {
-        let n = (bytes.len() as u32).min(cap) as usize;
-        ctx.cpu.write_mem(dst, &bytes[..n])?;
-    }
-    Ok(DispatchOutcome::ReturnedR0(bytes.len() as u32 - 1))
+    format_bounded(ctx, OutputBuffer::Narrow, FormatArgs::List)
 }
 
 /// `int _snprintf(char *dst, size_t cap, const char *fmt, ...)`.
 pub(super) fn snprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    format_bounded(ctx, OutputBuffer::Narrow, FormatArgs::Inline)
+}
+
+#[derive(Clone, Copy)]
+enum OutputBuffer {
+    Narrow,
+    Wide,
+    SafeBytes,
+    SafeUnits,
+}
+#[derive(Clone, Copy)]
+enum FormatArgs {
+    Inline,
+    List,
+}
+
+fn format_bounded(
+    ctx: &mut CallCtx<'_>,
+    mode: OutputBuffer,
+    args: FormatArgs,
+) -> Result<DispatchOutcome, KernelError> {
     let dst = ctx.arg_u32(0)?;
     let cap = ctx.arg_u32(1)?;
     let fmt_p = ctx.arg_u32(2)?;
-    let fmt = crate::crt_ansi::decode(&read_crt_cstr(ctx, fmt_p)?);
-    let s = render_printf(ctx, &fmt, false, 3)?;
-    let mut bytes = crate::crt_ansi::encode(&s);
-    bytes.push(0);
-    if dst != 0 && cap > 0 {
-        let n = (bytes.len() as u32).min(cap) as usize;
-        ctx.cpu.write_mem(dst, &bytes[..n])?;
+    // A va_list pointer is read before touching the format string.
+    let va = match args {
+        FormatArgs::Inline => None,
+        FormatArgs::List => Some(ctx.arg_u32(3)?),
+    };
+    let wide = !matches!(mode, OutputBuffer::Narrow);
+    let fmt = if wide {
+        String::from_utf16_lossy(&read_wstr(ctx, fmt_p, 0x4000)?)
+    } else {
+        crate::crt_ansi::decode(&read_crt_cstr(ctx, fmt_p)?)
+    };
+    let s = match va {
+        Some(p) => render_printf_va(ctx, &fmt, wide, p)?,
+        None => render_printf(ctx, &fmt, wide, 3)?,
+    };
+    match mode {
+        OutputBuffer::Narrow => {
+            let mut bytes = crate::crt_ansi::encode(&s);
+            bytes.push(0);
+            if dst != 0 && cap > 0 {
+                let n = (bytes.len() as u32).min(cap) as usize;
+                ctx.cpu.write_mem(dst, &bytes[..n])?;
+            }
+            Ok(DispatchOutcome::ReturnedR0(bytes.len() as u32 - 1))
+        }
+        OutputBuffer::Wide => {
+            let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0u16)).collect();
+            let bytes = wide_to_bytes(&wide);
+            if dst != 0 && cap > 0 {
+                let n_chars = (wide.len() as u32).min(cap) as usize;
+                ctx.cpu.write_mem(dst, &bytes[..n_chars * 2])?;
+            }
+            Ok(DispatchOutcome::ReturnedR0(wide.len() as u32 - 1))
+        }
+        OutputBuffer::SafeBytes | OutputBuffer::SafeUnits => {
+            let units = if matches!(mode, OutputBuffer::SafeBytes) {
+                cap / 2
+            } else {
+                cap
+            };
+            let hr = write_wide_bounded(ctx, dst, units, &s)?;
+            if matches!((mode, args), (OutputBuffer::SafeBytes, FormatArgs::Inline)) {
+                log::trace!("StringCbPrintfW({fmt:?}) -> {s:?}");
+            }
+            Ok(DispatchOutcome::ReturnedR0(hr))
+        }
     }
-    Ok(DispatchOutcome::ReturnedR0(bytes.len() as u32 - 1))
 }
 
 /// The shared engine behind `sscanf`. `input` is the subject string,
@@ -1263,37 +1310,12 @@ pub(super) fn vswprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 
 /// `int _vsnwprintf(wchar_t *dst, size_t cap, const wchar_t *fmt, va_list)`.
 pub(super) fn vsnwprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cap = ctx.arg_u32(1)?;
-    let fmt_p = ctx.arg_u32(2)?;
-    let va_p = ctx.arg_u32(3)?;
-    let fmt_w = read_wstr(ctx, fmt_p, 0x4000)?;
-    let fmt = String::from_utf16_lossy(&fmt_w);
-    let s = render_printf_va(ctx, &fmt, true, va_p)?;
-    let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0u16)).collect();
-    let bytes = wide_to_bytes(&wide);
-    if dst != 0 && cap > 0 {
-        let n_chars = (wide.len() as u32).min(cap) as usize;
-        ctx.cpu.write_mem(dst, &bytes[..n_chars * 2])?;
-    }
-    Ok(DispatchOutcome::ReturnedR0(wide.len() as u32 - 1))
+    format_bounded(ctx, OutputBuffer::Wide, FormatArgs::List)
 }
 
 /// `int _snwprintf(wchar_t *dst, size_t cap, const wchar_t *fmt, ...)`.
 pub(super) fn snwprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cap = ctx.arg_u32(1)?;
-    let fmt_p = ctx.arg_u32(2)?;
-    let fmt_w = read_wstr(ctx, fmt_p, 0x4000)?;
-    let fmt = String::from_utf16_lossy(&fmt_w);
-    let s = render_printf(ctx, &fmt, true, 3)?;
-    let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0u16)).collect();
-    let bytes = wide_to_bytes(&wide);
-    if dst != 0 && cap > 0 {
-        let n_chars = (wide.len() as u32).min(cap) as usize;
-        ctx.cpu.write_mem(dst, &bytes[..n_chars * 2])?;
-    }
-    Ok(DispatchOutcome::ReturnedR0(wide.len() as u32 - 1))
+    format_bounded(ctx, OutputBuffer::Wide, FormatArgs::Inline)
 }
 
 /// `S_OK`, and the `STRSAFE_E_INSUFFICIENT_BUFFER` the strsafe
@@ -1338,50 +1360,23 @@ pub(super) fn wcsupr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 /// `HRESULT StringCchPrintfW(LPWSTR dst, size_t cchDest, LPCWSTR fmt, ...)`
 /// — capacity counted in *characters*.
 pub(super) fn string_cch_printf_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cch = ctx.arg_u32(1)?;
-    let fmt_p = ctx.arg_u32(2)?;
-    let fmt = String::from_utf16_lossy(&read_wstr(ctx, fmt_p, 0x4000)?);
-    let text = render_printf(ctx, &fmt, true, 3)?;
-    let hr = write_wide_bounded(ctx, dst, cch, &text)?;
-    Ok(DispatchOutcome::ReturnedR0(hr))
+    format_bounded(ctx, OutputBuffer::SafeUnits, FormatArgs::Inline)
 }
 
 /// `HRESULT StringCbPrintfW(LPWSTR dst, size_t cbDest, LPCWSTR fmt, ...)`
 /// — capacity counted in *bytes*, hence the halving.
 pub(super) fn string_cb_printf_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cb = ctx.arg_u32(1)?;
-    let fmt_p = ctx.arg_u32(2)?;
-    let fmt = String::from_utf16_lossy(&read_wstr(ctx, fmt_p, 0x4000)?);
-    let text = render_printf(ctx, &fmt, true, 3)?;
-    let hr = write_wide_bounded(ctx, dst, cb / 2, &text)?;
-    log::trace!("StringCbPrintfW({fmt:?}) -> {text:?}");
-    Ok(DispatchOutcome::ReturnedR0(hr))
+    format_bounded(ctx, OutputBuffer::SafeBytes, FormatArgs::Inline)
 }
 
 /// `HRESULT StringCchVPrintfW(LPWSTR, size_t cch, LPCWSTR fmt, va_list)`.
 pub(super) fn string_cch_vprintf_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cch = ctx.arg_u32(1)?;
-    let fmt_p = ctx.arg_u32(2)?;
-    let va_p = ctx.arg_u32(3)?;
-    let fmt = String::from_utf16_lossy(&read_wstr(ctx, fmt_p, 0x4000)?);
-    let text = render_printf_va(ctx, &fmt, true, va_p)?;
-    let hr = write_wide_bounded(ctx, dst, cch, &text)?;
-    Ok(DispatchOutcome::ReturnedR0(hr))
+    format_bounded(ctx, OutputBuffer::SafeUnits, FormatArgs::List)
 }
 
 /// `HRESULT StringCbVPrintfW(LPWSTR, size_t cb, LPCWSTR fmt, va_list)`.
 pub(super) fn string_cb_vprintf_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let dst = ctx.arg_u32(0)?;
-    let cb = ctx.arg_u32(1)?;
-    let fmt_p = ctx.arg_u32(2)?;
-    let va_p = ctx.arg_u32(3)?;
-    let fmt = String::from_utf16_lossy(&read_wstr(ctx, fmt_p, 0x4000)?);
-    let text = render_printf_va(ctx, &fmt, true, va_p)?;
-    let hr = write_wide_bounded(ctx, dst, cb / 2, &text)?;
-    Ok(DispatchOutcome::ReturnedR0(hr))
+    format_bounded(ctx, OutputBuffer::SafeBytes, FormatArgs::List)
 }
 
 /// `int NKDbgPrintfW(LPCWSTR fmt, ...)` — debug output to the kernel
@@ -1425,4 +1420,61 @@ pub(super) fn swprintf(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
     let bytes = wide_to_bytes(&wide);
     ctx.cpu.write_mem(dst, &bytes)?;
     Ok(DispatchOutcome::ReturnedR0(wide.len() as u32 - 1))
+}
+
+#[cfg(test)]
+mod bounded_format_tests {
+    use super::super::advanced_controls_tests::{fixture, value, wide, words};
+    use pocket_cpu::Cpu;
+
+    #[test]
+    fn byte_and_character_limits_agree_for_inline_and_list_arguments() {
+        let (mut cpu, mut kernel, mut dispatcher) = fixture();
+        let (dst, fmt, va) = (0x50001000, 0x50001200, 0x50001400);
+        wide(&mut cpu, fmt, "%u");
+        words(&mut cpu, va, &[123]);
+        for (api, limit, arg) in [
+            ("StringCbPrintfW", 5, 123),
+            ("StringCbVPrintfW", 5, va),
+            ("StringCchPrintfW", 2, 123),
+            ("StringCchVPrintfW", 2, va),
+        ] {
+            cpu.write_mem(dst, &[0xaa; 6]).unwrap();
+            assert_eq!(
+                value(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    api,
+                    &[dst, limit, fmt, arg]
+                ),
+                0x8007_007a,
+                "{api}"
+            );
+            assert_eq!(
+                cpu.read_mem(dst, 6).unwrap(),
+                [b'1', 0, 0, 0, 0xaa, 0xaa],
+                "{api}"
+            );
+        }
+        for (api, arg) in [("_snwprintf", 123), ("_vsnwprintf", va)] {
+            cpu.write_mem(dst, &[0xaa; 6]).unwrap();
+            assert_eq!(
+                value(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    api,
+                    &[dst, 2, fmt, arg]
+                ),
+                3,
+                "{api}"
+            );
+            assert_eq!(
+                cpu.read_mem(dst, 6).unwrap(),
+                [b'1', 0, b'2', 0, 0xaa, 0xaa],
+                "{api}"
+            );
+        }
+    }
 }

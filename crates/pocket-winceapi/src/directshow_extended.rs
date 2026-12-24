@@ -84,8 +84,92 @@ pub(super) fn extended(
         return Ok(0x80004002);
     }
     match (k, slot) {
-        ("seeking", 3) => output(ctx, 1, &63u32.to_le_bytes()),
-        ("seeking", 4) => {
+        ("seeking", 17) | ("position", 14) => {
+            let rate = f64::from_bits(ctx.arg_u32(2)? as u64 | ((ctx.arg_u32(3)? as u64) << 32));
+            Ok(if rate == 1.0 { 0 } else { UNSUPPORTED })
+        }
+        ("seeking", 18) | ("position", 15) => output(ctx, 1, &1.0f64.to_le_bytes()),
+        ("video", 34) | ("window", 41) | ("window", 42) => {
+            let result = output(ctx, 1, &m.info.width.to_le_bytes())?;
+            if result != 0 {
+                return Ok(result);
+            }
+            output(ctx, 2, &m.info.height.to_le_bytes())
+        }
+        ("seeking", _) => dispatch_seeking(ctx, id, m, slot),
+        ("position", _) => dispatch_position(ctx, id, m, slot),
+        ("video", _) => dispatch_video(ctx, m, slot),
+        ("window", _) => dispatch_window(ctx, m, slot),
+        _ => Ok(UNSUPPORTED),
+    }
+}
+
+fn set_positions(ctx: &mut CallCtx<'_>, id: u32, m: &mut Movie) -> Result<u32, KernelError> {
+    let cur = ctx.arg_u32(1)?;
+    let cf = ctx.arg_u32(2)?;
+    let stop = ctx.arg_u32(3)?;
+    let sf = ctx.arg_u32(4)?;
+    if cf & !0x3f != 0 || sf & !0x3f != 0 || cf & 3 == 3 {
+        return Ok(INVALID);
+    }
+    if (cf | sf) & 0x30 != 0 {
+        return Ok(UNSUPPORTED);
+    }
+    let current = m.position();
+    let mut next = current;
+    let mut end = m.stop;
+    if cf & 3 != 0 {
+        let Some(value) = read_time(ctx, cur)? else {
+            return Ok(POINTER);
+        };
+        next = value as f64 / 10_000_000.0 + if cf & 3 == 2 { current } else { 0.0 };
+    }
+    if sf & 3 != 0 {
+        let Some(value) = read_time(ctx, stop)? else {
+            return Ok(POINTER);
+        };
+        end = value as f64 / 10_000_000.0
+            + match sf & 3 {
+                2 => m.stop,
+                3 => next,
+                _ => 0.0,
+            };
+    }
+    for (p, flags) in [(cur, cf), (stop, sf)] {
+        if flags & 8 != 0
+            && (p == 0
+                || ctx
+                    .cpu
+                    .check_guest_access(p, 8, pocket_cpu::Prot::WRITE)
+                    .is_err())
+        {
+            return Ok(POINTER);
+        }
+    }
+    if cf & 3 != 0 || sf & 3 != 0 {
+        let result = restart(ctx.kernel, id, m, next, end)?;
+        if result != 0 {
+            return Ok(result);
+        }
+    }
+    if cf & 8 != 0 {
+        write_output(ctx, cur, &media_time(next).to_le_bytes())?;
+    }
+    if sf & 8 != 0 {
+        write_output(ctx, stop, &media_time(end).to_le_bytes())?;
+    }
+    Ok(0)
+}
+
+fn dispatch_seeking(
+    ctx: &mut CallCtx<'_>,
+    id: u32,
+    m: &mut Movie,
+    slot: usize,
+) -> Result<u32, KernelError> {
+    match slot {
+        3 => output(ctx, 1, &63u32.to_le_bytes()),
+        4 => {
             let ptr = ctx.arg_u32(1)?;
             if ctx
                 .cpu
@@ -105,15 +189,15 @@ pub(super) fn extended(
                 0x80004005
             })
         }
-        ("seeking", 5) | ("seeking", 8) => {
+        5 | 8 => {
             let ptr = ctx.arg_u32(1)?;
             if ptr == 0 {
                 return Ok(POINTER);
             }
             Ok(if format_ok(ctx, ptr) { 0 } else { 1 })
         }
-        ("seeking", 6) | ("seeking", 7) => output(ctx, 1, &TIME_FORMAT),
-        ("seeking", 9) => {
+        6 | 7 => output(ctx, 1, &TIME_FORMAT),
+        9 => {
             let ptr = ctx.arg_u32(1)?;
             Ok(if ptr != 0 && format_ok(ctx, ptr) {
                 0
@@ -121,10 +205,10 @@ pub(super) fn extended(
                 INVALID
             })
         }
-        ("seeking", 10) => output(ctx, 1, &media_time(m.info.duration).to_le_bytes()),
-        ("seeking", 11) => output(ctx, 1, &media_time(m.stop).to_le_bytes()),
-        ("seeking", 12) => output(ctx, 1, &media_time(m.position()).to_le_bytes()),
-        ("seeking", 13) => {
+        10 => output(ctx, 1, &media_time(m.info.duration).to_le_bytes()),
+        11 => output(ctx, 1, &media_time(m.stop).to_le_bytes()),
+        12 => output(ctx, 1, &media_time(m.position()).to_le_bytes()),
+        13 => {
             let target = ctx.arg_u32(1)?;
             let target_format = ctx.arg_u32(2)?;
             let source_format = ctx.arg_u32(6)?;
@@ -134,63 +218,8 @@ pub(super) fn extended(
             let value = (ctx.arg_u32(4)? as u64) | ((ctx.arg_u32(5)? as u64) << 32);
             write_output(ctx, target, &value.to_le_bytes())
         }
-        ("seeking", 14) => {
-            let cur = ctx.arg_u32(1)?;
-            let cf = ctx.arg_u32(2)?;
-            let stop = ctx.arg_u32(3)?;
-            let sf = ctx.arg_u32(4)?;
-            if cf & !0x3f != 0 || sf & !0x3f != 0 || cf & 3 == 3 {
-                return Ok(INVALID);
-            }
-            if (cf | sf) & 0x30 != 0 {
-                return Ok(UNSUPPORTED);
-            }
-            let current = m.position();
-            let mut next = current;
-            let mut end = m.stop;
-            if cf & 3 != 0 {
-                let Some(value) = read_time(ctx, cur)? else {
-                    return Ok(POINTER);
-                };
-                next = value as f64 / 10_000_000.0 + if cf & 3 == 2 { current } else { 0.0 };
-            }
-            if sf & 3 != 0 {
-                let Some(value) = read_time(ctx, stop)? else {
-                    return Ok(POINTER);
-                };
-                end = value as f64 / 10_000_000.0
-                    + match sf & 3 {
-                        2 => m.stop,
-                        3 => next,
-                        _ => 0.0,
-                    };
-            }
-            for (p, flags) in [(cur, cf), (stop, sf)] {
-                if flags & 8 != 0
-                    && (p == 0
-                        || ctx
-                            .cpu
-                            .check_guest_access(p, 8, pocket_cpu::Prot::WRITE)
-                            .is_err())
-                {
-                    return Ok(POINTER);
-                }
-            }
-            if cf & 3 != 0 || sf & 3 != 0 {
-                let result = restart(ctx.kernel, id, m, next, end)?;
-                if result != 0 {
-                    return Ok(result);
-                }
-            }
-            if cf & 8 != 0 {
-                write_output(ctx, cur, &media_time(next).to_le_bytes())?;
-            }
-            if sf & 8 != 0 {
-                write_output(ctx, stop, &media_time(end).to_le_bytes())?;
-            }
-            Ok(0)
-        }
-        ("seeking", 15) | ("seeking", 16) => {
+        14 => set_positions(ctx, id, m),
+        15 | 16 => {
             let values = if slot == 15 {
                 [m.position(), m.stop]
             } else {
@@ -204,13 +233,19 @@ pub(super) fn extended(
             }
             Ok(0)
         }
-        ("seeking", 17) | ("position", 14) => {
-            let rate = f64::from_bits(ctx.arg_u32(2)? as u64 | ((ctx.arg_u32(3)? as u64) << 32));
-            Ok(if rate == 1.0 { 0 } else { UNSUPPORTED })
-        }
-        ("seeking", 18) | ("position", 15) => output(ctx, 1, &1.0f64.to_le_bytes()),
-        ("seeking", 19) => output(ctx, 1, &0i64.to_le_bytes()),
-        ("position", 7) | ("position", 9) | ("position", 10) | ("position", 12) => {
+        19 => output(ctx, 1, &0i64.to_le_bytes()),
+        _ => Ok(UNSUPPORTED),
+    }
+}
+
+fn dispatch_position(
+    ctx: &mut CallCtx<'_>,
+    id: u32,
+    m: &mut Movie,
+    slot: usize,
+) -> Result<u32, KernelError> {
+    match slot {
+        7 | 9 | 10 | 12 => {
             let value = match slot {
                 7 => m.info.duration,
                 9 => m.position(),
@@ -219,7 +254,7 @@ pub(super) fn extended(
             };
             output(ctx, 1, &value.to_le_bytes())
         }
-        ("position", 8) | ("position", 11) | ("position", 13) => {
+        8 | 11 | 13 => {
             let value = f64::from_bits(ctx.arg_u32(2)? as u64 | ((ctx.arg_u32(3)? as u64) << 32));
             if !value.is_finite() {
                 return Ok(INVALID);
@@ -235,15 +270,21 @@ pub(super) fn extended(
                 if slot == 11 { value } else { m.stop },
             )
         }
-        ("position", 16) | ("position", 17) => output(ctx, 1, &u32::MAX.to_le_bytes()),
-        ("video", 7) => output(ctx, 1, &m.info.interval.to_le_bytes()),
-        ("video", 8) => output(
+        16 | 17 => output(ctx, 1, &u32::MAX.to_le_bytes()),
+        _ => Ok(UNSUPPORTED),
+    }
+}
+
+fn dispatch_video(ctx: &mut CallCtx<'_>, m: &mut Movie, slot: usize) -> Result<u32, KernelError> {
+    match slot {
+        7 => output(ctx, 1, &m.info.interval.to_le_bytes()),
+        8 => output(
             ctx,
             1,
             &(m.info.bitrate.clamp(0, i32::MAX as i64) as i32).to_le_bytes(),
         ),
-        ("video", 9) => output(ctx, 1, &0u32.to_le_bytes()),
-        ("video", 10) | ("video", 11) => output(
+        9 => output(ctx, 1, &0u32.to_le_bytes()),
+        10 | 11 => output(
             ctx,
             1,
             &if slot == 10 {
@@ -253,7 +294,7 @@ pub(super) fn extended(
             }
             .to_le_bytes(),
         ),
-        ("video", 12..=27) => {
+        12..=27 => {
             let source = slot < 20;
             let base = if source { 12 } else { 20 };
             let property = (slot - base) / 2;
@@ -269,71 +310,39 @@ pub(super) fn extended(
                 return output(ctx, 1, &r[index].to_le_bytes());
             }
             r[index] = ctx.arg_u32(1)? as i32;
-            if !valid_rect(r)
-                || (source
-                    && (r[0] < 0
-                        || r[1] < 0
-                        || r[0] + r[2] > m.info.width as i32
-                        || r[1] + r[3] > m.info.height as i32))
-            {
-                return Ok(INVALID);
-            }
-            if source {
-                m.source = Some(r)
-            } else {
-                m.destination = Some(r)
-            };
-            Ok(0)
+            set_video_rect(m, source, r)
         }
-        ("video", 28) | ("video", 31) => {
-            let r = rect(ctx)?;
-            if !valid_rect(r)
-                || (slot == 28
-                    && (r[0] < 0
-                        || r[1] < 0
-                        || r[0] + r[2] > m.info.width as i32
-                        || r[1] + r[3] > m.info.height as i32))
-            {
-                return Ok(INVALID);
-            }
-            if slot == 28 {
-                m.source = Some(r)
-            } else {
-                m.destination = Some(r)
-            };
-            Ok(0)
-        }
-        ("video", 29) => rect_output(ctx, m.source.unwrap_or(native_rect(m))),
-        ("video", 32) => {
+        28 | 31 => set_video_rect(m, slot == 28, rect(ctx)?),
+        29 => rect_output(ctx, m.source.unwrap_or(native_rect(m))),
+        32 => {
             let w = window_rect(ctx, m);
             rect_output(ctx, m.destination.unwrap_or([0, 0, w[2], w[3]]))
         }
-        ("video", 30) => {
+        30 => {
             m.source = None;
             Ok(0)
         }
-        ("video", 33) => {
+        33 => {
             m.destination = None;
             Ok(0)
         }
-        ("video", 34) | ("window", 41) | ("window", 42) => {
-            let result = output(ctx, 1, &m.info.width.to_le_bytes())?;
-            if result != 0 {
-                return Ok(result);
-            }
-            output(ctx, 2, &m.info.height.to_le_bytes())
-        }
-        ("video", 35) => {
+        35 => {
             let result = output(ctx, 3, &0u32.to_le_bytes())?;
             if result != 0 {
                 return Ok(result);
             }
             Ok(0x8004022a)
-        } // true-colour has no palette
-        ("video", 36) => current_image(ctx, m),
-        ("video", 37) => Ok(u32::from(m.source.is_some())),
-        ("video", 38) => Ok(u32::from(m.destination.is_some())),
-        ("window", 19) => {
+        }
+        36 => current_image(ctx, m),
+        37 => Ok(u32::from(m.source.is_some())),
+        38 => Ok(u32::from(m.destination.is_some())),
+        _ => Ok(UNSUPPORTED),
+    }
+}
+
+fn dispatch_window(ctx: &mut CallCtx<'_>, m: &mut Movie, slot: usize) -> Result<u32, KernelError> {
+    match slot {
+        19 => {
             let v = ctx.arg_u32(1)?;
             if v != 0 && v != u32::MAX {
                 return Ok(INVALID);
@@ -342,12 +351,12 @@ pub(super) fn extended(
             m.presented = None;
             Ok(0)
         }
-        ("window", 20) => output(
+        20 => output(
             ctx,
             1,
             &if m.visible { u32::MAX } else { 0u32 }.to_le_bytes(),
         ),
-        ("window", 21..=28) => {
+        21..=28 => {
             let index = [0, 2, 1, 3][(slot - 21) / 2];
             let mut r = window_rect(ctx, m);
             if slot % 2 == 0 {
@@ -360,7 +369,7 @@ pub(super) fn extended(
             m.window = r;
             Ok(0)
         }
-        ("window", 39) => {
+        39 => {
             let r = rect(ctx)?;
             if !valid_rect(r) {
                 return Ok(INVALID);
@@ -368,17 +377,8 @@ pub(super) fn extended(
             m.window = r;
             Ok(0)
         }
-        ("window", 40) | ("window", 43) => rect_output(ctx, window_rect(ctx, m)),
-        ("window", 9)
-        | ("window", 11)
-        | ("window", 13)
-        | ("window", 15)
-        | ("window", 17)
-        | ("window", 29)
-        | ("window", 31)
-        | ("window", 34)
-        | ("window", 36)
-        | ("window", 44) => {
+        40 | 43 => rect_output(ctx, window_rect(ctx, m)),
+        9 | 11 | 13 | 15 | 17 | 29 | 31 | 34 | 36 | 44 => {
             m.window_properties[slot] = ctx.arg_u32(1)?;
             if slot == 15 {
                 m.visible = m.window_properties[slot] != 0;
@@ -393,16 +393,7 @@ pub(super) fn extended(
             }
             Ok(0)
         }
-        ("window", 10)
-        | ("window", 12)
-        | ("window", 14)
-        | ("window", 16)
-        | ("window", 18)
-        | ("window", 30)
-        | ("window", 32)
-        | ("window", 33)
-        | ("window", 35)
-        | ("window", 45) => {
+        10 | 12 | 14 | 16 | 18 | 30 | 32 | 33 | 35 | 45 => {
             let property = match slot {
                 33 => 34,
                 35 => 36,
@@ -410,10 +401,29 @@ pub(super) fn extended(
             };
             output(ctx, 1, &m.window_properties[property].to_le_bytes())
         }
-        ("window", 37) | ("window", 38) => Ok(0),
+        37 | 38 => Ok(0),
         _ => Ok(UNSUPPORTED),
     }
 }
+
+fn set_video_rect(m: &mut Movie, source: bool, r: [i32; 4]) -> Result<u32, KernelError> {
+    if !valid_rect(r)
+        || (source
+            && (r[0] < 0
+                || r[1] < 0
+                || r[0] + r[2] > m.info.width as i32
+                || r[1] + r[3] > m.info.height as i32))
+    {
+        return Ok(INVALID);
+    }
+    if source {
+        m.source = Some(r)
+    } else {
+        m.destination = Some(r)
+    };
+    Ok(0)
+}
+
 fn current_image(ctx: &mut CallCtx<'_>, m: &Movie) -> Result<u32, KernelError> {
     if m.playing {
         return Ok(0x80040227);

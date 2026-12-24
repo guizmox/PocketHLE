@@ -70,6 +70,10 @@ impl<'a, 'b> GlIo<'a, 'b> {
             raw
         })
     }
+
+    pub(super) fn arg_i32(&mut self, index: u8) -> Result<i32> {
+        Ok(self.arg_u32(index)? as i32)
+    }
     // Electopia repeatedly declares six-argument vertex attributes. Group the
     // register reads and the two stack words without changing name remapping
     // or speculatively touching a seventh argument.

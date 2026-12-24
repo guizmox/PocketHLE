@@ -34,6 +34,12 @@ macro_rules! invoke {
 }
 
 mod checkpoint;
+mod object_calls;
+mod query_calls;
+mod shader_calls;
+mod texture_calls;
+mod vertex_calls;
+
 mod retained;
 mod textures;
 mod uniforms;
@@ -733,32 +739,9 @@ impl Renderer {
                 return Ok(invoke!(self, name, (u!(0) => u32), u32));
             }
             "glIsBuffer" | "glIsFramebuffer" | "glIsRenderbuffer" | "glIsTexture" => {
-                let id = u!(0);
-                let objects = match name {
-                    "glIsBuffer" => &self.guest_buffers,
-                    "glIsFramebuffer" => &self.guest_framebuffers,
-                    "glIsRenderbuffer" => &self.guest_renderbuffers,
-                    _ => &self.guest_textures,
-                };
-                if !objects.contains(&id) {
-                    return Ok(0);
-                }
-                return Ok(u32::from(invoke!(self, name, (id => u32), u8)));
+                return self.call_is_object(name, ctx)
             }
-            "glGetString" => {
-                let value = match u!(0) {
-                    0x1f00 => "PocketHLE",
-                    0x1f01 => "Adreno 200 (PocketHLE)",
-                    0x1f02 => "OpenGL ES 2.0 PocketHLE",
-                    0x1f03 => "",
-                    0x8b8c => "OpenGL ES GLSL ES 1.00",
-                    _ => {
-                        self.reject(0x0500);
-                        return Ok(0);
-                    }
-                };
-                return ctx.intern_string(value);
-            }
+            "glGetString" => return self.call_get_string(ctx),
             "glGetError" => {
                 let pending = std::mem::take(&mut self.guest_error);
                 return Ok(if pending != 0 {
@@ -777,65 +760,10 @@ impl Renderer {
                 gl!(shader => u32);
                 self.remember_compiled_shader(shader)?;
             }
-            "glLinkProgram" => {
-                let program = u!(0);
-                let mut current = 0;
-                invoke!(self, "glGetIntegerv", (0x8b8d => u32, &mut current => *mut i32), ());
-                let before = if current as u32 == program
-                    && program != 0
-                    && invoke!(self, "glIsProgram", (program => u32), u8) != 0
-                {
-                    let mut linked = 0;
-                    invoke!(self, "glGetProgramiv", (program => u32, 0x8b82 => u32, &mut linked => *mut i32), ());
-                    if linked != 0 {
-                        for _ in 0..16 {
-                            let pending = invoke!(self, "glGetError", (), u32);
-                            if pending == 0 {
-                                break;
-                            }
-                            self.reject(pending);
-                        }
-                        Some(checkpoint::ProgramInterface::capture(self, program)?)
-                    } else {
-                        self.failed_program
-                            .as_ref()
-                            .filter(|(name, _)| *name == program)
-                            .map(|(_, value)| value.clone())
-                    }
-                } else {
-                    None
-                };
-                gl!(program => u32);
-                self.remember_linked_program(program)?;
-                if let Some(before) = before {
-                    let mut linked = 0;
-                    invoke!(self, "glGetProgramiv", (program => u32, 0x8b82 => u32, &mut linked => *mut i32), ());
-                    self.failed_program = (linked == 0).then_some((program, before));
-                }
-            }
-            "glActiveTexture" => {
-                let unit = u!(0);
-                if unit.wrapping_sub(GL_TEXTURE0) >= self.texture_units {
-                    return Ok(self.reject(0x0500));
-                }
-                if self.active_texture != unit {
-                    gl!(unit => u32);
-                    self.active_texture = unit;
-                }
-            }
+            "glLinkProgram" => return self.call_link_program(name, ctx),
+            "glActiveTexture" => return self.call_active_texture(name, ctx),
             "glEnableVertexAttribArray" | "glDisableVertexAttribArray" => {
-                let index = u!(0);
-                if index >= self.max_attributes {
-                    return Ok(self.reject(0x0501));
-                }
-                let changed = if name == "glEnableVertexAttribArray" {
-                    self.enabled_attributes.insert(index)
-                } else {
-                    self.enabled_attributes.remove(&index)
-                };
-                if changed {
-                    gl!(index => u32);
-                }
+                return self.call_toggle_attribute(name, ctx)
             }
             "glAttachShader"
             | "glBlendFunc"
@@ -851,56 +779,13 @@ impl Renderer {
                     self.reap_shader_sources()?;
                 }
             }
-            "glDeleteProgram" | "glUseProgram" => {
-                let program = u!(0);
-                gl!(program => u32);
-                if name == "glDeleteProgram" {
-                    self.deleted_programs.insert(program);
-                } else if !self.uniform_locations.is_empty() {
-                    // A rejected UseProgram must not redirect later uniforms.
-                    // Query only after relocation, never on the ordinary path.
-                    let mut current = 0;
-                    invoke!(self, "glGetIntegerv", (0x8b8d => u32, &mut current => *mut i32), ());
-                    self.uniform_program = current as u32;
-                }
-                if let Some(failed) = self.failed_program.as_ref().map(|(name, _)| *name) {
-                    let mut current = 0;
-                    invoke!(self, "glGetIntegerv", (0x8b8d => u32, &mut current => *mut i32), ());
-                    if current as u32 != failed {
-                        self.failed_program = None;
-                    }
-                }
-                self.reap_shader_sources()?;
-            }
+            "glDeleteProgram" | "glUseProgram" => return self.call_program_lifetime(name, ctx),
             "glDetachShader" => {
                 gl!(u!(0) => u32, u!(1) => u32);
                 self.reap_shader_sources()?;
             }
-            "glBindTexture" => {
-                let (target, texture) = (u!(0), u!(1));
-                if self.private_texture(texture) {
-                    return Ok(self.reject(0x0502));
-                }
-                gl!(target => u32, texture => u32);
-                if target == TEXTURE_2D {
-                    if let Some(edits) = &mut self.edits {
-                        edits.bind(self.active_texture, texture);
-                    }
-                }
-                if texture != 0 && matches!(target, TEXTURE_2D | 0x8513) {
-                    self.guest_textures.insert(texture);
-                }
-            }
-            "glBindRenderbuffer" => {
-                let (target, buffer) = (u!(0), u!(1));
-                if buffer == self.window_depth_stencil {
-                    return Ok(self.reject(0x0502));
-                }
-                gl!(target => u32, buffer => u32);
-                if target == RENDERBUFFER && buffer != 0 {
-                    self.guest_renderbuffers.insert(buffer);
-                }
-            }
+            "glBindTexture" => return self.call_bind_texture(name, ctx),
+            "glBindRenderbuffer" => return self.call_bind_renderbuffer(name, ctx),
             "glBlendColor" => gl!(f!(0) => f32, f!(1) => f32, f!(2) => f32, f!(3) => f32),
             "glBlendFuncSeparate" | "glStencilOpSeparate" => {
                 gl!(u!(0) => u32, u!(1) => u32, u!(2) => u32, u!(3) => u32);
@@ -920,50 +805,8 @@ impl Renderer {
             "glLineWidth" => gl!(f!(0) => f32),
             "glPolygonOffset" => gl!(f!(0) => f32, f!(1) => f32),
             "glSampleCoverage" => gl!(f!(0) => f32, u!(1) as u8 => u8),
-            "glBindBuffer" => {
-                let (target, buffer) = (u!(0), u!(1));
-                if !matches!(target, ARRAY_BUFFER | ELEMENT_BUFFER) {
-                    return Ok(self.reject(0x0500));
-                }
-                if buffer != 0 && !self.guest_buffers.contains(&buffer) {
-                    return Ok(self.reject(0x0502));
-                }
-                let previous = if target == ARRAY_BUFFER {
-                    self.array
-                } else {
-                    self.elements
-                };
-                if previous != buffer {
-                    gl!(target => u32, buffer => u32);
-                    if target == ARRAY_BUFFER {
-                        self.array = buffer;
-                    } else {
-                        self.elements = buffer;
-                    }
-                }
-            }
-            "glBindFramebuffer" => {
-                let (target, framebuffer) = (u!(0), u!(1));
-                if target != FRAMEBUFFER {
-                    return Ok(self.reject(0x0500));
-                }
-                if framebuffer == self.default_fbo
-                    || (framebuffer != 0 && framebuffer == self.logical_fbo)
-                {
-                    return Ok(self.reject(0x0502));
-                }
-                let changes_scale =
-                    self.scale > 1 && ((self.framebuffer == 0) != (framebuffer == 0));
-                self.framebuffer = framebuffer;
-                if framebuffer != 0 {
-                    self.guest_framebuffers.insert(framebuffer);
-                }
-                let default_fbo = self.default_fbo;
-                gl!(target => u32, if framebuffer == 0 { default_fbo } else { framebuffer } => u32);
-                if changes_scale {
-                    self.apply_window_rects()?;
-                }
-            }
+            "glBindBuffer" => return self.call_bind_buffer(name, ctx),
+            "glBindFramebuffer" => return self.call_bind_framebuffer(name, ctx),
             "glDepthMask" => gl!(u!(0) as u8 => u8),
             "glColorMask" => {
                 gl!(u!(0) as u8 => u8, u!(1) as u8 => u8, u!(2) as u8 => u8, u!(3) as u8 => u8)
@@ -977,18 +820,7 @@ impl Renderer {
             "glClearDepthf" => gl!(f!(0) => f32),
             "glDepthRangef" => gl!(f!(0) => f32, f!(1) => f32),
             "glClearColor" => gl!(f!(0) => f32, f!(1) => f32, f!(2) => f32, f!(3) => f32),
-            "glScissor" | "glViewport" => {
-                let rect = [i!(0), i!(1), i!(2), i!(3)];
-                if rect[2] < 0 || rect[3] < 0 {
-                    return Ok(self.reject(0x0501));
-                }
-                self.set_rect(name, rect)?;
-                if name == "glViewport" {
-                    self.viewport = rect;
-                } else {
-                    self.scissor = rect;
-                }
-            }
+            "glScissor" | "glViewport" => return self.call_viewport_or_scissor(name, ctx),
             "glTexParameteri" => {
                 self.sampler_changed(u!(0));
                 gl!(u!(0) => u32, u!(1) => u32, i!(2) => i32);
@@ -1000,270 +832,27 @@ impl Renderer {
             "glTexParameterfv"
             | "glTexParameteriv"
             | "glGetTexParameterfv"
-            | "glGetTexParameteriv" => {
-                let (target, pname, address) = (u!(0), u!(1), u!(2));
-                if !matches!(target, TEXTURE_2D | 0x8513) || !matches!(pname, 0x2800..=0x2803) {
-                    return Ok(self.reject(0x0500));
-                }
-                match name {
-                    "glTexParameterfv" => {
-                        let value = f32::from_bits(ctx.read_u32_le(address)?);
-                        gl!(target => u32, pname => u32, &value => *const f32);
-                        self.sampler_changed(target);
-                    }
-                    "glTexParameteriv" => {
-                        let value = ctx.read_u32_le(address)? as i32;
-                        gl!(target => u32, pname => u32, &value => *const i32);
-                        self.sampler_changed(target);
-                    }
-                    "glGetTexParameterfv" => {
-                        let mut value = 0.0f32;
-                        gl!(target => u32, pname => u32, &mut value => *mut f32);
-                        ctx.write_mem(address, &value.to_le_bytes())?;
-                    }
-                    _ => {
-                        let mut value = 0i32;
-                        gl!(target => u32, pname => u32, &mut value => *mut i32);
-                        ctx.write_mem(address, &value.to_le_bytes())?;
-                    }
-                }
-            }
-            "glPixelStorei" => {
-                let (parameter, alignment) = (u!(0), i!(1));
-                if !matches!(alignment, 1 | 2 | 4 | 8) {
-                    return Ok(self.reject(0x0501));
-                }
-                match parameter {
-                    0x0d05 => self.pack = alignment as usize,
-                    0x0cf5 => self.unpack = alignment as usize,
-                    _ => return Ok(self.reject(0x0500)),
-                }
-                gl!(parameter => u32, alignment => i32);
-            }
+            | "glGetTexParameteriv" => return self.call_texture_parameter(name, ctx),
+            "glPixelStorei" => return self.call_pixel_storei(name, ctx),
             "glRenderbufferStorage" => gl!(u!(0) => u32, u!(1) => u32, i!(2) => i32, i!(3) => i32),
             "glGetFramebufferAttachmentParameteriv" => {
-                let (target, attachment, pname, address) = (u!(0), u!(1), u!(2), u!(3));
-                if target != FRAMEBUFFER
-                    || !matches!(attachment, 0x8ce0 | 0x8d00 | 0x8d20)
-                    || !matches!(pname, 0x8cd0..=0x8cd3)
-                {
-                    return Ok(self.reject(0x0500));
-                }
-                if self.framebuffer == 0 {
-                    return Ok(self.reject(0x0502));
-                }
-                let mut value = -1i32;
-                gl!(target => u32, attachment => u32, pname => u32, &mut value => *mut i32);
-                if value >= 0 {
-                    if pname == 0x8cd1
-                        && self
-                            .retained
-                            .attachments
-                            .contains_key(&(self.framebuffer, attachment))
-                    {
-                        let id = self.retained.attachments[&(self.framebuffer, attachment)];
-                        value = self.retained.images[&id].guest as i32;
-                    } else if pname == 0x8cd1 && ctx.remapped() {
-                        let mut object_type = 0;
-                        gl!(target => u32, attachment => u32, 0x8cd0 => u32, &mut object_type => *mut i32);
-                        value = ctx.guest_name(
-                            if object_type == RENDERBUFFER as i32 {
-                                Kind::Renderbuffer
-                            } else {
-                                Kind::Texture
-                            },
-                            value as u32,
-                        ) as i32;
-                    }
-                    ctx.write_mem(address, &value.to_le_bytes())?;
-                }
+                return self.call_get_framebuffer_attachment_parameteriv(name, ctx)
             }
             "glGetRenderbufferParameteriv" => {
-                let (target, pname, address) = (u!(0), u!(1), u!(2));
-                if target != RENDERBUFFER || !matches!(pname, 0x8d42..=0x8d44 | 0x8d50..=0x8d55) {
-                    return Ok(self.reject(0x0500));
-                }
-                let mut value = -1i32;
-                gl!(target => u32, pname => u32, &mut value => *mut i32);
-                if value >= 0 {
-                    ctx.write_mem(address, &value.to_le_bytes())?;
-                }
+                return self.call_get_renderbuffer_parameteriv(name, ctx)
             }
-            "glFramebufferTexture2D" => {
-                if self.framebuffer == 0 {
-                    return Ok(self.reject(0x0502));
-                }
-                let (target, point, face, texture, level) = (u!(0), u!(1), u!(2), u!(3), i!(4));
-                if self.private_texture(texture) {
-                    return Ok(self.reject(0x0502));
-                }
-                let tracked = self
-                    .retained
-                    .attachments
-                    .contains_key(&(self.framebuffer, point));
-                let watch = tracked || self.edits.is_some();
-                if watch {
-                    self.preserve_native_errors()?;
-                }
-                gl!(target => u32, point => u32, face => u32, texture => u32, level => i32);
-                if watch && self.accepted_image_call()? {
-                    self.render_target(texture)?;
-                    if tracked {
-                        self.attachment_changed(point)?;
-                    }
-                }
-            }
-            "glFramebufferRenderbuffer" => {
-                if self.framebuffer == 0 {
-                    return Ok(self.reject(0x0502));
-                }
-                let (target, point, kind, buffer) = (u!(0), u!(1), u!(2), u!(3));
-                let tracked = self
-                    .retained
-                    .attachments
-                    .contains_key(&(self.framebuffer, point));
-                if tracked {
-                    self.preserve_native_errors()?;
-                }
-                gl!(target => u32, point => u32, kind => u32, buffer => u32);
-                if tracked {
-                    let pending = invoke!(self, "glGetError", (), u32);
-                    if pending == 0 {
-                        self.attachment_changed(point)?;
-                    } else {
-                        self.reject(pending);
-                    }
-                }
-            }
+            "glFramebufferTexture2D" => return self.call_framebuffer_texture_2d(name, ctx),
+            "glFramebufferRenderbuffer" => return self.call_framebuffer_renderbuffer(name, ctx),
             "glGenBuffers" | "glGenFramebuffers" | "glGenRenderbuffers" | "glGenTextures" => {
-                let count = i!(0);
-                let mut names = vec![0u32; transfer_size(count, 4)? / 4];
-                gl!(count => i32, names.as_mut_ptr() => *mut u32);
-                let out = u!(1);
-                let guest_names = ctx.generated(&names, Kind::generated(name).unwrap())?;
-                write_words(ctx, out, &guest_names)?;
-                let objects = match name {
-                    "glGenBuffers" => &mut self.guest_buffers,
-                    "glGenFramebuffers" => &mut self.guest_framebuffers,
-                    "glGenRenderbuffers" => &mut self.guest_renderbuffers,
-                    _ => &mut self.guest_textures,
-                };
-                objects.extend(names.into_iter().filter(|&id| id != 0));
+                return self.call_generate_objects(name, ctx)
             }
             "glDeleteBuffers"
             | "glDeleteFramebuffers"
             | "glDeleteRenderbuffers"
-            | "glDeleteTextures" => {
-                let count = i!(0);
-                let address = u!(1);
-                let mut names = read_words(ctx, address, transfer_size(count, 4)? / 4)?;
-                let kind = Kind::generated(name).unwrap();
-                let mut deleted = Vec::new();
-                for id in &mut names {
-                    let guest = *id;
-                    *id = ctx.remove_name(kind, *id);
-                    deleted.push((*id, guest));
-                }
-                if matches!(kind, Kind::Texture | Kind::Renderbuffer) {
-                    if let Err(error) = self.retain_deleted_images(kind, &deleted) {
-                        self.retained.failure = Some(error.to_string());
-                    }
-                }
-                let objects = match name {
-                    "glDeleteBuffers" => &mut self.guest_buffers,
-                    "glDeleteFramebuffers" => &mut self.guest_framebuffers,
-                    "glDeleteRenderbuffers" => &mut self.guest_renderbuffers,
-                    _ => &mut self.guest_textures,
-                };
-                names.retain(|id| objects.remove(id));
-                gl!(names.len() as i32 => i32, names.as_ptr() => *const u32);
-                if name == "glDeleteTextures" {
-                    for &id in &names {
-                        self.deleted_texture(id)?;
-                    }
-                    self.texture_levels
-                        .retain(|(texture, _, _), _| !names.contains(texture));
-                }
-                if name == "glDeleteBuffers" {
-                    for id in &names {
-                        self.index_data.remove(id);
-                    }
-                    if names.contains(&self.array) {
-                        self.array = 0;
-                    }
-                    if names.contains(&self.elements) {
-                        self.elements = 0;
-                    }
-                }
-                if name == "glDeleteFramebuffers" {
-                    self.retained
-                        .attachments
-                        .retain(|(framebuffer, _), _| !names.contains(framebuffer));
-                    self.collect_retained_images()?;
-                }
-                if name == "glDeleteFramebuffers" && names.contains(&self.framebuffer) {
-                    self.framebuffer = 0;
-                    let default_fbo = self.default_fbo;
-                    invoke!(self, "glBindFramebuffer", (FRAMEBUFFER => u32, default_fbo => u32), ());
-                    if self.scale > 1 {
-                        self.apply_window_rects()?;
-                    }
-                }
-            }
-            "glBufferData" => {
-                let (target, size, address, usage) = (u!(0), i!(1), u!(2), u!(3));
-                let bytes = transfer_size(size, 1)?;
-                let data = optional_bytes(ctx, address, bytes)?;
-                gl!(target => u32, size as isize => isize, data_pointer(&data) => *const c_void, usage => u32);
-                let index = if target == ELEMENT_BUFFER {
-                    self.elements
-                } else if target == ARRAY_BUFFER && self.index_data.contains_key(&self.array) {
-                    self.array
-                } else {
-                    0
-                };
-                if index != 0 {
-                    self.index_data
-                        .insert(index, data.unwrap_or_else(|| vec![0; bytes]));
-                }
-            }
-            "glGetBufferParameteriv" => {
-                let (target, pname, out) = (u!(0), u!(1), u!(2));
-                let bound = match target {
-                    ARRAY_BUFFER => self.array,
-                    ELEMENT_BUFFER => self.elements,
-                    _ => return Ok(self.reject(0x0500)),
-                };
-                if !matches!(pname, 0x8764 | 0x8765) {
-                    return Ok(self.reject(0x0500));
-                }
-                if bound == 0 {
-                    return Ok(self.reject(0x0502));
-                }
-                let mut value = 0i32;
-                gl!(target => u32, pname => u32, &mut value => *mut i32);
-                ctx.write_mem(out, &value.to_le_bytes())?;
-            }
-            "glBufferSubData" => {
-                let (target, offset, size, address) = (u!(0), i!(1), i!(2), u!(3));
-                let bytes = transfer_size(size, 1)?;
-                let data = ctx.read_mem(address, bytes as u32)?;
-                gl!(target => u32, offset as isize => isize, size as isize => isize, data.as_ptr().cast() => *const c_void);
-                let index = if target == ELEMENT_BUFFER {
-                    self.elements
-                } else {
-                    self.array
-                };
-                if let Some(shadow) = self.index_data.get_mut(&index) {
-                    if let Some(dest) = usize::try_from(offset).ok().and_then(|start| {
-                        start
-                            .checked_add(bytes)
-                            .and_then(|end| shadow.get_mut(start..end))
-                    }) {
-                        dest.copy_from_slice(&data);
-                    }
-                }
-            }
+            | "glDeleteTextures" => return self.call_delete_objects(name, ctx),
+            "glBufferData" => return self.call_buffer_data(name, ctx),
+            "glGetBufferParameteriv" => return self.call_get_buffer_parameteriv(name, ctx),
+            "glBufferSubData" => return self.call_buffer_sub_data(name, ctx),
             "glVertexAttrib1f" => {
                 if u!(0) == 0 {
                     self.attribute_zero = [f!(1), 0., 0., 1.];
@@ -1289,450 +878,21 @@ impl Renderer {
                 gl!(u!(0) => u32, f!(1) => f32, f!(2) => f32, f!(3) => f32, f!(4) => f32);
             }
             "glVertexAttrib1fv" | "glVertexAttrib2fv" | "glVertexAttrib3fv"
-            | "glVertexAttrib4fv" => {
-                let (index, address) = (u!(0), u!(1));
-                if index >= self.max_attributes {
-                    return Ok(self.reject(0x0501));
-                }
-                let components = match name {
-                    "glVertexAttrib2fv" => 2,
-                    "glVertexAttrib3fv" => 3,
-                    "glVertexAttrib4fv" => 4,
-                    _ => 1,
-                };
-                let values = read_words(ctx, address, components)?;
-                if index == 0 {
-                    self.attribute_zero = [0., 0., 0., 1.];
-                    for (out, &value) in self.attribute_zero.iter_mut().zip(&values) {
-                        *out = f32::from_bits(value);
-                    }
-                }
-                gl!(index => u32, values.as_ptr().cast() => *const f32);
-            }
-            "glVertexAttribPointer" => {
-                let args = ctx.args6()?;
-                let (index, size, kind, normalized, stride, address) = (
-                    args[0],
-                    args[1] as i32,
-                    args[2],
-                    args[3] as u8,
-                    args[4] as i32,
-                    args[5],
-                );
-                let component = match kind {
-                    0x1400 | 0x1401 => 1,
-                    0x1402 | 0x1403 => 2,
-                    0x1406 | 0x140c => 4,
-                    _ => return Ok(self.reject(0x0500)),
-                };
-                if index >= self.max_attributes || !(1..=4).contains(&size) || stride < 0 {
-                    return Ok(self.reject(0x0501));
-                }
-                self.configured_attributes.insert(index);
-                if self.array == 0 {
-                    self.client_attributes.insert(
-                        index,
-                        ClientAttribute {
-                            address,
-                            size,
-                            kind,
-                            normalized,
-                            stride,
-                            bytes_per_vertex: size as usize * component,
-                        },
-                    );
-                } else {
-                    gl!(index => u32, size => i32, kind => u32, normalized => u8, stride => i32,
-                        address as usize as *const c_void => *const c_void);
-                    self.client_attributes.remove(&index);
-                    // Keep its staging buffer available if this slot switches
-                    // back from a guest VBO to client memory.
-                }
-            }
-            "glGetVertexAttribPointerv" => {
-                let (index, pname, out) = (u!(0), u!(1), u!(2));
-                if index >= self.max_attributes {
-                    return Ok(self.reject(0x0501));
-                }
-                if pname != 0x8645 {
-                    return Ok(self.reject(0x0500));
-                }
-                let address = if let Some(attribute) = self.client_attributes.get(&index) {
-                    attribute.address
-                } else {
-                    let mut pointer = std::ptr::null_mut();
-                    gl!(index => u32, pname => u32, &mut pointer => *mut *mut c_void);
-                    pointer as usize as u32
-                };
-                ctx.write_mem(out, &address.to_le_bytes())?;
-            }
+            | "glVertexAttrib4fv" => return self.call_vertex_vector(name, ctx),
+            "glVertexAttribPointer" => return self.call_vertex_attrib_pointer(name, ctx),
+            "glGetVertexAttribPointerv" => return self.call_get_vertex_attrib_pointerv(name, ctx),
             "glGetVertexAttribfv" | "glGetVertexAttribiv" => {
-                let (index, pname, out) = (u!(0), u!(1), u!(2));
-                if index >= self.max_attributes {
-                    return Ok(self.reject(0x0501));
-                }
-                if !matches!(pname, 0x8622..=0x8626 | 0x886a | 0x889f) {
-                    return Ok(self.reject(0x0500));
-                }
-                let float = name == "glGetVertexAttribfv";
-                let client_value =
-                    self.client_attributes
-                        .get(&index)
-                        .and_then(|attribute| match pname {
-                            0x8623 => Some(attribute.size),
-                            0x8624 => Some(attribute.stride),
-                            0x8625 => Some(attribute.kind as i32),
-                            0x886a => Some(i32::from(attribute.normalized != 0)),
-                            0x889f => Some(0),
-                            _ => None,
-                        });
-                if let Some(value) = client_value {
-                    let bits = if float {
-                        (value as f32).to_bits()
-                    } else {
-                        value as u32
-                    };
-                    ctx.write_mem(out, &bits.to_le_bytes())?;
-                } else {
-                    let count = if pname == 0x8626 { 4 } else { 1 };
-                    let mut values = [0u32; 4];
-                    if float {
-                        gl!(index => u32, pname => u32, values.as_mut_ptr().cast() => *mut f32);
-                    } else {
-                        gl!(index => u32, pname => u32, values.as_mut_ptr().cast() => *mut i32);
-                    }
-                    if pname == 0x889f && ctx.remapped() {
-                        values[0] = translate_query_name(ctx, Kind::Buffer, values[0], float);
-                    }
-                    write_words(ctx, out, &values[..count])?;
-                }
+                return self.call_vertex_value(name, ctx)
             }
-            "glDrawArrays" => {
-                let (mode, first, count) = (u!(0), i!(1), i!(2));
-                if !self
-                    .enabled_attributes
-                    .is_subset(&self.configured_attributes)
-                {
-                    return Ok(self.reject(0x0502));
-                }
-                if count > 0 && first >= 0 {
-                    self.stage_attributes(ctx, first as usize + count as usize - 1)?;
-                }
-                self.edited_draw(|r| {
-                    invoke!(r,"glDrawArrays",(mode=>u32,first=>i32,count=>i32),());
-                    Ok(())
-                })?;
-            }
-            "glDrawElements" => {
-                let (mode, count, kind, address) = (u!(0), i!(1), u!(2), u!(3));
-                let component = match kind {
-                    0x1401 => 1,
-                    0x1403 => 2,
-                    0x1405 => 4,
-                    _ => return Ok(self.reject(0x0500)),
-                };
-                if count <= 0 {
-                    return Ok(if count == 0 { 0 } else { self.reject(0x0501) });
-                }
-                if !self
-                    .enabled_attributes
-                    .is_subset(&self.configured_attributes)
-                {
-                    return Ok(self.reject(0x0502));
-                }
-                let bytes = transfer_size(count, component)?;
-                let client = if self.elements == 0 {
-                    Some(ctx.read_mem(address, bytes as u32)?)
-                } else {
-                    None
-                };
-                if self
-                    .client_attributes
-                    .keys()
-                    .any(|index| self.enabled_attributes.contains(index))
-                {
-                    let data = if let Some(data) = client.as_deref() {
-                        data
-                    } else {
-                        let start = address as usize;
-                        let end = start
-                            .checked_add(bytes)
-                            .ok_or_else(|| error("GLES2 index offset overflow"))?;
-                        self.index_data
-                            .get(&self.elements)
-                            .and_then(|data| data.get(start..end))
-                            .ok_or_else(|| {
-                                error(
-                                    "GLES2 index buffer has no guest shadow for client attributes",
-                                )
-                            })?
-                    };
-                    let last = data
-                        .chunks_exact(component)
-                        .map(|index| {
-                            let mut bytes = [0; 4];
-                            bytes[..component].copy_from_slice(index);
-                            u32::from_le_bytes(bytes) as usize
-                        })
-                        .max()
-                        .unwrap_or(0);
-                    self.stage_attributes(ctx, last)?;
-                }
-                if let Some(data) = client {
-                    let mut staging = std::mem::take(&mut self.client_indices);
-                    let upload = self.upload_client_buffer(ELEMENT_BUFFER, &mut staging, data);
-                    self.client_indices = staging;
-                    let draw = upload.and_then(|()| self.draw_elements(mode, count, kind, 0));
-                    invoke!(self, "glBindBuffer", (ELEMENT_BUFFER => u32, 0 => u32), ());
-                    draw?;
-                } else {
-                    self.draw_elements(mode, count, kind, address)?;
-                }
-            }
-            "glGenerateMipmap" => {
-                let target = u!(0);
-                if self.host.es {
-                    self.preserve_native_errors()?;
-                }
-                gl!(target => u32);
-                if self.host.es && self.accepted_image_call()? {
-                    self.generated_levels(target)?;
-                }
-            }
-            "glTexImage2D" => {
-                let (width, height, format, kind, address) = (i!(3), i!(4), u!(6), u!(7), u!(8));
-                let Some(bytes) = texture_size(width, height, format, kind, self.unpack) else {
-                    return Ok(self.reject(0x0501));
-                };
-                let pixels = optional_bytes(ctx, address, bytes)?;
-                let (target, level, internal, border) = (u!(0), i!(1), u!(2), i!(5));
-                let watch = self.edits.is_some() && target == TEXTURE_2D && level == 0;
-                if self.host.es || watch {
-                    self.preserve_native_errors()?;
-                }
-                gl!(target => u32, level => i32, internal as i32 => i32, width => i32, height => i32,
-                    border => i32, format => u32, kind => u32, data_pointer(&pixels) => *const c_void);
-                if (self.host.es || watch) && self.accepted_image_call()? {
-                    if watch {
-                        self.static_image(
-                            width,
-                            height,
-                            format,
-                            if kind == UNSIGNED_BYTE {
-                                pixels.as_deref()
-                            } else {
-                                None
-                            },
-                        )?;
-                    }
-                    if self.host.es {
-                        let storage = match kind {
-                            0x8363 => 0x8d62,
-                            0x8033 => 0x8056,
-                            0x8034 => 0x8057,
-                            _ => internal,
-                        };
-                        self.defined_level(target, level, width, height, storage, None)?;
-                    }
-                }
-            }
-            "glTexSubImage2D" => {
-                let (width, height, format, kind, address) = (i!(4), i!(5), u!(6), u!(7), u!(8));
-                if width < 0 || height < 0 {
-                    return Ok(self.reject(0x0501));
-                }
-                let Some(bytes) = texture_size(width, height, format, kind, self.unpack) else {
-                    return Ok(self.reject(0x0500));
-                };
-                let pixels = if bytes == 0 {
-                    Vec::new()
-                } else {
-                    ctx.read_mem(address, bytes as u32)?
-                };
-                let target = u!(0);
-                let watch = self.watch_write(target, width, height);
-                if watch {
-                    self.preserve_native_errors()?;
-                }
-                gl!(target => u32, i!(1) => i32, i!(2) => i32, i!(3) => i32,
-                    width => i32, height => i32, format => u32, kind => u32,
-                    pixels.as_ptr().cast() => *const c_void);
-                if watch && self.accepted_image_call()? {
-                    self.invalidate_image()?;
-                }
-            }
-            "glCopyTexImage2D" | "glCopyTexSubImage2D" => {
-                let (target, level, a, b, c, d, e, f) =
-                    (u!(0), i!(1), u!(2), i!(3), i!(4), i!(5), i!(6), i!(7));
-                let define = name == "glCopyTexImage2D";
-                // A definition replaces storage even at size zero. A sub-copy can be empty.
-                let watch = if define {
-                    self.edits.is_some() && target == TEXTURE_2D
-                } else {
-                    self.watch_write(target, e, f)
-                };
-                if self.host.es || watch {
-                    self.preserve_native_errors()?;
-                }
-                self.with_logical_read_target(|renderer| {
-                    if define {
-                        invoke!(renderer, name, (target => u32, level => i32, a => u32, b => i32,
-                            c => i32, d => i32, e => i32, f => i32), ());
-                    } else {
-                        invoke!(renderer, name, (target => u32, level => i32, a as i32 => i32, b => i32,
-                            c => i32, d => i32, e => i32, f => i32), ());
-                    }
-                    Ok(())
-                })?;
-                if (self.host.es || watch) && self.accepted_image_call()? {
-                    if watch {
-                        self.invalidate_image()?;
-                    }
-                    if self.host.es && define {
-                        self.defined_level(target, level, d, e, a, None)?;
-                    }
-                }
-            }
-            "glCompressedTexSubImage2D" => {
-                let (target, level, x, y, width, height, format, size, address) = (
-                    u!(0),
-                    i!(1),
-                    i!(2),
-                    i!(3),
-                    i!(4),
-                    i!(5),
-                    u!(6),
-                    i!(7),
-                    u!(8),
-                );
-                if !self.native_compressed_formats.contains(&(format as i32)) {
-                    return Ok(self.reject(0x0500));
-                }
-                if size < 0 || width < 0 || height < 0 {
-                    return Ok(self.reject(0x0501));
-                }
-                let bytes = transfer_size(size, 1)?;
-                let data = if bytes == 0 {
-                    Vec::new()
-                } else {
-                    ctx.read_mem(address, bytes as u32)?
-                };
-                let watch = self.watch_write(target, width, height);
-                if self.host.es || watch {
-                    self.preserve_native_errors()?;
-                }
-                gl!(target => u32, level => i32, x => i32, y => i32, width => i32, height => i32,
-                    format => u32, size => i32, data.as_ptr().cast() => *const c_void);
-                if (self.host.es || watch) && self.accepted_image_call()? {
-                    if watch {
-                        self.invalidate_image()?;
-                    }
-                    if self.host.es {
-                        self.updated_blocks(target, level, [x, y, width, height], &data)?;
-                    }
-                }
-            }
-            "glCompressedTexImage2D" => {
-                let (target, level, format, width, height, border, size, address) =
-                    (u!(0), i!(1), u!(2), i!(3), i!(4), i!(5), i!(6), u!(7));
-                let pixels = optional_bytes(ctx, address, transfer_size(size, 1)?)?;
-                let watch = self.edits.is_some() && target == TEXTURE_2D && level == 0;
-                if self.host.es || watch {
-                    self.preserve_native_errors()?;
-                }
-                use pocket_gles::{
-                    GL_ATC_RGBA_EXPLICIT_ALPHA_AMD, GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD,
-                    GL_ATC_RGB_AMD,
-                };
-                let stored_format = if matches!(
-                    format,
-                    GL_ATC_RGB_AMD
-                        | GL_ATC_RGBA_EXPLICIT_ALPHA_AMD
-                        | GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD
-                ) && !self
-                    .native_compressed_formats
-                    .contains(&(format as i32))
-                {
-                    let Some(bytes) = texture_size(width, height, RGBA, UNSIGNED_BYTE, 1) else {
-                        return Ok(self.reject(0x0501));
-                    };
-                    if bytes == 0 {
-                        return Ok(self.reject(0x0501));
-                    }
-                    let Some(decoded) = pixels.as_deref().and_then(|pixels| {
-                        pocket_gles::texture::decode_compressed_to_rgba(
-                            pixels,
-                            width as u32,
-                            height as u32,
-                            format,
-                        )
-                    }) else {
-                        return Ok(self.reject(0x0501));
-                    };
-
-                    invoke!(self, "glPixelStorei", (0x0cf5 => u32, 1 => i32), ());
-                    invoke!(self, "glTexImage2D", (target => u32, level => i32, RGBA as i32 => i32,
-                        width => i32, height => i32, border => i32, RGBA => u32, UNSIGNED_BYTE => u32,
-                        decoded.as_ptr().cast() => *const c_void), ());
-                    let align = self.unpack as i32;
-                    invoke!(self, "glPixelStorei", (0x0cf5 => u32, align => i32), ());
-                    RGBA
-                } else {
-                    gl!(target => u32, level => i32, format => u32, width => i32, height => i32,
-                        border => i32, size => i32, data_pointer(&pixels) => *const c_void);
-                    format
-                };
-                if (self.host.es || watch) && self.accepted_image_call()? {
-                    if watch {
-                        self.static_image(width, height, format, pixels.as_deref())?;
-                    }
-                    if self.host.es {
-                        let blocks = if stored_format == format {
-                            pixels
-                        } else {
-                            None
-                        };
-                        self.defined_level(target, level, width, height, stored_format, blocks)?;
-                    }
-                }
-            }
-            "glShaderSource" => {
-                let (shader, count, strings, lengths) = (u!(0), i!(1), u!(2), u!(3));
-                let count = usize::try_from(count)
-                    .ok()
-                    .filter(|&n| n <= 256)
-                    .ok_or_else(|| error("Invalid shader source count"))?;
-                let pointers = read_words(ctx, strings, count)?;
-                let sizes = (lengths != 0)
-                    .then(|| read_words(ctx, lengths, count))
-                    .transpose()?;
-                let mut source = Vec::new();
-                for (index, &address) in pointers.iter().enumerate() {
-                    let size = sizes.as_ref().map_or(-1, |sizes| sizes[index] as i32);
-                    if size >= 0 {
-                        if size as usize > 1024 * 1024 - source.len() {
-                            return Err(error("Shader source exceeds 1 MiB"));
-                        }
-                        source.extend(ctx.read_mem(address, size as u32)?);
-                    } else {
-                        source.extend(ctx.read_string(address, 1024 * 1024)?);
-                    }
-                    if source.len() > 1024 * 1024 {
-                        return Err(error("Shader source exceeds 1 MiB"));
-                    }
-                }
-                if !self.host.es && invoke!(self, "glIsShader", (shader => u32), u8) != 0 {
-                    let adapted = desktop_shader(&source);
-                    let pointer = adapted.as_ptr().cast();
-                    let length = adapted.len() as i32;
-                    gl!(shader => u32, 1 => i32, &pointer => *const *const c_char, &length => *const i32);
-                    self.desktop_shader_sources.insert(shader, source);
-                } else {
-                    let pointer = source.as_ptr().cast();
-                    let length = source.len() as i32;
-                    gl!(shader => u32, 1 => i32, &pointer => *const *const c_char, &length => *const i32);
-                }
-            }
+            "glDrawArrays" => return self.call_draw_arrays(ctx),
+            "glDrawElements" => return self.call_draw_elements(ctx),
+            "glGenerateMipmap" => return self.call_generate_mipmap(name, ctx),
+            "glTexImage2D" => return self.call_tex_image_2d(name, ctx),
+            "glTexSubImage2D" => return self.call_tex_sub_image_2d(name, ctx),
+            "glCopyTexImage2D" | "glCopyTexSubImage2D" => return self.call_copy_texture(name, ctx),
+            "glCompressedTexSubImage2D" => return self.call_compressed_tex_sub_image_2d(name, ctx),
+            "glCompressedTexImage2D" => return self.call_compressed_tex_image_2d(name, ctx),
+            "glShaderSource" => return self.call_shader_source(name, ctx),
             "glReleaseShaderCompiler" => {
                 if self.host.es {
                     gl!();
@@ -1740,341 +900,24 @@ impl Renderer {
             }
             "glShaderBinary" => return Ok(self.reject(0x0500)),
             "glGetShaderPrecisionFormat" => {
-                let (shader, precision, range_out, precision_out) = (u!(0), u!(1), u!(2), u!(3));
-                if !matches!(shader, 0x8b30 | 0x8b31) || !matches!(precision, 0x8df0..=0x8df5) {
-                    return Ok(self.reject(0x0500));
-                }
-                let (mut range, mut bits) = if precision <= 0x8df2 {
-                    ([127i32, 127], 23i32)
-                } else {
-                    ([31i32, 30], 0i32)
-                };
-                if self.host.es {
-                    gl!(shader => u32, precision => u32, range.as_mut_ptr() => *mut i32, &mut bits => *mut i32);
-                }
-                write_words(ctx, range_out, &range.map(|n| n as u32))?;
-                ctx.write_mem(precision_out, &bits.to_le_bytes())?;
+                return self.call_get_shader_precision_format(name, ctx)
             }
-            "glGetShaderSource" => {
-                let (shader, capacity, length_out, source_out) = (u!(0), i!(1), u!(2), u!(3));
-                if capacity < 0 {
-                    return Ok(self.reject(0x0501));
-                }
-                let mut length = 0i32;
-                if self.host.es {
-                    let mut source = vec![0u8; transfer_size(capacity, 1)?];
-                    gl!(shader => u32, capacity => i32, &mut length => *mut i32,
-                        source.as_mut_ptr().cast() => *mut c_char);
-                    if capacity > 0 {
-                        ctx.write_mem(
-                            source_out,
-                            &source[..length.clamp(0, capacity - 1) as usize + 1],
-                        )?;
-                    }
-                } else {
-                    if invoke!(self, "glIsShader", (shader => u32), u8) == 0 {
-                        return Ok(self.reject(0x0501));
-                    }
-                    if capacity > 0 {
-                        let source = self
-                            .desktop_shader_sources
-                            .get(&shader)
-                            .map_or(&[][..], Vec::as_slice);
-                        let source = &source[..source.len().min((capacity - 1) as usize)];
-                        length = source.len() as i32;
-                        ctx.write_mem(source_out, source)?;
-                        let terminator = source_out
-                            .checked_add(length as u32)
-                            .ok_or_else(|| error("Guest shader source address overflow"))?;
-                        ctx.write_mem(terminator, &[0])?;
-                    }
-                }
-                if length_out != 0 {
-                    ctx.write_mem(length_out, &length.to_le_bytes())?;
-                }
-            }
+            "glGetShaderSource" => return self.call_get_shader_source(name, ctx),
             "glGetActiveAttrib" | "glGetActiveUniform" => {
-                let (program, index, capacity, length_out, size_out, type_out, name_out) =
-                    (u!(0), u!(1), i!(2), u!(3), u!(4), u!(5), u!(6));
-                if capacity < 0 {
-                    return Ok(self.reject(0x0501));
-                }
-                let mut symbol = vec![0u8; transfer_size(capacity, 1)?];
-                let (mut length, mut size, mut kind) = (0i32, 0i32, 0u32);
-                gl!(program => u32, index => u32, capacity => i32, &mut length => *mut i32,
-                    &mut size => *mut i32, &mut kind => *mut u32, symbol.as_mut_ptr().cast() => *mut c_char);
-                if kind != 0 {
-                    if length_out != 0 {
-                        ctx.write_mem(length_out, &length.to_le_bytes())?;
-                    }
-                    ctx.write_mem(size_out, &size.to_le_bytes())?;
-                    ctx.write_mem(type_out, &kind.to_le_bytes())?;
-                    if capacity > 0 {
-                        ctx.write_mem(
-                            name_out,
-                            &symbol[..length.clamp(0, capacity - 1) as usize + 1],
-                        )?;
-                    }
-                }
+                return self.call_active_variable(name, ctx)
             }
-            "glGetUniformfv" | "glGetUniformiv" => {
-                let (program, location, out) = (u!(0), i!(1), u!(2));
-                let Some(location) = self.uniform_host(program, location) else {
-                    return Ok(self.reject(0x0502));
-                };
-                // ES2 writes one uniform element, with up to 16 components.
-                // Different initial bit patterns identify the written prefix even
-                // when a legitimate value matches one of the patterns.
-                let mut values = [0u32; 16];
-                let mut check = [u32::MAX; 16];
-                for storage in [&mut values, &mut check] {
-                    if name == "glGetUniformfv" {
-                        gl!(program => u32, location => i32, storage.as_mut_ptr().cast() => *mut f32);
-                    } else {
-                        gl!(program => u32, location => i32, storage.as_mut_ptr().cast() => *mut i32);
-                    }
-                }
-                let count = values
-                    .iter()
-                    .zip(check)
-                    .take_while(|(a, b)| **a == *b)
-                    .count();
-                write_words(ctx, out, &values[..count])?;
-            }
+            "glGetUniformfv" | "glGetUniformiv" => return self.call_read_uniform(name, ctx),
             "glGetProgramiv" | "glGetShaderiv" => {
-                let mut value = 0i32;
-                let (object, pname, out) = (u!(0), u!(1), u!(2));
-                if name == "glGetShaderiv"
-                    && pname == 0x8b88
-                    && !self.host.es
-                    && invoke!(self, "glIsShader", (object => u32), u8) != 0
-                {
-                    value = self
-                        .desktop_shader_sources
-                        .get(&object)
-                        .map_or(0, |source| source.len() as i32 + 1);
-                } else {
-                    gl!(object => u32, pname => u32, &mut value => *mut i32);
-                }
-                ctx.write_mem(out, &value.to_le_bytes())?;
+                return self.call_program_or_shader_parameter(name, ctx)
             }
-            "glGetProgramInfoLog" | "glGetShaderInfoLog" => {
-                let (object, size, length_out, log_out) = (u!(0), i!(1), u!(2), u!(3));
-                let mut log = vec![0u8; transfer_size(size, 1)?];
-                let mut length = 0i32;
-                gl!(object => u32, size => i32, &mut length => *mut i32, log.as_mut_ptr().cast() => *mut c_char);
-                if length_out != 0 {
-                    ctx.write_mem(length_out, &length.to_le_bytes())?;
-                }
-                if size > 0 {
-                    let len = (length.max(0) as usize + 1).min(log.len());
-                    ctx.write_mem(log_out, &log[..len])?;
-                }
-            }
+            "glGetProgramInfoLog" | "glGetShaderInfoLog" => return self.call_info_log(name, ctx),
             "glGetUniformLocation" | "glBindAttribLocation" | "glGetAttribLocation" => {
-                let object = u!(0);
-                let bind = name == "glBindAttribLocation";
-                let address = u!(if bind { 2 } else { 1 });
-                let symbol = CString::new(ctx.read_string(address, 4096)?)
-                    .map_err(|_| error("Invalid shader symbol"))?;
-                if bind {
-                    let index = u!(1);
-                    self.preserve_native_errors()?;
-                    gl!(object => u32, index => u32, symbol.as_ptr() => *const c_char);
-                    if self.accepted_image_call()? {
-                        self.attribute_bindings
-                            .entry(object)
-                            .or_default()
-                            .insert(symbol.as_bytes().to_vec(), index);
-                    }
-                } else {
-                    let location =
-                        invoke!(self, name, (object => u32, symbol.as_ptr() => *const c_char), i32);
-                    let location = if name == "glGetUniformLocation" {
-                        self.uniform_guest(object, location).ok_or_else(|| {
-                            error("restored program has an untracked uniform location")
-                        })?
-                    } else {
-                        location
-                    };
-                    return Ok(location as u32);
-                }
+                return self.call_variable_location(name, ctx)
             }
-            "glGetAttachedShaders" => {
-                let (program, capacity, count_out, shaders_out) = (u!(0), i!(1), u!(2), u!(3));
-                if capacity < 0 {
-                    return Ok(self.reject(0x0501));
-                }
-                let mut shaders = vec![0u32; transfer_size(capacity, 4)? / 4];
-                let mut count = 0i32;
-                gl!(program => u32, capacity => i32, &mut count => *mut i32, shaders.as_mut_ptr() => *mut u32);
-                if count_out != 0 {
-                    ctx.write_mem(count_out, &count.to_le_bytes())?;
-                }
-                let count = count.clamp(0, capacity) as usize;
-                if count != 0 {
-                    for shader in &mut shaders[..count] {
-                        *shader = ctx.guest_name(Kind::Shader, *shader);
-                    }
-                    write_words(ctx, shaders_out, &shaders[..count])?;
-                }
-            }
-            "glReadPixels" => {
-                let (x, y, width, height) = (i!(0), i!(1), i!(2), i!(3));
-                let (format, kind, address) = (u!(4), u!(5), u!(6));
-                if width < 0 || height < 0 {
-                    return Ok(self.reject(0x0501));
-                }
-                let Some(bytes) = texture_size(width, height, format, kind, self.pack) else {
-                    return Ok(self.reject(0x0500));
-                };
-                if bytes == 0 {
-                    return Ok(0);
-                }
-                address
-                    .checked_add(bytes as u32 - 1)
-                    .ok_or_else(|| error("GLES2 readback address overflow"))?;
-                let row = texture_size(width, 1, format, kind, 1).unwrap();
-                let stride = (row + self.pack - 1) & !(self.pack - 1);
-                let mut pixels = vec![0u8; bytes];
-                // Preserve an earlier GL error while detecting a failed read.
-                let previous = invoke!(self, "glGetError", (), u32);
-                if previous != 0 {
-                    self.reject(previous);
-                }
-                self.with_logical_read_target(|renderer| {
-                    invoke!(renderer, name, (x => i32, y => i32, width => i32, height => i32,
-                        format => u32, kind => u32, pixels.as_mut_ptr().cast() => *mut c_void), ());
-                    Ok(())
-                })?;
-                let read_error = invoke!(self, "glGetError", (), u32);
-                if read_error != 0 {
-                    return Ok(self.reject(read_error));
-                }
-                if stride == row {
-                    ctx.write_mem(address, &pixels)?;
-                } else {
-                    for (index, data) in pixels.chunks(stride).enumerate() {
-                        let start = address + (index * stride) as u32;
-                        ctx.write_mem(start, &data[..row])?;
-                    }
-                }
-            }
+            "glGetAttachedShaders" => return self.call_get_attached_shaders(name, ctx),
+            "glReadPixels" => return self.call_read_pixels(name, ctx),
             "glGetIntegerv" | "glGetBooleanv" | "glGetFloatv" => {
-                let (parameter, address) = (u!(0), u!(1));
-                let boolean = name == "glGetBooleanv";
-                let float = name == "glGetFloatv";
-                if self.scale > 1 && matches!(parameter, 0x0ba2 | 0x0c10) {
-                    let rect = if parameter == 0x0ba2 {
-                        self.viewport
-                    } else {
-                        self.scissor
-                    };
-                    if boolean {
-                        ctx.write_mem(address, &rect.map(|n| u8::from(n != 0)))?;
-                    } else {
-                        write_words(
-                            ctx,
-                            address,
-                            &rect.map(|n| {
-                                if float {
-                                    (n as f32).to_bits()
-                                } else {
-                                    n as u32
-                                }
-                            }),
-                        )?;
-                    }
-                    return Ok(0);
-                }
-                let count = match parameter {
-                    0x0ba2 | 0x0c10 | 0x0c22 | 0x0c23 | 0x8005 => 4,
-                    0x0b70 | 0x0d3a | 0x846d | 0x846e => 2,
-                    0x8df8 => return Ok(0), // Shader binary formats: none.
-                    0x8869 | 0x8b9a | 0x8b9b | 0x8ca6 | 0x8df9 | 0x8dfa => {
-                        let value = match parameter {
-                            0x8869 => self.max_attributes,
-                            0x8b9a => UNSIGNED_BYTE,
-                            0x8b9b => RGBA,
-                            0x8ca6 => ctx.guest_name(Kind::Framebuffer, self.framebuffer),
-                            0x8dfa => 1, // Source shaders are compiled on either host API.
-                            _ => 0,      // Shader binaries are not exposed.
-                        };
-                        if boolean {
-                            ctx.write_mem(address, &[u8::from(value != 0)])?;
-                        } else if float {
-                            ctx.write_mem(address, &(value as f32).to_le_bytes())?;
-                        } else {
-                            ctx.write_mem(address, &value.to_le_bytes())?;
-                        }
-                        return Ok(0);
-                    }
-                    0x86a3 => self.native_compressed_formats.len(),
-                    // Scalar ES2 queries.
-                    0x0b21
-                    | 0x0b44
-                    | 0x0b45
-                    | 0x0b46
-                    | 0x0b71
-                    | 0x0b72
-                    | 0x0b73
-                    | 0x0b74
-                    | 0x0b90..=0x0b98
-                    | 0x8009
-                    | 0x8037..=0x8038
-                    | 0x80c8..=0x80cb
-                    | 0x8192
-                    | 0x883d
-                    | 0x8800..=0x8803
-                    | 0x8ca3..=0x8ca5
-                    | 0x0bd0
-                    | 0x0be2
-                    | 0x0c11
-                    | 0x0cf5
-                    | 0x0d05
-                    | 0x0d33
-                    | 0x0d50..=0x0d57
-                    | 0x2a00
-                    | 0x8069
-                    | 0x809e
-                    | 0x80a0
-                    | 0x80a8..=0x80ab
-                    | 0x84e0
-                    | 0x84e8
-                    | 0x8514
-                    | 0x851c
-                    | 0x86a2
-                    | 0x8894
-                    | 0x8895
-                    | 0x8b49..=0x8b4d
-                    | 0x8b8d
-                    | 0x8ca7
-                    | 0x8dfb..=0x8dfd => 1,
-                    _ => return Ok(self.reject(0x0500)),
-                };
-                if count != 0 && boolean {
-                    let mut values = vec![0u8; count];
-                    gl!(parameter => u32, values.as_mut_ptr() => *mut u8);
-                    ctx.write_mem(address, &values)?;
-                } else if count != 0 {
-                    let mut values = vec![0u32; count];
-                    if float {
-                        gl!(parameter => u32, values.as_mut_ptr().cast() => *mut f32);
-                    } else {
-                        gl!(parameter => u32, values.as_mut_ptr().cast() => *mut i32);
-                    }
-                    let object = match parameter {
-                        0x8069 | 0x8514 => Some(Kind::Texture),
-                        0x8894 | 0x8895 => Some(Kind::Buffer),
-                        0x8b8d => Some(Kind::Program),
-                        0x8ca7 => Some(Kind::Renderbuffer),
-                        _ => None,
-                    };
-                    if let Some(kind) = object.filter(|_| ctx.remapped()) {
-                        values[0] = translate_query_name(ctx, kind, values[0], float);
-                    }
-                    write_words(ctx, address, &values)?;
-                }
+                return self.call_query_state(name, ctx)
             }
             "glUniform1i" => gl!(uniform_location => i32, i!(1) => i32),
             "glUniform2i" => gl!(uniform_location => i32, i!(1) => i32, i!(2) => i32),
@@ -2090,29 +933,10 @@ impl Renderer {
             }
             "glUniform1fv" | "glUniform2fv" | "glUniform3fv" | "glUniform4fv" | "glUniform1iv"
             | "glUniform2iv" | "glUniform3iv" | "glUniform4iv" => {
-                let (location, count, address) = (uniform_location, i!(1), u!(2));
-                let components = match name {
-                    "glUniform2fv" | "glUniform2iv" => 2,
-                    "glUniform3fv" | "glUniform3iv" => 3,
-                    "glUniform4fv" | "glUniform4iv" => 4,
-                    _ => 1,
-                };
-                let values = read_words(ctx, address, transfer_size(count, components * 4)? / 4)?;
-                if name.ends_with("iv") {
-                    gl!(location => i32, count => i32, values.as_ptr().cast() => *const i32);
-                } else {
-                    gl!(location => i32, count => i32, values.as_ptr().cast() => *const f32);
-                }
+                return self.call_uniform_vector(name, ctx, uniform_location)
             }
             "glUniformMatrix2fv" | "glUniformMatrix3fv" | "glUniformMatrix4fv" => {
-                let (location, count, transpose, address) = (uniform_location, i!(1), u!(2), u!(3));
-                let components = match name {
-                    "glUniformMatrix2fv" => 4,
-                    "glUniformMatrix3fv" => 9,
-                    _ => 16,
-                };
-                let values = read_words(ctx, address, transfer_size(count, components * 4)? / 4)?;
-                gl!(location => i32, count => i32, transpose as u8 => u8, values.as_ptr().cast() => *const f32);
+                return self.call_uniform_matrix(name, ctx, uniform_location)
             }
             _ => {
                 log::warn!("Unsupported guest GLES2 call {name}");

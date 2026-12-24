@@ -163,48 +163,7 @@ pub(super) fn list_view_message(
     lp: u32,
 ) -> Result<u32, KernelError> {
     let result = match message {
-        0x100e => {
-            // LVM_GETITEMRECT: RECT.left is the requested LVIR_* part on
-            // entry. Native custom-draw handlers use these local bounds.
-            let part = ctx.cpu.read_u32_le(lp)?;
-            let c = ctx.kernel.controls.get(hwnd).unwrap();
-            if wp as usize >= c.list_items.len() || part > 3 {
-                return Ok(0);
-            }
-            let (x, y) = c.list_item_position(wp as usize);
-            let y = y.saturating_sub(c.list_scroll_y);
-            let (_, iw, ih) = c.list_image_list();
-            let (width, height) = c.list_item_size();
-            let mut rect = [x, y, x.saturating_add(width), y.saturating_add(height)];
-            if part == 1 {
-                rect[0] = x.saturating_add(if c.list_icon_view() {
-                    (width - iw as i32) / 2
-                } else {
-                    2
-                });
-                rect[1] = y.saturating_add(if c.list_icon_view() {
-                    2
-                } else {
-                    (height - ih as i32) / 2
-                });
-                rect[2] = rect[0].saturating_add(iw as i32);
-                rect[3] = rect[1].saturating_add(ih as i32);
-            } else if part == 2 {
-                if c.list_icon_view() {
-                    rect[1] = y.saturating_add(ih as i32 + 5);
-                } else {
-                    rect[0] = x.saturating_add(iw as i32 + 5);
-                }
-            }
-            ctx.cpu.write_mem(
-                lp,
-                &rect
-                    .into_iter()
-                    .flat_map(i32::to_le_bytes)
-                    .collect::<Vec<_>>(),
-            )?;
-            1
-        }
+        0x100e => return list_item_rect(ctx, hwnd, message, wp, lp),
         0x1000 | 0x1023 => {
             let c = ctx.kernel.controls.get(hwnd).unwrap();
             if message == 0x1000 {
@@ -223,105 +182,12 @@ pub(super) fn list_view_message(
             repaint_controls(ctx);
             1
         }
-        0x1035 => {
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            let old = c.list_spacing;
-            c.list_spacing = if lp == u32::MAX {
-                (75, 75)
-            } else {
-                ((lp & 0xffff).max(4) as i32, (lp >> 16).max(4) as i32)
-            };
-            repaint_controls(ctx);
-            (old.0 as u32 & 0xffff) | ((old.1 as u32) << 16)
-        }
-        0x100f | 0x1031 => {
-            let c = ctx.kernel.controls.get(hwnd).unwrap();
-            if wp as usize >= c.list_items.len() || c.style & 3 == 1 || c.style & 3 == 3 {
-                return Ok(0);
-            }
-            let point = if message == 0x100f {
-                (lp as u16 as i16 as i32, (lp >> 16) as u16 as i16 as i32)
-            } else {
-                (
-                    ctx.cpu.read_u32_le(lp)? as i32,
-                    ctx.cpu.read_u32_le(lp + 4)? as i32,
-                )
-            };
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            c.list_positions.resize(c.list_items.len(), None);
-            c.list_positions[wp as usize] = Some(point);
-            repaint_controls(ctx);
-            1
-        }
-        0x1010 => {
-            let c = ctx.kernel.controls.get(hwnd).unwrap();
-            if wp as usize >= c.list_items.len() {
-                return Ok(0);
-            }
-            let (x, y) = c.list_item_position(wp as usize);
-            ctx.cpu.write_mem(lp, &x.to_le_bytes())?;
-            ctx.cpu.write_mem(lp + 4, &y.to_le_bytes())?;
-            1
-        }
-        0x1040 => {
-            let c = ctx.kernel.controls.get(hwnd).unwrap();
-            let count = if wp == u32::MAX {
-                c.list_items.len() as u64
-            } else {
-                u64::from(wp)
-            }
-            .min(65535);
-            let width = if lp as u16 == u16::MAX {
-                c.w.max(1)
-            } else {
-                i32::from(lp as u16).max(1)
-            };
-            let (w, h) = if c.list_icon_view() {
-                let (cell_width, cell_height) = c.list_icon_cell();
-                let columns = (width / cell_width.max(4)).max(1) as u64;
-                (
-                    count.min(columns) * cell_width as u64,
-                    count.div_ceil(columns) * cell_height as u64,
-                )
-            } else {
-                (width as u64, count * c.list_row_height() as u64)
-            };
-            (w.min(65535) as u32) | ((h.min(65535) as u32) << 16)
-        }
-        0x1012 => {
-            let x = ctx.cpu.read_u32_le(lp)? as i32;
-            let y = ctx.cpu.read_u32_le(lp + 4)? as i32;
-            let c = ctx.kernel.controls.get(hwnd).unwrap();
-            let index = c.list_item_at_point(x, y);
-            ctx.cpu.write_mem(
-                lp + 8,
-                &(if index.is_some() { 0x0eu32 } else { 1 }).to_le_bytes(),
-            )?;
-            ctx.cpu
-                .write_mem(lp + 12, &index.map_or(u32::MAX, |i| i as u32).to_le_bytes())?;
-            index.map_or(u32::MAX, |i| i as u32)
-        }
-        0x1003 => {
-            if wp > 2 {
-                return Ok(0);
-            }
-            let size = ctx
-                .kernel
-                .gdi
-                .image_lists
-                .get(&lp)
-                .map(|l| (l.width, l.height));
-            if lp != 0 && size.is_none() {
-                return Ok(0);
-            }
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            let slot = wp as usize;
-            let old = c.list_image_lists[slot];
-            c.list_image_lists[slot] = lp;
-            c.list_image_sizes[slot] = size.unwrap_or((0, 0));
-            repaint_controls(ctx);
-            old
-        }
+        0x1035 => return list_set_spacing(ctx, hwnd, message, wp, lp),
+        0x100f | 0x1031 => return list_position_item(ctx, hwnd, message, wp, lp),
+        0x1010 => return list_get_position(ctx, hwnd, message, wp, lp),
+        0x1040 => return list_approximate_view_rect(ctx, hwnd, message, wp, lp),
+        0x1012 => return list_hit_test(ctx, hwnd, message, wp, lp),
+        0x1003 => return list_set_image_list(ctx, hwnd, message, wp, lp),
         0x1002 => ctx
             .kernel
             .controls
@@ -331,17 +197,7 @@ pub(super) fn list_view_message(
             .get(wp as usize)
             .copied()
             .unwrap_or(0),
-        0x1014 => {
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            let max = c
-                .list_content_height()
-                .saturating_sub(c.h - c.list_header_height())
-                .max(0);
-            c.list_scroll_y =
-                (i64::from(c.list_scroll_y) + i64::from(lp as i32)).clamp(0, i64::from(max)) as i32;
-            repaint_controls(ctx);
-            1
-        }
+        0x1014 => return list_scroll(ctx, hwnd, message, wp, lp),
         0x1013 => {
             let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
             if wp as usize >= c.list_items.len() {
@@ -352,293 +208,12 @@ pub(super) fn list_view_message(
             1
         }
         0x1004 => ctx.kernel.controls.get(hwnd).unwrap().list_items.len() as u32,
-        0x1005 | 0x104b | 0x102d | 0x1073 => {
-            // MFC GetItemData uses LVIF_PARAM; returning zero without writing
-            // LVITEM.lParam leaves Navigator's selected state/city unresolved.
-            if !crate::guest_memory::access(ctx, lp, 36, Prot::READ)? {
-                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-                return Ok(0);
-            }
-            let bytes = ctx.cpu.read_mem(lp, 36)?;
-            let field = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
-            let text_only = message == 0x102d || message == 0x1073;
-            let index = if text_only { wp } else { field(4) };
-            let Some((_, param)) = ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .unwrap()
-                .list_items
-                .get(index as usize)
-                .cloned()
-            else {
-                return Ok(0);
-            };
-            let text = ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .unwrap()
-                .list_text(index as usize, field(8))
-                .to_owned();
-            let mask = if text_only { 1 } else { field(0) };
-            let unicode = matches!(message, 0x104b | 0x1073);
-            let count = field(24).min(0x10000);
-            if (!text_only
-                && mask & 0x0e != 0
-                && !crate::guest_memory::access(ctx, lp, 36, Prot::WRITE)?)
-                || (mask & 1 != 0
-                    && field(20) != 0
-                    && count != 0
-                    && !crate::guest_memory::access(
-                        ctx,
-                        field(20),
-                        count * if unicode { 2 } else { 1 },
-                        Prot::WRITE,
-                    )?)
-            {
-                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-                return Ok(0);
-            }
-            if !text_only && mask & 8 != 0 {
-                let state = ctx
-                    .kernel
-                    .controls
-                    .get(hwnd)
-                    .unwrap()
-                    .list_item_state(index as usize)
-                    & field(16);
-                ctx.cpu.write_mem(lp + 12, &state.to_le_bytes())?;
-            }
-            let mut written = 0;
-            if mask & 1 != 0 && field(20) != 0 && field(24) > 0 {
-                let capacity = field(24).min(0x10000) as usize;
-                if message == 0x104b || message == 0x1073 {
-                    let mut value: Vec<_> = text.encode_utf16().take(capacity - 1).collect();
-                    written = value.len() as u32;
-                    value.push(0);
-                    ctx.cpu.write_mem(field(20), &wide_to_bytes(&value))?;
-                } else {
-                    let mut value: Vec<_> = text.bytes().take(capacity - 1).collect();
-                    written = value.len() as u32;
-                    value.push(0);
-                    ctx.cpu.write_mem(field(20), &value)?;
-                }
-            }
-            if mask & 2 != 0 {
-                let image = ctx
-                    .kernel
-                    .controls
-                    .get(hwnd)
-                    .unwrap()
-                    .list_images
-                    .get(index as usize)
-                    .copied()
-                    .unwrap_or(-1);
-                ctx.cpu.write_mem(lp + 28, &image.to_le_bytes())?;
-            }
-            if mask & 4 != 0 {
-                ctx.cpu.write_mem(lp + 32, &param.to_le_bytes())?;
-            }
-
-            if text_only {
-                written
-            } else {
-                1
-            }
-        }
-        0x102e | 0x1074 => {
-            // LVM_SETITEMTEXTA/W takes the row in wParam, independently
-            // of LVITEM.iItem and LVITEM.mask.
-            let index = wp as usize;
-            if lp == 0 || index >= ctx.kernel.controls.get(hwnd).unwrap().list_items.len() {
-                return Ok(0);
-            }
-            let subitem = ctx.cpu.read_u32_le(lp + 8)?;
-            let ptr = ctx.cpu.read_u32_le(lp + 20)?;
-            let text = if ptr == 0 {
-                String::new()
-            } else if ptr == u32::MAX {
-                return Ok(0);
-            } else if message == 0x1074 {
-                String::from_utf16_lossy(&read_wstr(ctx, ptr, 1024)?)
-            } else {
-                read_cstr_string(ctx, ptr, 1024)?
-            };
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            let changed = c.set_list_text(index, subitem, text);
-            if changed {
-                c.list_cached_text
-                    .resize_with(c.list_items.len(), Default::default);
-                c.list_cached_text[index].insert(subitem);
-            }
-            u32::from(changed)
-        }
-        0x1007 | 0x104d | 0x1006 | 0x104c => {
-            // insert/set LVITEMA/W
-            let data = ctx.cpu.read_mem(lp, 36)?;
-            let field = |offset| u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
-            let mask = field(0);
-            let index = field(4) as usize;
-            let subitem = field(8);
-            let insert = matches!(message, 0x1007 | 0x104d);
-            if insert && subitem != 0 {
-                return Ok(u32::MAX);
-            }
-            let text_callback = mask & 1 != 0 && field(20) == u32::MAX;
-            let image_callback = mask & 2 != 0 && field(28) == u32::MAX;
-            let text = if mask & 1 != 0 && field(20) != 0 && !text_callback {
-                if message == 0x104d || message == 0x104c {
-                    String::from_utf16_lossy(&read_wstr(ctx, field(20), 1024)?)
-                } else {
-                    read_cstr_string(ctx, field(20), 1024)?
-                }
-            } else {
-                String::new()
-            };
-            let control = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            let item_count = control.list_items.len();
-            if insert {
-                let index = index.min(control.list_items.len());
-                control
-                    .list_subitems
-                    .resize_with(control.list_items.len(), Default::default);
-                control.list_subitems.insert(index, Default::default());
-                control
-                    .list_cached_text
-                    .resize_with(control.list_items.len(), Default::default);
-                control.list_cached_text.insert(index, Default::default());
-                control
-                    .list_positions
-                    .resize(control.list_items.len(), None);
-                control.list_positions.insert(index, None);
-                control.list_images.resize(control.list_items.len(), -1);
-                control.list_states.resize(control.list_items.len(), 0);
-                control
-                    .list_text_callbacks
-                    .resize(control.list_items.len(), false);
-                control
-                    .list_image_callbacks
-                    .resize(control.list_items.len(), false);
-                control.list_states.insert(index, 0);
-                control.list_text_callbacks.insert(index, text_callback);
-                control.list_image_callbacks.insert(index, image_callback);
-                control
-                    .list_images
-                    .insert(index, if mask & 2 != 0 { field(28) as i32 } else { -1 });
-                control.list_inserted(index);
-                control.list_items.insert(index, (text, field(32)));
-                if mask & 8 != 0 {
-                    control.set_list_item_state(index, field(12), field(16));
-                }
-                index as u32
-            } else if subitem != 0 {
-                let changed = mask & 1 != 0 && control.set_list_text(index, subitem, text);
-                if changed {
-                    control
-                        .list_cached_text
-                        .resize_with(item_count, Default::default);
-                    if text_callback {
-                        control.list_cached_text[index].remove(&subitem);
-                    } else {
-                        control.list_cached_text[index].insert(subitem);
-                    }
-                }
-                u32::from(changed)
-            } else if let Some(item) = control.list_items.get_mut(index) {
-                if mask & 1 != 0 {
-                    item.0 = text;
-                    control.list_text_callbacks.resize(item_count, false);
-                    control.list_text_callbacks[index] = text_callback;
-                    control
-                        .list_cached_text
-                        .resize_with(item_count, Default::default);
-                    control.list_cached_text[index].remove(&0);
-                }
-                if mask & 4 != 0 {
-                    item.1 = field(32);
-                }
-                if mask & 2 != 0 {
-                    control.list_images.resize(control.list_items.len(), -1);
-                    control.list_images[index] = field(28) as i32;
-                    control
-                        .list_image_callbacks
-                        .resize(control.list_items.len(), false);
-                    control.list_image_callbacks[index] = image_callback;
-                }
-                if mask & 8 != 0 {
-                    control.set_list_item_state(index, field(12), field(16));
-                }
-                1
-            } else {
-                0
-            }
-        }
-        0x1008 => {
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            if (wp as usize) < c.list_items.len() {
-                c.list_deleted(wp as usize);
-                c.list_items.remove(wp as usize);
-                if (wp as usize) < c.list_subitems.len() {
-                    c.list_subitems.remove(wp as usize);
-                }
-                if (wp as usize) < c.list_positions.len() {
-                    c.list_positions.remove(wp as usize);
-                }
-                if (wp as usize) < c.list_images.len() {
-                    c.list_images.remove(wp as usize);
-                }
-                if (wp as usize) < c.list_states.len() {
-                    c.list_states.remove(wp as usize);
-                }
-                if (wp as usize) < c.list_text_callbacks.len() {
-                    c.list_text_callbacks.remove(wp as usize);
-                }
-                if (wp as usize) < c.list_cached_text.len() {
-                    c.list_cached_text.remove(wp as usize);
-                }
-                if (wp as usize) < c.list_image_callbacks.len() {
-                    c.list_image_callbacks.remove(wp as usize);
-                }
-                c.clamp_list_scroll();
-                1
-            } else {
-                0
-            }
-        }
-        0x1009 => {
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            c.clear_list_selection();
-            c.list_items.clear();
-            c.list_subitems.clear();
-            c.list_images.clear();
-            c.list_states.clear();
-            c.list_text_callbacks.clear();
-            c.list_cached_text.clear();
-            c.list_image_callbacks.clear();
-            c.list_positions.clear();
-            c.list_scroll_y = 0;
-            c.list_selected = None;
-            1
-        }
-        0x100c => {
-            let c = ctx.kernel.controls.get(hwnd).unwrap();
-            // LVM_GETNEXTITEM excludes the starting item. In particular,
-            // repeatedly returning the selected item prevents enumeration
-            // loops from ever reaching their -1 terminator.
-            let start = if wp == u32::MAX {
-                0
-            } else {
-                wp.saturating_add(1) as usize
-            };
-            let state = lp & 0xf;
-            (start..c.list_items.len())
-                .find(|i| {
-                    let actual = c.list_item_state(*i);
-                    actual & state == state
-                })
-                .map_or(u32::MAX, |i| i as u32)
-        }
+        0x1005 | 0x104b | 0x102d | 0x1073 => return list_get_item(ctx, hwnd, message, wp, lp),
+        0x102e | 0x1074 => return list_set_item_text(ctx, hwnd, message, wp, lp),
+        0x1007 | 0x104d | 0x1006 | 0x104c => return list_write_item(ctx, hwnd, message, wp, lp),
+        0x1008 => return list_delete_item(ctx, hwnd, message, wp),
+        0x1009 => return list_clear_items(ctx, hwnd, message, wp),
+        0x100c => return list_next_item(ctx, hwnd, message, wp, lp),
         0x1042 => ctx
             .kernel
             .controls
@@ -653,17 +228,7 @@ pub(super) fn list_view_message(
             .unwrap()
             .set_list_selection_mark((lp != u32::MAX).then_some(lp as usize))
             .map_or(u32::MAX, |i| i as u32),
-        0x102b => {
-            let state = ctx.cpu.read_u32_le(lp + 12)?;
-            let mask = ctx.cpu.read_u32_le(lp + 16)?;
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            if wp == u32::MAX {
-                c.set_all_list_item_states(state, mask);
-                1
-            } else {
-                u32::from(c.set_list_item_state(wp as usize, state, mask))
-            }
-        }
+        0x102b => return list_set_item_state(ctx, hwnd, message, wp, lp),
         0x102c => {
             ctx.kernel
                 .controls
@@ -678,82 +243,20 @@ pub(super) fn list_view_message(
                 .filter(|&i| c.list_item_state(i) & 2 != 0)
                 .count() as u32
         }
-        0x101b | 0x1061 | 0x101a | 0x1060 => {
-            // LVCOLUMN has the same first six fields for ANSI and Unicode.
-            let insert = matches!(message, 0x101b | 0x1061);
-            if lp == 0 || ctx.cpu.check_guest_access(lp, 24, Prot::READ).is_err() {
-                return Ok(if insert { u32::MAX } else { 0 });
-            }
-            let fields = ctx.cpu.read_mem(lp, 24)?;
-            let field = |i| u32::from_le_bytes(fields[i..i + 4].try_into().unwrap());
-            let mask = field(0);
-            let title = if mask & 4 != 0 && field(12) != 0 {
-                if matches!(message, 0x1060 | 0x1061) {
-                    String::from_utf16_lossy(&read_wstr(ctx, field(12), 1024)?)
-                } else {
-                    read_cstr_string(ctx, field(12), 1024)?
-                }
-            } else {
-                String::new()
-            };
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            let index = (wp as usize).min(c.list_report_columns.len());
-            if insert {
-                c.list_report_columns.insert(
-                    index,
-                    pocket_kernel::controls::ListColumn {
-                        title: String::new(),
-                        width: 80,
-                        format: 0,
-                        subitem: index as u32,
-                    },
-                );
-            }
-            let Some(column) = c.list_report_columns.get_mut(index) else {
-                return Ok(0);
-            };
-            if mask & 1 != 0 {
-                column.format = field(4);
-            }
-            if mask & 2 != 0 {
-                column.width = (field(8) as i32).max(0);
-            }
-            if mask & 4 != 0 {
-                column.title = title;
-            }
-            if mask & 8 != 0 {
-                column.subitem = field(20);
-            }
-            repaint_controls(ctx);
-            if insert {
-                index as u32
-            } else {
-                1
-            }
-        }
-        0x101c | 0x101d | 0x101e => {
-            let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            let index = wp as usize;
-            let Some(column) = c.list_report_columns.get_mut(index) else {
-                return Ok(0);
-            };
-            if message == 0x101d {
-                return Ok(column.width as u32);
-            }
-            if message == 0x101c {
-                c.list_report_columns.remove(index);
-            } else {
-                let width = lp as i16 as i32;
-                if width < 0 {
-                    return Ok(0);
-                }
-                column.width = width;
-            }
-            repaint_controls(ctx);
-            1
-        }
+        0x101b | 0x1061 | 0x101a | 0x1060 => return list_write_column(ctx, hwnd, message, wp, lp),
+        0x101c | 0x101d | 0x101e => return list_column_width_or_delete(ctx, hwnd, message, wp, lp),
         _ => 0,
     };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn finish_list(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    result: u32,
+) -> Result<u32, KernelError> {
     if matches!(
         message,
         0x1007 | 0x104d | 0x1006 | 0x104c | 0x1008 | 0x1009 | 0x102b | 0x102e | 0x1074
@@ -782,6 +285,690 @@ pub(super) fn list_view_message(
     }
     queue_list_selection_changes(ctx.kernel);
     Ok(result)
+}
+
+fn list_item_rect(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        // LVM_GETITEMRECT: RECT.left is the requested LVIR_* part on
+        // entry. Native custom-draw handlers use these local bounds.
+        let part = ctx.cpu.read_u32_le(lp)?;
+        let c = ctx.kernel.controls.get(hwnd).unwrap();
+        if wp as usize >= c.list_items.len() || part > 3 {
+            return Ok(0);
+        }
+        let (x, y) = c.list_item_position(wp as usize);
+        let y = y.saturating_sub(c.list_scroll_y);
+        let (_, iw, ih) = c.list_image_list();
+        let (width, height) = c.list_item_size();
+        let mut rect = [x, y, x.saturating_add(width), y.saturating_add(height)];
+        if part == 1 {
+            rect[0] = x.saturating_add(if c.list_icon_view() {
+                (width - iw as i32) / 2
+            } else {
+                2
+            });
+            rect[1] = y.saturating_add(if c.list_icon_view() {
+                2
+            } else {
+                (height - ih as i32) / 2
+            });
+            rect[2] = rect[0].saturating_add(iw as i32);
+            rect[3] = rect[1].saturating_add(ih as i32);
+        } else if part == 2 {
+            if c.list_icon_view() {
+                rect[1] = y.saturating_add(ih as i32 + 5);
+            } else {
+                rect[0] = x.saturating_add(iw as i32 + 5);
+            }
+        }
+        ctx.cpu.write_mem(
+            lp,
+            &rect
+                .into_iter()
+                .flat_map(i32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )?;
+        1
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_set_spacing(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        let old = c.list_spacing;
+        c.list_spacing = if lp == u32::MAX {
+            (75, 75)
+        } else {
+            ((lp & 0xffff).max(4) as i32, (lp >> 16).max(4) as i32)
+        };
+        repaint_controls(ctx);
+        (old.0 as u32 & 0xffff) | ((old.1 as u32) << 16)
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_position_item(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get(hwnd).unwrap();
+        if wp as usize >= c.list_items.len() || c.style & 3 == 1 || c.style & 3 == 3 {
+            return Ok(0);
+        }
+        let point = if message == 0x100f {
+            (lp as u16 as i16 as i32, (lp >> 16) as u16 as i16 as i32)
+        } else {
+            (
+                ctx.cpu.read_u32_le(lp)? as i32,
+                ctx.cpu.read_u32_le(lp + 4)? as i32,
+            )
+        };
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        c.list_positions.resize(c.list_items.len(), None);
+        c.list_positions[wp as usize] = Some(point);
+        repaint_controls(ctx);
+        1
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_get_position(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get(hwnd).unwrap();
+        if wp as usize >= c.list_items.len() {
+            return Ok(0);
+        }
+        let (x, y) = c.list_item_position(wp as usize);
+        ctx.cpu.write_mem(lp, &x.to_le_bytes())?;
+        ctx.cpu.write_mem(lp + 4, &y.to_le_bytes())?;
+        1
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_approximate_view_rect(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get(hwnd).unwrap();
+        let count = if wp == u32::MAX {
+            c.list_items.len() as u64
+        } else {
+            u64::from(wp)
+        }
+        .min(65535);
+        let width = if lp as u16 == u16::MAX {
+            c.w.max(1)
+        } else {
+            i32::from(lp as u16).max(1)
+        };
+        let (w, h) = if c.list_icon_view() {
+            let (cell_width, cell_height) = c.list_icon_cell();
+            let columns = (width / cell_width.max(4)).max(1) as u64;
+            (
+                count.min(columns) * cell_width as u64,
+                count.div_ceil(columns) * cell_height as u64,
+            )
+        } else {
+            (width as u64, count * c.list_row_height() as u64)
+        };
+        (w.min(65535) as u32) | ((h.min(65535) as u32) << 16)
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_hit_test(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let x = ctx.cpu.read_u32_le(lp)? as i32;
+        let y = ctx.cpu.read_u32_le(lp + 4)? as i32;
+        let c = ctx.kernel.controls.get(hwnd).unwrap();
+        let index = c.list_item_at_point(x, y);
+        ctx.cpu.write_mem(
+            lp + 8,
+            &(if index.is_some() { 0x0eu32 } else { 1 }).to_le_bytes(),
+        )?;
+        ctx.cpu
+            .write_mem(lp + 12, &index.map_or(u32::MAX, |i| i as u32).to_le_bytes())?;
+        index.map_or(u32::MAX, |i| i as u32)
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_set_image_list(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        if wp > 2 {
+            return Ok(0);
+        }
+        let size = ctx
+            .kernel
+            .gdi
+            .image_lists
+            .get(&lp)
+            .map(|l| (l.width, l.height));
+        if lp != 0 && size.is_none() {
+            return Ok(0);
+        }
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        let slot = wp as usize;
+        let old = c.list_image_lists[slot];
+        c.list_image_lists[slot] = lp;
+        c.list_image_sizes[slot] = size.unwrap_or((0, 0));
+        repaint_controls(ctx);
+        old
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_scroll(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        let max = c
+            .list_content_height()
+            .saturating_sub(c.h - c.list_header_height())
+            .max(0);
+        c.list_scroll_y =
+            (i64::from(c.list_scroll_y) + i64::from(lp as i32)).clamp(0, i64::from(max)) as i32;
+        repaint_controls(ctx);
+        1
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_get_item(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        // MFC GetItemData uses LVIF_PARAM; returning zero without writing
+        // LVITEM.lParam leaves Navigator's selected state/city unresolved.
+        if !crate::guest_memory::access(ctx, lp, 36, Prot::READ)? {
+            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+            return Ok(0);
+        }
+        let bytes = ctx.cpu.read_mem(lp, 36)?;
+        let field = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        let text_only = message == 0x102d || message == 0x1073;
+        let index = if text_only { wp } else { field(4) };
+        let Some((_, param)) = ctx
+            .kernel
+            .controls
+            .get(hwnd)
+            .unwrap()
+            .list_items
+            .get(index as usize)
+            .cloned()
+        else {
+            return Ok(0);
+        };
+        let text = ctx
+            .kernel
+            .controls
+            .get(hwnd)
+            .unwrap()
+            .list_text(index as usize, field(8))
+            .to_owned();
+        let mask = if text_only { 1 } else { field(0) };
+        let unicode = matches!(message, 0x104b | 0x1073);
+        let count = field(24).min(0x10000);
+        if (!text_only
+            && mask & 0x0e != 0
+            && !crate::guest_memory::access(ctx, lp, 36, Prot::WRITE)?)
+            || (mask & 1 != 0
+                && field(20) != 0
+                && count != 0
+                && !crate::guest_memory::access(
+                    ctx,
+                    field(20),
+                    count * if unicode { 2 } else { 1 },
+                    Prot::WRITE,
+                )?)
+        {
+            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+            return Ok(0);
+        }
+        if !text_only && mask & 8 != 0 {
+            let state = ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .unwrap()
+                .list_item_state(index as usize)
+                & field(16);
+            ctx.cpu.write_mem(lp + 12, &state.to_le_bytes())?;
+        }
+        let mut written = 0;
+        if mask & 1 != 0 && field(20) != 0 && field(24) > 0 {
+            let capacity = field(24).min(0x10000) as usize;
+            let (value, units) = control_items::item_text(&text, capacity, unicode);
+            written = units;
+            ctx.cpu.write_mem(field(20), &value)?;
+        }
+        if mask & 2 != 0 {
+            let image = ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .unwrap()
+                .list_images
+                .get(index as usize)
+                .copied()
+                .unwrap_or(-1);
+            ctx.cpu.write_mem(lp + 28, &image.to_le_bytes())?;
+        }
+        if mask & 4 != 0 {
+            ctx.cpu.write_mem(lp + 32, &param.to_le_bytes())?;
+        }
+
+        if text_only {
+            written
+        } else {
+            1
+        }
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_set_item_text(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        // LVM_SETITEMTEXTA/W takes the row in wParam, independently
+        // of LVITEM.iItem and LVITEM.mask.
+        let index = wp as usize;
+        if lp == 0 || index >= ctx.kernel.controls.get(hwnd).unwrap().list_items.len() {
+            return Ok(0);
+        }
+        let subitem = ctx.cpu.read_u32_le(lp + 8)?;
+        let ptr = ctx.cpu.read_u32_le(lp + 20)?;
+        let text = if ptr == 0 {
+            String::new()
+        } else if ptr == u32::MAX {
+            return Ok(0);
+        } else if message == 0x1074 {
+            String::from_utf16_lossy(&read_wstr(ctx, ptr, 1024)?)
+        } else {
+            read_cstr_string(ctx, ptr, 1024)?
+        };
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        let changed = c.set_list_text(index, subitem, text);
+        if changed {
+            c.list_cached_text
+                .resize_with(c.list_items.len(), Default::default);
+            c.list_cached_text[index].insert(subitem);
+        }
+        u32::from(changed)
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_write_item(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        // insert/set LVITEMA/W
+        let data = ctx.cpu.read_mem(lp, 36)?;
+        let field = |offset| u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
+        let mask = field(0);
+        let index = field(4) as usize;
+        let subitem = field(8);
+        let insert = matches!(message, 0x1007 | 0x104d);
+        if insert && subitem != 0 {
+            return Ok(u32::MAX);
+        }
+        let text_callback = mask & 1 != 0 && field(20) == u32::MAX;
+        let image_callback = mask & 2 != 0 && field(28) == u32::MAX;
+        let text = if mask & 1 != 0 && field(20) != 0 && !text_callback {
+            if message == 0x104d || message == 0x104c {
+                String::from_utf16_lossy(&read_wstr(ctx, field(20), 1024)?)
+            } else {
+                read_cstr_string(ctx, field(20), 1024)?
+            }
+        } else {
+            String::new()
+        };
+        let control = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        let item_count = control.list_items.len();
+        if insert {
+            let index = index.min(control.list_items.len());
+            control
+                .list_subitems
+                .resize_with(control.list_items.len(), Default::default);
+            control.list_subitems.insert(index, Default::default());
+            control
+                .list_cached_text
+                .resize_with(control.list_items.len(), Default::default);
+            control.list_cached_text.insert(index, Default::default());
+            control
+                .list_positions
+                .resize(control.list_items.len(), None);
+            control.list_positions.insert(index, None);
+            control.list_images.resize(control.list_items.len(), -1);
+            control.list_states.resize(control.list_items.len(), 0);
+            control
+                .list_text_callbacks
+                .resize(control.list_items.len(), false);
+            control
+                .list_image_callbacks
+                .resize(control.list_items.len(), false);
+            control.list_states.insert(index, 0);
+            control.list_text_callbacks.insert(index, text_callback);
+            control.list_image_callbacks.insert(index, image_callback);
+            control
+                .list_images
+                .insert(index, if mask & 2 != 0 { field(28) as i32 } else { -1 });
+            control.list_inserted(index);
+            control.list_items.insert(index, (text, field(32)));
+            if mask & 8 != 0 {
+                control.set_list_item_state(index, field(12), field(16));
+            }
+            index as u32
+        } else if subitem != 0 {
+            let changed = mask & 1 != 0 && control.set_list_text(index, subitem, text);
+            if changed {
+                control
+                    .list_cached_text
+                    .resize_with(item_count, Default::default);
+                if text_callback {
+                    control.list_cached_text[index].remove(&subitem);
+                } else {
+                    control.list_cached_text[index].insert(subitem);
+                }
+            }
+            u32::from(changed)
+        } else if let Some(item) = control.list_items.get_mut(index) {
+            if mask & 1 != 0 {
+                item.0 = text;
+                control.list_text_callbacks.resize(item_count, false);
+                control.list_text_callbacks[index] = text_callback;
+                control
+                    .list_cached_text
+                    .resize_with(item_count, Default::default);
+                control.list_cached_text[index].remove(&0);
+            }
+            if mask & 4 != 0 {
+                item.1 = field(32);
+            }
+            if mask & 2 != 0 {
+                control.list_images.resize(control.list_items.len(), -1);
+                control.list_images[index] = field(28) as i32;
+                control
+                    .list_image_callbacks
+                    .resize(control.list_items.len(), false);
+                control.list_image_callbacks[index] = image_callback;
+            }
+            if mask & 8 != 0 {
+                control.set_list_item_state(index, field(12), field(16));
+            }
+            1
+        } else {
+            0
+        }
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_delete_item(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        if (wp as usize) < c.list_items.len() {
+            c.list_deleted(wp as usize);
+            c.list_items.remove(wp as usize);
+            if (wp as usize) < c.list_subitems.len() {
+                c.list_subitems.remove(wp as usize);
+            }
+            if (wp as usize) < c.list_positions.len() {
+                c.list_positions.remove(wp as usize);
+            }
+            if (wp as usize) < c.list_images.len() {
+                c.list_images.remove(wp as usize);
+            }
+            if (wp as usize) < c.list_states.len() {
+                c.list_states.remove(wp as usize);
+            }
+            if (wp as usize) < c.list_text_callbacks.len() {
+                c.list_text_callbacks.remove(wp as usize);
+            }
+            if (wp as usize) < c.list_cached_text.len() {
+                c.list_cached_text.remove(wp as usize);
+            }
+            if (wp as usize) < c.list_image_callbacks.len() {
+                c.list_image_callbacks.remove(wp as usize);
+            }
+            c.clamp_list_scroll();
+            1
+        } else {
+            0
+        }
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_clear_items(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        c.clear_list_selection();
+        c.list_items.clear();
+        c.list_subitems.clear();
+        c.list_images.clear();
+        c.list_states.clear();
+        c.list_text_callbacks.clear();
+        c.list_cached_text.clear();
+        c.list_image_callbacks.clear();
+        c.list_positions.clear();
+        c.list_scroll_y = 0;
+        c.list_selected = None;
+        1
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_next_item(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get(hwnd).unwrap();
+        // LVM_GETNEXTITEM excludes the starting item. In particular,
+        // repeatedly returning the selected item prevents enumeration
+        // loops from ever reaching their -1 terminator.
+        let start = if wp == u32::MAX {
+            0
+        } else {
+            wp.saturating_add(1) as usize
+        };
+        let state = lp & 0xf;
+        (start..c.list_items.len())
+            .find(|i| {
+                let actual = c.list_item_state(*i);
+                actual & state == state
+            })
+            .map_or(u32::MAX, |i| i as u32)
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_set_item_state(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let state = ctx.cpu.read_u32_le(lp + 12)?;
+        let mask = ctx.cpu.read_u32_le(lp + 16)?;
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        if wp == u32::MAX {
+            c.set_all_list_item_states(state, mask);
+            1
+        } else {
+            u32::from(c.set_list_item_state(wp as usize, state, mask))
+        }
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_write_column(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        // LVCOLUMN has the same first six fields for ANSI and Unicode.
+        let insert = matches!(message, 0x101b | 0x1061);
+        if lp == 0 || ctx.cpu.check_guest_access(lp, 24, Prot::READ).is_err() {
+            return Ok(if insert { u32::MAX } else { 0 });
+        }
+        let fields = ctx.cpu.read_mem(lp, 24)?;
+        let field = |i| u32::from_le_bytes(fields[i..i + 4].try_into().unwrap());
+        let mask = field(0);
+        let title = if mask & 4 != 0 && field(12) != 0 {
+            if matches!(message, 0x1060 | 0x1061) {
+                String::from_utf16_lossy(&read_wstr(ctx, field(12), 1024)?)
+            } else {
+                read_cstr_string(ctx, field(12), 1024)?
+            }
+        } else {
+            String::new()
+        };
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        let index = (wp as usize).min(c.list_report_columns.len());
+        if insert {
+            c.list_report_columns.insert(
+                index,
+                pocket_kernel::controls::ListColumn {
+                    title: String::new(),
+                    width: 80,
+                    format: 0,
+                    subitem: index as u32,
+                },
+            );
+        }
+        let Some(column) = c.list_report_columns.get_mut(index) else {
+            return Ok(0);
+        };
+        if mask & 1 != 0 {
+            column.format = field(4);
+        }
+        if mask & 2 != 0 {
+            column.width = (field(8) as i32).max(0);
+        }
+        if mask & 4 != 0 {
+            column.title = title;
+        }
+        if mask & 8 != 0 {
+            column.subitem = field(20);
+        }
+        repaint_controls(ctx);
+        if insert {
+            index as u32
+        } else {
+            1
+        }
+    };
+    finish_list(ctx, hwnd, message, wp, result)
+}
+
+fn list_column_width_or_delete(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<u32, KernelError> {
+    let result = {
+        let c = ctx.kernel.controls.get_mut(hwnd).unwrap();
+        let index = wp as usize;
+        let Some(column) = c.list_report_columns.get_mut(index) else {
+            return Ok(0);
+        };
+        if message == 0x101d {
+            return Ok(column.width as u32);
+        }
+        if message == 0x101c {
+            c.list_report_columns.remove(index);
+        } else {
+            let width = lp as i16 as i32;
+            if width < 0 {
+                return Ok(0);
+            }
+            column.width = width;
+        }
+        repaint_controls(ctx);
+        1
+    };
+    finish_list(ctx, hwnd, message, wp, result)
 }
 
 /// SS_BITMAP uses the intrinsic image size both at creation and STM_SETIMAGE.
@@ -817,32 +1004,23 @@ pub(super) fn control_message(
     wparam: u32,
     lparam: u32,
 ) -> Result<u32, KernelError> {
-    if let Some(result) = doc_list::message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(result);
-    }
-    if let Some(v) = status_control::message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(v);
-    }
-    if let Some(v) = command_bar::message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(v);
-    }
-    if let Some(v) = common_controls::message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(v);
-    }
-    if let Some(v) = tab_control::message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(v);
-    }
-    if let Some(v) = toolbar::message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(v);
-    }
-    if let Some(value) = edit_messages::message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(value);
-    }
-    if let Some(v) = crate::scroll::control_message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(v);
-    }
-    if let Some(result) = progress::message(ctx, hwnd, message, wparam, lparam)? {
-        return Ok(result);
+    // Dispatch in registration order. Some(0) is a handled message.
+    type Handler = fn(&mut CallCtx<'_>, u32, u32, u32, u32) -> Result<Option<u32>, KernelError>;
+    const HANDLERS: &[Handler] = &[
+        doc_list::message,
+        status_control::message,
+        command_bar::message,
+        common_controls::message,
+        tab_control::message,
+        toolbar::message,
+        edit_messages::message,
+        crate::scroll::control_message,
+        progress::message,
+    ];
+    for handler in HANDLERS {
+        if let Some(result) = handler(ctx, hwnd, message, wparam, lparam)? {
+            return Ok(result);
+        }
     }
     if trackbar::pointer(ctx, hwnd, message, lparam) {
         return Ok(0);
@@ -883,43 +1061,8 @@ pub(super) fn control_message(
     if matches!(message, 0xF6 | 0x173 | 0x171) {
         return Ok(ctx.kernel.controls.get(hwnd).unwrap().image);
     }
-    const WM_SETTEXT: u32 = 0x000C;
-    const WM_GETTEXT: u32 = 0x000D;
-    const WM_GETTEXTLENGTH: u32 = 0x000E;
     if message == 0x87 {
-        let c = ctx.kernel.controls.get(hwnd).unwrap();
-        return Ok(match c.class {
-            ControlClass::Edit => 0x81 | if c.style & 0x1004 == 0x1004 { 4 } else { 0 },
-            ControlClass::Button => match c.style & 0xf {
-                0 => 0x2000 | 0x20,     // BS_PUSHBUTTON: DLGC_UNDEFPUSHBUTTON
-                1 => 0x2000 | 0x10,     // BS_DEFPUSHBUTTON
-                4 | 9 => 0x2000 | 0x40, // BS_(AUTO)RADIOBUTTON
-                7 => 0x100,             // BS_GROUPBOX: static decoration
-                _ => 0x2000,            // check boxes and other button types
-            },
-            ControlClass::Static
-            | ControlClass::Toolbar
-            | ControlClass::ScrollBar
-            | ControlClass::Progress
-            | ControlClass::Header
-            | ControlClass::StatusBar
-            | ControlClass::Rebar => 0x100,
-            ControlClass::ComboBox => {
-                0x81 | if (!c.has_combo_edit() && wparam == 0x0d)
-                    || (c.choice_open && matches!(wparam, 0x0d | 0x1b))
-                {
-                    4
-                } else {
-                    0
-                }
-            }
-            ControlClass::ListView
-            | ControlClass::ListBox
-            | ControlClass::TrackBar
-            | ControlClass::Tab
-            | ControlClass::UpDown
-            | ControlClass::TreeView => 0x81,
-        });
+        return dialog_code(ctx, hwnd, wparam);
     }
     if message == 0x204
         && ctx
@@ -963,58 +1106,7 @@ pub(super) fn control_message(
         return Ok(0);
     }
     if message == WM_KEYDOWN {
-        let class = ctx.kernel.controls.get(hwnd).map(|c| c.class);
-        if class == Some(ControlClass::Edit) {
-            let face = pocket_kernel::text::selected(
-                &ctx.kernel.gdi,
-                ctx.kernel.controls.get(hwnd).unwrap().font,
-            );
-            let (shift, control) = edit_messages::modifiers(ctx.kernel);
-            let child = ctx.kernel.controls.get_mut(hwnd).unwrap();
-            if child.enabled {
-                let changed = if wparam == 0x2e {
-                    child.edit_delete(false, face.as_ref())
-                } else {
-                    child.edit_navigate(wparam as u16, shift, control, face.as_ref())
-                };
-                if changed {
-                    repaint_controls(ctx);
-                }
-            }
-            return Ok(0);
-        }
-
-        if matches!(
-            class,
-            Some(
-                ControlClass::ListView
-                    | ControlClass::TrackBar
-                    | ControlClass::Tab
-                    | ControlClass::ListBox
-                    | ControlClass::ComboBox
-                    | ControlClass::Button
-            )
-        ) {
-            let previous = ctx.kernel.controls.focus;
-            ctx.kernel.controls.focus = hwnd;
-            let (shift, control) = edit_messages::modifiers(ctx.kernel);
-            let action = ctx.kernel.controls.key_down_with_modifiers(
-                wparam as u16,
-                shift,
-                control,
-                &ctx.kernel.gdi,
-            );
-            ctx.kernel.controls.focus = previous;
-            if let Some(action) = action {
-                if let Some(Some(msg)) = control_action_message(ctx, action) {
-                    if ctx.kernel.posted_messages.len() < 256 {
-                        ctx.kernel.posted_messages.push_back(msg);
-                    }
-                }
-                repaint_controls(ctx);
-            }
-        }
-        return Ok(0);
+        return control_key_down(ctx, hwnd, wparam);
     }
     if message == 0x102
         && ctx
@@ -1023,51 +1115,157 @@ pub(super) fn control_message(
             .get(hwnd)
             .is_some_and(|c| c.class == ControlClass::Edit || c.has_combo_edit())
     {
-        if let Some(command) = match wparam {
-            3 => Some(0x301),
-            22 => Some(0x302),
-            24 => Some(0x300),
-            26 => Some(0x304),
-            _ => None,
-        } {
-            return control_message(ctx, hwnd, command, 0, 0);
+        return control_character(ctx, hwnd, wparam);
+    }
+    control_property(ctx, hwnd, message, wparam, lparam)
+}
+
+fn dialog_code(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u32, KernelError> {
+    let c = ctx.kernel.controls.get(hwnd).unwrap();
+    Ok(match c.class {
+        ControlClass::Edit => 0x81 | if c.style & 0x1004 == 0x1004 { 4 } else { 0 },
+        ControlClass::Button => match c.style & 0xf {
+            0 => 0x2000 | 0x20,     // BS_PUSHBUTTON: DLGC_UNDEFPUSHBUTTON
+            1 => 0x2000 | 0x10,     // BS_DEFPUSHBUTTON
+            4 | 9 => 0x2000 | 0x40, // BS_(AUTO)RADIOBUTTON
+            7 => 0x100,             // BS_GROUPBOX: static decoration
+            _ => 0x2000,            // check boxes and other button types
+        },
+        ControlClass::Static
+        | ControlClass::Toolbar
+        | ControlClass::ScrollBar
+        | ControlClass::Progress
+        | ControlClass::Header
+        | ControlClass::StatusBar
+        | ControlClass::Rebar => 0x100,
+        ControlClass::ComboBox => {
+            0x81 | if (!c.has_combo_edit() && wparam == 0x0d)
+                || (c.choice_open && matches!(wparam, 0x0d | 0x1b))
+            {
+                4
+            } else {
+                0
+            }
         }
+        ControlClass::ListView
+        | ControlClass::ListBox
+        | ControlClass::TrackBar
+        | ControlClass::Tab
+        | ControlClass::UpDown
+        | ControlClass::TreeView => 0x81,
+    })
+}
+
+fn control_key_down(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u32, KernelError> {
+    let class = ctx.kernel.controls.get(hwnd).map(|c| c.class);
+    if class == Some(ControlClass::Edit) {
         let face = pocket_kernel::text::selected(
             &ctx.kernel.gdi,
             ctx.kernel.controls.get(hwnd).unwrap().font,
         );
+        let (shift, control) = edit_messages::modifiers(ctx.kernel);
         let child = ctx.kernel.controls.get_mut(hwnd).unwrap();
-        if wparam == 1 {
-            child.edit.select(&child.text, 0, u32::MAX);
-            child.edit_scroll_caret(face.as_ref());
-            repaint_controls(ctx);
-            return Ok(0);
-        }
-        let mut changed = false;
-        if child.enabled && child.is_text_editable() {
-            if wparam == 8 {
-                changed = child.edit_delete(true, face.as_ref());
-            } else if matches!(wparam, 9 | 13) && child.style & 4 != 0 {
-                changed = child.edit.replace(
-                    &mut child.text,
-                    if wparam == 9 { "\t" } else { "\r\n" },
-                    false,
-                );
-            } else if wparam >= 32 {
-                if let Some(ch) = char::from_u32(wparam) {
-                    changed = child.edit.replace(&mut child.text, &ch.to_string(), false);
-                }
+        if child.enabled {
+            let changed = if wparam == 0x2e {
+                child.edit_delete(false, face.as_ref())
+            } else {
+                child.edit_navigate(wparam as u16, shift, control, face.as_ref())
+            };
+            if changed {
+                repaint_controls(ctx);
             }
-        }
-        if changed {
-            if child.has_combo_edit() {
-                child.list_selected = None;
-            }
-            child.edit_scroll_caret(face.as_ref());
-            repaint_controls(ctx);
         }
         return Ok(0);
     }
+
+    if matches!(
+        class,
+        Some(
+            ControlClass::ListView
+                | ControlClass::TrackBar
+                | ControlClass::Tab
+                | ControlClass::ListBox
+                | ControlClass::ComboBox
+                | ControlClass::Button
+        )
+    ) {
+        let previous = ctx.kernel.controls.focus;
+        ctx.kernel.controls.focus = hwnd;
+        let (shift, control) = edit_messages::modifiers(ctx.kernel);
+        let action = ctx.kernel.controls.key_down_with_modifiers(
+            wparam as u16,
+            shift,
+            control,
+            &ctx.kernel.gdi,
+        );
+        ctx.kernel.controls.focus = previous;
+        if let Some(action) = action {
+            if let Some(Some(msg)) = control_action_message(ctx, action) {
+                if ctx.kernel.posted_messages.len() < 256 {
+                    ctx.kernel.posted_messages.push_back(msg);
+                }
+            }
+            repaint_controls(ctx);
+        }
+    }
+    return Ok(0);
+}
+
+fn control_character(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u32, KernelError> {
+    if let Some(command) = match wparam {
+        3 => Some(0x301),
+        22 => Some(0x302),
+        24 => Some(0x300),
+        26 => Some(0x304),
+        _ => None,
+    } {
+        return control_message(ctx, hwnd, command, 0, 0);
+    }
+    let face =
+        pocket_kernel::text::selected(&ctx.kernel.gdi, ctx.kernel.controls.get(hwnd).unwrap().font);
+    let child = ctx.kernel.controls.get_mut(hwnd).unwrap();
+    if wparam == 1 {
+        child.edit.select(&child.text, 0, u32::MAX);
+        child.edit_scroll_caret(face.as_ref());
+        repaint_controls(ctx);
+        return Ok(0);
+    }
+    let mut changed = false;
+    if child.enabled && child.is_text_editable() {
+        if wparam == 8 {
+            changed = child.edit_delete(true, face.as_ref());
+        } else if matches!(wparam, 9 | 13) && child.style & 4 != 0 {
+            changed = child.edit.replace(
+                &mut child.text,
+                if wparam == 9 { "\t" } else { "\r\n" },
+                false,
+            );
+        } else if wparam >= 32 {
+            if let Some(ch) = char::from_u32(wparam) {
+                changed = child.edit.replace(&mut child.text, &ch.to_string(), false);
+            }
+        }
+    }
+    if changed {
+        if child.has_combo_edit() {
+            child.list_selected = None;
+        }
+        child.edit_scroll_caret(face.as_ref());
+        repaint_controls(ctx);
+    }
+    return Ok(0);
+}
+
+fn control_property(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+    wparam: u32,
+    lparam: u32,
+) -> Result<u32, KernelError> {
+    const WM_SETTEXT: u32 = 0x000C;
+    const WM_GETTEXT: u32 = 0x000D;
+    const WM_GETTEXTLENGTH: u32 = 0x000E;
     const WM_SETFONT: u32 = 0x0030;
     const BM_GETCHECK: u32 = 0x00F0;
     const BM_SETCHECK: u32 = 0x00F1;
@@ -1075,7 +1273,6 @@ pub(super) fn control_message(
     const EM_LINELENGTH: u32 = 0x00C1;
     const EM_REPLACESEL: u32 = 0x00C2;
     const EM_GETLINE: u32 = 0x00C4;
-    const ES_MULTILINE: u32 = 0x0004;
 
     if matches!(
         message,
@@ -1090,104 +1287,10 @@ pub(super) fn control_message(
     }
 
     match message {
-        0x300 | 0x301 | 0x302 | 0x303 => {
-            let Some(child) = ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
-            else {
-                return Ok(0);
-            };
-            let editable = child.enabled && child.style & 0x800 == 0;
-            let (start, end) = child.edit.range(&child.text);
-            if message == 0x300 && !editable {
-                return Ok(0);
-            }
-            let selected: Vec<_> = child
-                .text
-                .encode_utf16()
-                .skip(start as usize)
-                .take((end - start) as usize)
-                .collect();
-            if matches!(message, 0x300 | 0x301)
-                && !clipboard::copy_text(ctx, hwnd, &String::from_utf16_lossy(&selected))?
-            {
-                return Ok(0);
-            }
-            if message != 0x301 && editable {
-                let insertion = if message == 0x302 {
-                    if clipboard::busy(ctx)? {
-                        return Ok(0);
-                    }
-                    let Some(text) = clipboard::text(ctx)? else {
-                        return Ok(0);
-                    };
-                    text
-                } else {
-                    String::new()
-                };
-                if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
-                    if child.edit.replace(&mut child.text, &insertion, false) {
-                        repaint_controls(ctx);
-                    }
-                }
-            }
-            Ok(0)
-        }
-        EM_REPLACESEL => {
-            let text = if lparam != 0 {
-                String::from_utf16_lossy(&read_wstr(ctx, lparam, 0x100000)?)
-            } else {
-                String::new()
-            };
-            if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
-                let changed = child.edit.replace(&mut child.text, &text, false);
-                if wparam == 0 {
-                    child.edit.undo = None;
-                }
-                if changed {
-                    repaint_controls(ctx);
-                }
-            }
-            Ok(1)
-        }
-        WM_SETTEXT => {
-            let text = if lparam != 0 {
-                String::from_utf16_lossy(&read_wstr(ctx, lparam, 0x100000)?)
-                    .trim_end_matches('\0')
-                    .to_string()
-            } else {
-                String::new()
-            };
-            set_control_text(ctx, hwnd, &text);
-            if let Some(child) = ctx
-                .kernel
-                .controls
-                .get_mut(hwnd)
-                .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
-            {
-                child.edit.select(&child.text, 0, 0);
-            }
-            Ok(1)
-        }
-        WM_GETTEXT => {
-            let text = ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .map(|c| c.window_text().to_owned())
-                .unwrap_or_default();
-            if lparam == 0 || wparam == 0 {
-                return Ok(0);
-            }
-            let room = (wparam as usize).saturating_sub(1);
-            let units: Vec<u16> = text.encode_utf16().take(room).collect();
-            let mut bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
-            bytes.extend_from_slice(&[0u8, 0u8]);
-            let _ = ctx.cpu.write_mem(lparam, &bytes);
-            Ok(units.len() as u32)
-        }
+        0x300 | 0x301 | 0x302 | 0x303 => control_clipboard(ctx, hwnd, message),
+        EM_REPLACESEL => control_replace_selection(ctx, hwnd, wparam, lparam),
+        WM_SETTEXT => control_set_text(ctx, hwnd, lparam),
+        WM_GETTEXT => control_get_text(ctx, hwnd, wparam, lparam),
         WM_GETTEXTLENGTH => Ok(ctx
             .kernel
             .controls
@@ -1200,68 +1303,14 @@ pub(super) fn control_message(
             .get(hwnd)
             .map(|c| c.check_state())
             .unwrap_or(0)),
-        BM_SETCHECK => {
-            if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
-                let id = child.id;
-                child.set_check_state(wparam);
-                log::debug!("BM_SETCHECK(id={id}) -> checked={}", wparam != 0);
-                repaint_controls(ctx);
-            }
-            Ok(0)
-        }
+        BM_SETCHECK => control_set_check(ctx, hwnd, wparam),
         // MFC wraps WM_GETFONT in a CFont before reading LOGFONT. A NULL
         // result on CoPilot's list causes a fault at 0x4d7b4.
-        WM_SETFONT => {
-            if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
-                child.font = wparam;
-            }
-            ctx.kernel.controls.update_choice_fonts(&ctx.kernel.gdi);
-            Ok(0)
-        }
+        WM_SETFONT => control_set_font(ctx, hwnd, wparam),
         0x0031 => Ok(ctx.kernel.controls.get(hwnd).map(|c| c.font).unwrap_or(0)),
-        EM_SETSEL => {
-            if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
-                child.edit.select(&child.text, wparam, lparam);
-                repaint_controls(ctx);
-            }
-            Ok(0)
-        }
-        0xb0 => {
-            let (start, end) = ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .map(|c| c.edit.range(&c.text))
-                .unwrap_or_default();
-            if wparam != 0 {
-                ctx.cpu.write_mem(wparam, &start.to_le_bytes())?;
-            }
-            if lparam != 0 {
-                ctx.cpu.write_mem(lparam, &end.to_le_bytes())?;
-            }
-            Ok(if start > 0xffff || end > 0xffff {
-                u32::MAX
-            } else {
-                start | (end << 16)
-            })
-        }
-        0xc5 => {
-            if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
-                // CE limits differ from desktop Windows, including wParam=0.
-                let multiline = child.style & ES_MULTILINE != 0;
-                let maximum = if multiline { 0x7ffffffe } else { 0x7ffe };
-                child.edit.limit = if wparam == 0 {
-                    if multiline {
-                        0xffff
-                    } else {
-                        0x7ffe
-                    }
-                } else {
-                    wparam.min(maximum)
-                };
-            }
-            Ok(0)
-        }
+        EM_SETSEL => control_set_selection(ctx, hwnd, wparam, lparam),
+        0xb0 => control_get_selection(ctx, hwnd, wparam, lparam),
+        0xc5 => control_limit_text(ctx, hwnd, wparam),
         0xb8 => Ok(ctx
             .kernel
             .controls
@@ -1280,60 +1329,14 @@ pub(super) fn control_message(
             .get(hwnd)
             .map(|c| u32::from(c.edit.undo.is_some()))
             .unwrap_or(0)),
-        0xc7 | 0x304 => {
-            let changed = ctx
-                .kernel
-                .controls
-                .get_mut(hwnd)
-                .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
-                .is_some_and(|c| c.edit.undo(&mut c.text));
-            if changed {
-                repaint_controls(ctx);
-            }
-            Ok(u32::from(changed))
-        }
+        0xc7 | 0x304 => control_undo(ctx, hwnd),
         0xcd => {
             if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
                 child.edit.undo = None;
             }
             Ok(0)
         }
-        0xcb => {
-            if wparam > 1024 {
-                return Ok(0);
-            }
-            if !ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .is_some_and(|c| c.class == ControlClass::Edit && c.style & 4 != 0)
-            {
-                return Ok(0);
-            }
-            let bytes = if wparam == 0 {
-                Vec::new()
-            } else {
-                ctx.cpu.check_guest_access(lparam, wparam * 4, Prot::READ)?;
-                ctx.cpu.read_mem(lparam, wparam * 4)?
-            };
-            let stops: Vec<_> = bytes
-                .chunks_exact(4)
-                .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
-                .collect();
-            if stops.iter().any(|n| *n <= 0) || stops.windows(2).any(|pair| pair[0] >= pair[1]) {
-                return Ok(0);
-            }
-            if let Some(child) = ctx
-                .kernel
-                .controls
-                .get_mut(hwnd)
-                .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
-            {
-                child.edit.tab_stops = stops;
-                return Ok(1);
-            }
-            Ok(0)
-        }
+        0xcb => control_set_tab_stops(ctx, hwnd, wparam, lparam),
         0xd5 => Ok(ctx
             .kernel
             .controls
@@ -1345,6 +1348,247 @@ pub(super) fn control_message(
             Ok(0)
         }
     }
+}
+
+fn control_clipboard(ctx: &mut CallCtx<'_>, hwnd: u32, message: u32) -> Result<u32, KernelError> {
+    let Some(child) = ctx
+        .kernel
+        .controls
+        .get(hwnd)
+        .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
+    else {
+        return Ok(0);
+    };
+    let editable = child.enabled && child.style & 0x800 == 0;
+    let (start, end) = child.edit.range(&child.text);
+    if message == 0x300 && !editable {
+        return Ok(0);
+    }
+    let selected: Vec<_> = child
+        .text
+        .encode_utf16()
+        .skip(start as usize)
+        .take((end - start) as usize)
+        .collect();
+    if matches!(message, 0x300 | 0x301)
+        && !clipboard::copy_text(ctx, hwnd, &String::from_utf16_lossy(&selected))?
+    {
+        return Ok(0);
+    }
+    if message != 0x301 && editable {
+        let insertion = if message == 0x302 {
+            if clipboard::busy(ctx)? {
+                return Ok(0);
+            }
+            let Some(text) = clipboard::text(ctx)? else {
+                return Ok(0);
+            };
+            text
+        } else {
+            String::new()
+        };
+        if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
+            if child.edit.replace(&mut child.text, &insertion, false) {
+                repaint_controls(ctx);
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn control_replace_selection(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wparam: u32,
+    lparam: u32,
+) -> Result<u32, KernelError> {
+    let text = if lparam != 0 {
+        String::from_utf16_lossy(&read_wstr(ctx, lparam, 0x100000)?)
+    } else {
+        String::new()
+    };
+    if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
+        let changed = child.edit.replace(&mut child.text, &text, false);
+        if wparam == 0 {
+            child.edit.undo = None;
+        }
+        if changed {
+            repaint_controls(ctx);
+        }
+    }
+    Ok(1)
+}
+
+fn control_set_text(ctx: &mut CallCtx<'_>, hwnd: u32, lparam: u32) -> Result<u32, KernelError> {
+    let text = if lparam != 0 {
+        String::from_utf16_lossy(&read_wstr(ctx, lparam, 0x100000)?)
+            .trim_end_matches('\0')
+            .to_string()
+    } else {
+        String::new()
+    };
+    set_control_text(ctx, hwnd, &text);
+    if let Some(child) = ctx
+        .kernel
+        .controls
+        .get_mut(hwnd)
+        .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
+    {
+        child.edit.select(&child.text, 0, 0);
+    }
+    Ok(1)
+}
+
+fn control_get_text(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wparam: u32,
+    lparam: u32,
+) -> Result<u32, KernelError> {
+    let text = ctx
+        .kernel
+        .controls
+        .get(hwnd)
+        .map(|c| c.window_text().to_owned())
+        .unwrap_or_default();
+    if lparam == 0 || wparam == 0 {
+        return Ok(0);
+    }
+    let room = (wparam as usize).saturating_sub(1);
+    let units: Vec<u16> = text.encode_utf16().take(room).collect();
+    let mut bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+    bytes.extend_from_slice(&[0u8, 0u8]);
+    let _ = ctx.cpu.write_mem(lparam, &bytes);
+    Ok(units.len() as u32)
+}
+
+fn control_set_check(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u32, KernelError> {
+    if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
+        let id = child.id;
+        child.set_check_state(wparam);
+        log::debug!("BM_SETCHECK(id={id}) -> checked={}", wparam != 0);
+        repaint_controls(ctx);
+    }
+    Ok(0)
+}
+
+fn control_set_font(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u32, KernelError> {
+    if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
+        child.font = wparam;
+    }
+    ctx.kernel.controls.update_choice_fonts(&ctx.kernel.gdi);
+    Ok(0)
+}
+
+fn control_set_selection(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wparam: u32,
+    lparam: u32,
+) -> Result<u32, KernelError> {
+    if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
+        child.edit.select(&child.text, wparam, lparam);
+        repaint_controls(ctx);
+    }
+    Ok(0)
+}
+
+fn control_get_selection(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wparam: u32,
+    lparam: u32,
+) -> Result<u32, KernelError> {
+    let (start, end) = ctx
+        .kernel
+        .controls
+        .get(hwnd)
+        .map(|c| c.edit.range(&c.text))
+        .unwrap_or_default();
+    if wparam != 0 {
+        ctx.cpu.write_mem(wparam, &start.to_le_bytes())?;
+    }
+    if lparam != 0 {
+        ctx.cpu.write_mem(lparam, &end.to_le_bytes())?;
+    }
+    Ok(if start > 0xffff || end > 0xffff {
+        u32::MAX
+    } else {
+        start | (end << 16)
+    })
+}
+
+fn control_limit_text(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u32, KernelError> {
+    if let Some(child) = ctx.kernel.controls.get_mut(hwnd) {
+        // CE limits differ from desktop Windows, including wParam=0.
+        let multiline = child.style & 0x0004 != 0; // ES_MULTILINE
+        let maximum = if multiline { 0x7ffffffe } else { 0x7ffe };
+        child.edit.limit = if wparam == 0 {
+            if multiline {
+                0xffff
+            } else {
+                0x7ffe
+            }
+        } else {
+            wparam.min(maximum)
+        };
+    }
+    Ok(0)
+}
+
+fn control_undo(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<u32, KernelError> {
+    let changed = ctx
+        .kernel
+        .controls
+        .get_mut(hwnd)
+        .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
+        .is_some_and(|c| c.edit.undo(&mut c.text));
+    if changed {
+        repaint_controls(ctx);
+    }
+    Ok(u32::from(changed))
+}
+
+fn control_set_tab_stops(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    wparam: u32,
+    lparam: u32,
+) -> Result<u32, KernelError> {
+    if wparam > 1024 {
+        return Ok(0);
+    }
+    if !ctx
+        .kernel
+        .controls
+        .get(hwnd)
+        .is_some_and(|c| c.class == ControlClass::Edit && c.style & 4 != 0)
+    {
+        return Ok(0);
+    }
+    let bytes = if wparam == 0 {
+        Vec::new()
+    } else {
+        ctx.cpu.check_guest_access(lparam, wparam * 4, Prot::READ)?;
+        ctx.cpu.read_mem(lparam, wparam * 4)?
+    };
+    let stops: Vec<_> = bytes
+        .chunks_exact(4)
+        .map(|b| i32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    if stops.iter().any(|n| *n <= 0) || stops.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Ok(0);
+    }
+    if let Some(child) = ctx
+        .kernel
+        .controls
+        .get_mut(hwnd)
+        .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
+    {
+        child.edit.tab_stops = stops;
+        return Ok(1);
+    }
+    Ok(0)
 }
 
 /// A list view's click notifications borrow NMITEMACTIVATE only for the
