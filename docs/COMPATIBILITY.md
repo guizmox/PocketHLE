@@ -48,7 +48,7 @@ Other versions may need different settings.
 | Cops & Robbers (Glu Mobile/Superscape Russia) | Landscape | 640×480 | 0° | Default | — |
 | CrazyKart (int13) | Portrait | Auto | 90° CW | Default | — |
 | Cube 2004 (Aardappel) | Portrait | Auto | 0° | Default | Intel 2700G |
-| Cubis v1.11 (ARM) (FreshGames/Astraware) [★](#notes-on-specific-builds) | Portrait | 480×640 | TBD | Default | — |
+| Cubis v1.11 (ARM) (FreshGames/Astraware) [★](#notes-on-specific-builds) | Portrait | 480×640 | None | Default | — |
 | D3D Mobile Demos | Portrait | Auto | 0° | Default | — |
 | D3DM Drivers | Portrait | Auto | 0° | Default | — |
 | D3DMobile Doctor | Portrait | Auto | 0° | Default | — |
@@ -190,7 +190,7 @@ Use the package name when two editions share an executable. For desktop installe
 - **Asphalt 2 3D** (Motorola Q9, `Asphalt2_MOTO_Q9.exe`) uses **Landscape, 320×240** with **0°** rotation.
 - **Big Range Hunting 3D** (`Hunting3D.exe`) — Enable **Game Options → Controls → Smartphone keypad mapping**. Select **Landscape, 320×240** despite the portrait warning. Keep **0°** rotation and **Linear scanlines**, then restart the game. Try **10 FPS** if movement feels too fast. In the first tutorial, **15 FPS** and **30 FPS** gave nearly the same movement speed. The original device speed is unverified.
 - **Brothers in Arms 3D** — Enable **Game Options → Controls → Smartphone keypad mapping**, then restart the game.
-- **Cubis v1.11 (ARM)** — The default 5.2 check failed before the menu. The former 4.2 override passed that check with platform type `PocketPC`. The corrected 4.20 value and full gameplay need retesting.
+- **Cubis v1.11 (ARM)** — In **Game Options → Device Identity**, select **Automatic** (CE 3.0) or **4.20**. Both reached Arcade level 1 on Desktop. Default 5.2 exited before the menu.
 - **QEMU Linux** (`qemu.rar`) — On Desktop, select **Game Options → Controls → Control mode → Direct Keyboard** to type in the Linux shell. In **Game Options → Graphics**, select **Portrait** and set **Resolution** to **320×480**, then restart. Of the 11 resolutions available in the GUI, only **320×480** reached the Linux shell with this archive. **Auto (240×320)** crashes during startup. Long lines are clipped on the right.
 - **QEMU Windows 95** (`ppc_qemu_win95`) — On Desktop, select **Game Options → Controls → Control mode → Direct Keyboard** on the launcher entry and relaunch it to use the host keyboard in Windows 95 and at the DOS prompt. In **QEMU Launcher**, set **TB** to **32 MB** for faster startup. This controls QEMU’s translation cache. Leave the guest RAM unchanged.
 - **Retroficial** (ARM) — The launcher is in portrait. Select **Run demo** with either **PocketHAL** or **GAPI**. For the landscape animation, rotate the display **90° CW** while keeping the guest resolution on **Auto**.

@@ -886,6 +886,28 @@ fn selected_face_reports_substitution_with_bounded_output_and_keeps_requested_lo
 }
 
 #[test]
+fn pocket_pc_get_message_uses_the_reported_version_for_invalid_windows() {
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    for (major, expected) in [(3, u32::MAX), (4, 0)] {
+        kernel.pocketpc_version = Some((major, 0, 0));
+        assert_eq!(
+            api(
+                &mut cpu,
+                &mut kernel,
+                &mut dispatcher,
+                "GetMessageW",
+                &[0x1200, 0xdead100a, 0, 0]
+            ),
+            expected
+        );
+        assert_eq!(
+            api(&mut cpu, &mut kernel, &mut dispatcher, "GetLastError", &[]),
+            1400
+        );
+    }
+}
+
+#[test]
 fn filtered_get_message_rejects_retired_windows_without_consuming_or_fabricating_messages() {
     for (version, result) in [(3, u32::MAX), (4, 0), (5, 0), (6, 0)] {
         for (owner, control) in [(0, true), (1, true), (0, false), (1, false)] {

@@ -4209,7 +4209,7 @@ impl PocketLauncher {
                                     crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_version, Some(version), version.label());
                                 }
                             })
-                            .response.on_hover_text("Version reported to this application. Restart the application to apply.");
+                            .response.on_hover_text("Automatic uses the launch EXE target or falls back to 5.2. Restart the application to apply.");
                         ui.end_row();
                     }
                     ui.label("OEM model (readable text)");

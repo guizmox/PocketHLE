@@ -50,6 +50,7 @@ impl std::str::FromStr for Profile {
 /// choices separate from the profiles supported by the native image loader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PocketPcVersion {
+    Automatic,
     #[serde(rename = "2.11")]
     Ce211,
     #[serde(rename = "3.0")]
@@ -70,7 +71,8 @@ pub enum PocketPcVersion {
     Ce60,
 }
 impl PocketPcVersion {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
+        Self::Automatic,
         Self::Ce211,
         Self::Ce30,
         Self::Ce40,
@@ -83,6 +85,7 @@ impl PocketPcVersion {
     ];
     pub fn label(self) -> &'static str {
         match self {
+            Self::Automatic => "Automatic",
             Self::Ce211 => "2.11",
             Self::Ce30 => "3.0",
             Self::Ce40 => "4.0",
@@ -94,8 +97,9 @@ impl PocketPcVersion {
             Self::Ce60 => "6.0",
         }
     }
-    pub fn version(self) -> (u32, u32, u32) {
-        match self {
+    pub fn fixed_version(self) -> Option<(u32, u32, u32)> {
+        Some(match self {
+            Self::Automatic => return None,
             Self::Ce211 => (2, 11, 0),
             Self::Ce30 => (3, 0, 0),
             Self::Ce40 => (4, 0, 0),
@@ -105,7 +109,7 @@ impl PocketPcVersion {
             Self::Ce51 => (5, 1, 0),
             Self::Ce52 => pocket_kernel::DEFAULT_POCKET_PC_VERSION,
             Self::Ce60 => (6, 0, 0),
-        }
+        })
     }
 }
 

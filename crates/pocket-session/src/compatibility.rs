@@ -86,12 +86,10 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
                 format!("{:?}", game.settings.egl_surface_format),
             );
             // Keep the existing snapshot fingerprint for the default identity.
-            if let Some(version) = game
-                .settings
-                .pocketpc_version
-                .filter(|_| !game.is_windows_ce())
+            if let Some((major, minor, _)) =
+                pocket_library::analysis::pocketpc_version(game, &context.library, gizmondo)
             {
-                fields.insert("Reported OS version".into(), version.label().into());
+                fields.insert("Reported OS version".into(), format!("{major}.{minor}"));
             }
             fields.insert(
                 "GAPI columns".into(),
@@ -192,6 +190,19 @@ mod policy_tests {
             config: Default::default(),
         }
     }
+    #[test]
+    fn snapshots_compare_the_reported_version_not_the_selector() {
+        use pocket_library::windows_ce::PocketPcVersion;
+        let mut context = fixture();
+        let default = environment(&context, Engine::Arm);
+        context.game.settings.pocketpc_version = Some(PocketPcVersion::Automatic);
+        assert_eq!(environment(&context, Engine::Arm), default); // Missing EXE
+        context.game.settings.pocketpc_version = Some(PocketPcVersion::Ce420);
+        let manual = environment(&context, Engine::Arm);
+        assert_eq!(manual["Reported OS version"], "4.20");
+        assert!(validate(&default, &manual).is_err());
+    }
+
     #[test]
     fn experimental_vfp_snapshots_require_the_same_mode() {
         let standard = fixture();

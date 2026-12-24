@@ -2807,6 +2807,13 @@ fn right_button_routes_to_the_child_and_default_context_menu_uses_screen_coordin
     ] {
         ctx.cpu.write_reg(r, v).unwrap();
     }
+    // Before CE 4.20 the same release does not synthesize WM_CONTEXTMENU.
+    ctx.kernel.pocketpc_version = Some((4, 0, 0));
+    assert_eq!(
+        def_window_proc_w(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    ctx.kernel.pocketpc_version = Some((4, 20, 1081));
     assert_eq!(
         def_window_proc_w(&mut ctx).unwrap(),
         DispatchOutcome::JumpTo(0x3500)

@@ -65,14 +65,8 @@ impl<'a> Devices<'a> {
         ce_image: Option<&WindowsCeImage>,
         primary: bool,
     ) -> Result<(), SetupError> {
-        state.pocketpc_version = if self.gizmondo || self.game.is_windows_ce() {
-            None
-        } else {
-            self.game
-                .settings
-                .pocketpc_version
-                .map(|version| version.version())
-        };
+        state.pocketpc_version =
+            pocket_library::analysis::pocketpc_version(self.game, self.root, self.gizmondo);
         let config = self.config;
         if self.colors {
             state

@@ -5302,8 +5302,11 @@ mod tests {
         let mut settings: GameSettings = serde_json::from_value(saved).unwrap();
         assert!(settings.pocketpc_version.is_none());
         let old: windows_ce::PocketPcVersion = serde_json::from_str(r#""4.2""#).unwrap();
-        assert_eq!(old.version(), (4, 20, 1081));
-        assert_eq!(windows_ce::PocketPcVersion::Ce421.version(), (4, 21, 1088));
+        assert_eq!(old.fixed_version(), Some((4, 20, 1081)));
+        assert_eq!(
+            windows_ce::PocketPcVersion::Ce421.fixed_version(),
+            Some((4, 21, 1088))
+        );
         for version in windows_ce::PocketPcVersion::ALL {
             settings.pocketpc_version = Some(version);
             let value = serde_json::to_value(&settings).unwrap();

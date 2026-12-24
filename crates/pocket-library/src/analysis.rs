@@ -307,6 +307,32 @@ pub fn game_card_identity(game: &GameEntry, root: &std::path::Path) -> (bool, Op
     )
 }
 
+/// Shared by device setup and snapshot checks. Only Automatic consults the launch EXE.
+/// None preserves the kernel default, including for unknown or managed targets.
+pub fn pocketpc_version(
+    game: &GameEntry,
+    root: &std::path::Path,
+    gizmondo: bool,
+) -> Option<(u32, u32, u32)> {
+    use crate::windows_ce::PocketPcVersion;
+    if gizmondo || game.is_windows_ce() {
+        return None;
+    }
+    let choice = game.settings.pocketpc_version?;
+    if choice != PocketPcVersion::Automatic {
+        return choice.fixed_version();
+    }
+    // Launch variant selection can itself consult the graphics cache.
+    let path = game.launch_path(root);
+    let (major, minor) = graphics_cache()
+        .get(&path, read_graphics_module)?
+        .ce_target?;
+    PocketPcVersion::ALL
+        .into_iter()
+        .filter_map(PocketPcVersion::fixed_version)
+        .find(|&(a, b, _)| (a, b) == (major.into(), minor.into()))
+}
+
 /// A subsystem target identifies a family at best. CE 3.0 spans both Pocket PC releases.
 fn target_labels(version: (u16, u16)) -> Option<(&'static str, &'static str)> {
     Some(match version {
@@ -1078,15 +1104,31 @@ mod tests {
             const OPTIONAL: usize = 0x80 + 24;
             pe[OPTIONAL + 48..OPTIONAL + 52].copy_from_slice(&[major, 0, minor, 0]);
             std::fs::write(&path, &pe).unwrap();
+            use crate::windows_ce::PocketPcVersion;
+            game.settings.pocketpc_version = None;
+            assert_eq!(pocketpc_version(&game, root, false), None);
+            game.settings.pocketpc_version = Some(PocketPcVersion::Ce51);
+            assert_eq!(pocketpc_version(&game, root, false), Some((5, 1, 0)));
+            game.settings.pocketpc_version = Some(PocketPcVersion::Automatic);
+            assert_eq!(
+                pocketpc_version(&game, root, false).map(|(a, b, _)| (a, b)),
+                Some((major.into(), minor.into()))
+            );
+            assert_eq!(pocketpc_version(&game, root, true), None);
             assert_eq!(game_card_display(&game, root, false).target, Some(expected));
             assert_eq!(game_card_display(&game, root, true).target, None);
             assert!(analyze_game(&game, root)
                 .executable
                 .contains(&("PE target".into(), format!("Windows CE {major}.{minor}"))));
+            pe[OPTIONAL + 48] = 9;
+            std::fs::write(&path, [&pe[..], &[0]].concat()).unwrap();
+            assert_eq!(pocketpc_version(&game, root, false), None);
+            pe[OPTIONAL + 48] = major;
             // A CLR directory prevents a managed image being labelled from its native stub.
             pe[OPTIONAL + 208..OPTIONAL + 216].copy_from_slice(&[0, 16, 0, 0, 72, 0, 0, 0]);
-            pe.push(0);
+            pe.extend([0, 0]);
             std::fs::write(&path, pe).unwrap();
+            assert_eq!(pocketpc_version(&game, root, false), None);
             assert_eq!(game_card_display(&game, root, false).target, None);
         }
     }

@@ -234,7 +234,8 @@ class GameSettingsActivity : HostKeyActivity() {
                     entryValues = arrayOf("default", *versions)
                     value = current.pocketpcVersion ?: "default"
                     summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
-                        "${it.entry} · Reported to this application at the next launch."
+                        if (it.value == "Automatic") "Automatic · Uses the launch EXE target or 5.2 at next launch."
+                        else "${it.entry} · Reported to this application at the next launch."
                     }
                     setOnPreferenceChangeListener { _, selected ->
                         val previous = current

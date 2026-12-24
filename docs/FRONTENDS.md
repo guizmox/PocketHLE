@@ -327,8 +327,9 @@ Pocket PC tiles show the native launch EXE’s subsystem target. **CE 3.0**
 covers Pocket PC 2000 and 2002. **WM** abbreviates Windows Mobile, and **WM 6.x**
 covers several releases. These labels suggest a generation, not a tested OS.
 **Information** lists the exact PE target and any retained CAB minimum and
-maximum separately, even for existing installs. Missing manifests, managed
-stubs and unknown versions never trigger a profile change.
+maximum separately, even for existing installs. Only **Automatic** uses the EXE
+target for the reported version. Managed stubs and unknown targets fall
+back to 5.2.
 
 Android refreshes the catalogue in the background. Platform tabs filter the
 loaded catalogue, and unchanged cards reuse their artwork and metadata.

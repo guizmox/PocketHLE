@@ -203,7 +203,7 @@ per step. Native WordPad uses the focus notifications to own its temporary text
 buffer and acceptance to apply font/size to the selected document text.
 
 Desktop secondary-button input retains native WM_RBUTTONDOWN/WM_RBUTTONUP
-semantics, button masks, client coordinates and process ownership. On CE 4.2+
+semantics, button masks, client coordinates and process ownership. On CE 4.20+
 DefWindowProc converts an unhandled right-button release to WM_CONTEXTMENU in
 screen coordinates and forwards unhandled child context messages to the parent.
 HLE list views select on right-button down without arming a left click. Their
