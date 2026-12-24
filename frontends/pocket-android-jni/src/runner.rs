@@ -124,7 +124,7 @@ pub(crate) struct SessionState {
     sync_listing: Mutex<Option<std::sync::mpsc::Receiver<String>>>,
     visual: pocket_session::visual::VisualState,
     user_stop: Arc<AtomicBool>,
-    session_error: Arc<Mutex<Option<String>>>,
+    session_error: pocket_session::SessionFailure,
     restore_requested: AtomicBool,
     #[cfg(feature = "unicorn")]
     preparation: Mutex<Option<pocket_session::snapshot::Preparation>>,
@@ -171,7 +171,7 @@ impl SessionState {
     fn new() -> Self {
         Self {
             user_stop: Arc::new(AtomicBool::new(false)),
-            session_error: Arc::new(Mutex::new(None)),
+            session_error: Default::default(),
             restore_requested: AtomicBool::new(false),
             #[cfg(feature = "unicorn")]
             preparation: Default::default(),
@@ -574,8 +574,7 @@ fn run_game_to_completion(
                     state.latest_frame.lock().unwrap().take();
                     state.presentation_stats.lock().unwrap().take();
                     state.audio.lock().unwrap().take();
-                    state.session_error.lock().unwrap().take();
-                    state.stop_all.store(false, Ordering::Release);
+                    state.session_error.reset_after_join(&state.stop_all);
                     continue;
                 }
                 Err(error) => {
@@ -586,13 +585,15 @@ fn run_game_to_completion(
                 }
             }
         }
-        let peer_error = state.session_error.lock().unwrap().clone();
+        let session_error = state
+            .session_error
+            .diagnostic(hook.runtime_error.as_deref());
         let diagnostic = pocket_library::session_diagnostic::classify(
             state.user_stop.load(Ordering::Acquire),
             hook.started,
             code,
             hook.startup_exit,
-            hook.runtime_error.as_deref().or(peer_error.as_deref()),
+            session_error.as_deref(),
             &summary,
             log,
         );

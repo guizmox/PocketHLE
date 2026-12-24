@@ -192,6 +192,16 @@ ownership. Transfer [pending replies](../crates/pocket-session/src/snapshot/repl
 to the writer only after capture succeeds. Report interrupted or conflicting
 requests explicitly.
 
+Keep shared session rules in `pocket-session`. Frontends cannot depend on one
+another. Each GUI's `unicorn` feature must enable `pocket-session/snapshots`
+independently. Run `python3 tools/check-workspace.py` and
+`python3 tools/tests/test_quality_checks.py` when changing the feature graph.
+
+Use [SessionFailure](../crates/pocket-session/src/control.rs) to publish the
+first failure before signalling a stop. A local error takes precedence in
+that process's diagnostic. A user stop alone has no error. Reset the shared
+cause and stop flag only after every worker from the old session has joined.
+
 Keep [input routing](../crates/pocket-session/src/input/routing.rs) per process.
 Offer the physical key to the media player before phone conversion, including
 releases after playback ends. Pass every Geofence event to the guest. Desktop

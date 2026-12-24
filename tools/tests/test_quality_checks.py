@@ -105,6 +105,43 @@ class WorkspaceTests(TemporaryCase):
         graph["desktop"] = set()
         self.assertEqual(len(check(graph, {"desktop"})), 2)
 
+    def test_frontends_share_libraries_without_importing_one_another(self):
+        check = workspace["check_boundaries"]
+        graph = {"desktop": {"session"}, "android": {"session"}, "session": set()}
+        apps = {"desktop", "android"}
+        self.assertEqual(check(graph, apps), [])
+        graph["desktop"].add("android")
+        self.assertEqual(check(graph, apps), ["Forbidden dependency: desktop -> android"])
+        graph["desktop"].remove("android")
+        graph["session"].add("android")
+        self.assertIn("Forbidden dependency: desktop -> session -> android", check(graph, apps))
+
+    def test_each_gui_enables_snapshots_independently(self):
+        check = workspace["check_session_contract"]
+        for gui in ("pocket-desktop", "pocket-android-jni"):
+            with self.subTest(gui=gui):
+                features = {"unicorn": ["engine"], "engine": ["unicorn", "pocket-session/snapshots"]}
+                packages = [{"name": gui, "features": features}]
+                graph = {gui: {"pocket-session"}}
+                self.assertEqual(check(graph, packages), [])
+                features["engine"].remove("pocket-session/snapshots")
+                self.assertEqual(check(graph, packages), [f"{gui}/unicorn must enable pocket-session/snapshots"])
+                graph[gui].clear()
+                self.assertEqual(check(graph, packages), [f"{gui} must depend directly on pocket-session"])
+
+    def test_snapshot_feature_requires_the_native_engine(self):
+        check = workspace["check_session_contract"]
+        features = {"snapshots": ["unicorn"], "unicorn": ["pocket-core/unicorn"]}
+        packages = [{"name": "pocket-session", "features": features}]
+        graph = {"pocket-session": {"pocket-core"}}
+        self.assertEqual(check(graph, packages), [])
+        for name in features:
+            with self.subTest(name=name):
+                saved = features[name]
+                features[name] = []
+                self.assertEqual(len(check(graph, packages)), 1)
+                features[name] = saved
+
     def test_record_contract(self):
         source = """pub struct KernelSnapshot {
     0x0101, 2 => heap: Heap, decode = heap::read;

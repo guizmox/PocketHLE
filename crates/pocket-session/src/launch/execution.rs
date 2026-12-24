@@ -1,11 +1,9 @@
 //! Native execution and exit reporting. Frontends own the final image delivery.
 use super::NativeLaunch;
+use crate::SessionFailure;
 use pocket_core::{kernel::FrameHook, winceapi::startup_trace::Capture, Emulator};
 use pocket_library::session_diagnostic::{ExitPhase, STARTUP_DIAGNOSTIC_WINDOW};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex,
-};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 pub enum EntryPoint {
@@ -54,7 +52,7 @@ impl RunReport {
         &self,
         emu: &mut Emulator,
         runtime_error: &mut Option<String>,
-        session_error: &Mutex<Option<String>>,
+        session_error: &SessionFailure,
         stop: &AtomicBool,
         lines: &mut Vec<String>,
     ) {
@@ -62,11 +60,7 @@ impl RunReport {
             *runtime_error = Some(error.clone());
         }
         if let Some(error) = runtime_error.as_ref() {
-            session_error
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_or_insert_with(|| error.clone());
-            stop.store(true, Ordering::Release);
+            session_error.signal(stop, error.clone());
         }
         lines.push(match &self.error {
             None => "Emulator exited cleanly.".into(),
@@ -175,12 +169,51 @@ mod tests {
             error: Some("second".into()),
             history: None,
         };
-        let first = Mutex::new(Some("first".to_owned()));
+        let first = SessionFailure::default();
+        first.signal(&AtomicBool::new(false), "first".into());
         let mut local = None;
         let stop = AtomicBool::new(false);
         report.stop(&mut emu, &mut local, &first, &stop, &mut Vec::new());
-        assert!(stop.load(Ordering::Acquire));
+        assert!(stop.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(local.as_deref(), Some("second"));
-        assert_eq!(first.into_inner().unwrap().as_deref(), Some("first"));
+        assert_eq!(first.first().as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn report_preserves_callback_failure_on_clean_exit() {
+        let report = RunReport {
+            elapsed: Duration::ZERO,
+            error: None,
+            history: None,
+        };
+        let mut local = Some("frame read".to_string());
+        let session = crate::Control::default();
+        report.stop(
+            &mut Emulator::with_stub_cpu(),
+            &mut local,
+            &session.error,
+            &session.stop,
+            &mut vec![],
+        );
+        assert!(session.stop.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(session.error.first(), local);
+    }
+    #[test]
+    fn clean_report_leaves_siblings_running() {
+        let report = RunReport {
+            elapsed: Duration::ZERO,
+            error: None,
+            history: None,
+        };
+        let session = crate::Control::default();
+        report.stop(
+            &mut Emulator::with_stub_cpu(),
+            &mut None,
+            &session.error,
+            &session.stop,
+            &mut vec![],
+        );
+        assert!(!session.stop.load(std::sync::atomic::Ordering::Acquire));
+        assert!(session.error.first().is_none());
     }
 }

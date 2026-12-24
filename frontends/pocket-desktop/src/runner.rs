@@ -281,17 +281,13 @@ impl Runner {
                 &mut hook,
             )
         });
-        let session_error = hook
-            .session_error
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
+        let session_error = hook.session_error.diagnostic(hook.runtime_error.as_deref());
         let diagnostic = pocket_library::session_diagnostic::classify(
             hook.stopped_by_user || hook.user_stop.load(Ordering::Acquire),
             hook.started,
             code,
             hook.startup_exit,
-            hook.runtime_error.as_deref().or(session_error.as_deref()),
+            session_error.as_deref(),
             &outcome.summary,
             log,
         );
@@ -859,7 +855,7 @@ struct RunHook {
     stopped_by_user: bool,
     restoring: bool,
     user_stop: Arc<AtomicBool>,
-    session_error: Arc<Mutex<Option<String>>>,
+    session_error: pocket_session::SessionFailure,
     launch_context: Option<LaunchContext>,
     ce_environment: Option<pocket_session::ce::Environment>,
     controls: SessionInput,
@@ -1125,7 +1121,7 @@ impl RunHook {
             stopped_by_user: false,
             restoring: false,
             user_stop: Arc::new(AtomicBool::new(false)),
-            session_error: Arc::new(Mutex::new(None)),
+            session_error: Default::default(),
             launch_context: None,
             ce_environment: None,
             controls: SessionInput::default(),
@@ -1642,13 +1638,14 @@ mod launcher_return_tests {
     fn peer_failure_cancellation_is_not_a_user_stop() {
         let parent = RunHook::new(None, None);
         let mut child = parent.child_hook();
-        *parent.session_error.lock().unwrap() = Some("CPU exception".into());
-        parent.stop_all.store(true, Ordering::Release);
+        parent
+            .session_error
+            .signal(&parent.stop_all, "CPU exception".into());
         assert!(child.drain_input(&mut std::collections::VecDeque::new()));
         assert!(!child.stopped_by_user);
         assert!(!child.user_stop.load(Ordering::Acquire));
         assert_eq!(
-            child.session_error.lock().unwrap().as_deref(),
+            child.session_error.first().as_deref(),
             Some("CPU exception")
         );
     }

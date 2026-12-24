@@ -43,9 +43,8 @@ def dependencies(packages):
 def check_boundaries(graph, frontends):
     errors = []
     for name in sorted(graph):
-        if name in frontends:
-            continue
-        forbidden = set(frontends)
+        # A frontend may use shared crates but never another frontend.
+        forbidden = set(frontends) - {name}
         if name == "pocket-snapshot":
             forbidden.update({"pocket-kernel", "pocket-gles", "pocket-library"})
         if name == "pocket-gles":
@@ -63,6 +62,38 @@ def check_boundaries(graph, frontends):
                 errors.append("Forbidden dependency: " + " -> ".join(chain))
                 continue
             pending.extend(chain + (dep,) for dep in sorted(graph[node]))
+    return errors
+
+
+def enabled_features(features, root):
+    """Expand local Cargo feature aliases, including cycles."""
+    seen = set()
+    pending = [root]
+    while pending:
+        feature = pending.pop()
+        if feature not in seen:
+            seen.add(feature)
+            pending.extend(features.get(feature, ()))
+    return seen
+
+
+def check_session_contract(graph, packages):
+    """Keep the native session engine available in each standalone GUI build."""
+    errors = []
+    features = {package["name"]: package.get("features", {}) for package in packages}
+    for gui in ("pocket-android-jni", "pocket-desktop"):
+        if gui not in graph:
+            continue
+        if "pocket-session" not in graph[gui]:
+            errors.append(f"{gui} must depend directly on pocket-session")
+        elif "pocket-session/snapshots" not in enabled_features(features[gui], "unicorn"):
+            errors.append(f"{gui}/unicorn must enable pocket-session/snapshots")
+    if "pocket-session" in graph:
+        session = features["pocket-session"]
+        if "unicorn" not in enabled_features(session, "snapshots"):
+            errors.append("pocket-session/snapshots must enable unicorn")
+        if "pocket-core/unicorn" not in enabled_features(session, "unicorn"):
+            errors.append("pocket-session/unicorn must enable pocket-core/unicorn")
     return errors
 
 
@@ -102,6 +133,7 @@ def check(root, data):
             errors.append(f"Cargo.lock is missing {name} {expected['version']}")
     graph = dependencies(packages)
     errors.extend(check_boundaries(graph, frontends))
+    errors.extend(check_session_contract(graph, packages))
     return graph, errors
 
 

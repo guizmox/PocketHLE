@@ -724,12 +724,7 @@ pub(super) fn run(mut emu: Emulator, mut config: Config) -> Result<()> {
     }
     flush?;
     result?;
-    let error = shared
-        .control
-        .error
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    if let Some(error) = error.as_ref() {
+    if let Some(error) = shared.control.error.first() {
         anyhow::bail!("CE session failed: {error}");
     }
     if code == 0 {
