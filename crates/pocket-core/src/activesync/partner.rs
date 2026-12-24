@@ -284,11 +284,8 @@ impl Device {
                             }
                         }
                     } else if exe.eq_ignore_ascii_case("rnaapp.exe") && server.is_some() {
-                        let hwnd = *s
-                            .window_procs
-                            .keys()
-                            .next()
-                            .context("Missing replication window")?;
+                        let hwnd = service_window(s, "ReplLog")
+                            .context("Missing or ambiguous replication window")?;
                         s.posted_messages
                             .push_back((hwnd, RAS_CONNECTION, 1, record));
                         true

@@ -21,6 +21,22 @@ const SERVER: &str = r"\Windows\rapisrv.exe";
 const CHUNK: usize = 16384;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+// A process may also own dialogs. Never deliver a protocol message to
+// an unrelated window or choose between duplicate service windows.
+fn service_window(state: &KernelState, class: &str) -> Option<u32> {
+    let mut windows = state.window_procs.iter().filter_map(|(&hwnd, &proc)| {
+        (hwnd != 0
+            && proc != 0
+            && state
+                .window_classes
+                .get(&hwnd)
+                .is_some_and(|name| name.eq_ignore_ascii_case(class)))
+        .then_some(hwnd)
+    });
+    let hwnd = windows.next()?;
+    windows.next().is_none().then_some(hwnd)
+}
+
 /// Created and dropped on the service thread. No guest pointers leave it.
 pub type ProcessView = Box<dyn FnMut(&mut KernelState) -> Result<()> + Send>;
 
@@ -156,9 +172,10 @@ impl Device {
                     let _ = tx.send(None);
                 }
             }
-            if let Some(hwnd) = s.window_procs.keys().next() {
-                if let Some(addr) = peer.take() {
-                    s.posted_messages.push_back((*hwnd, 74, 0, addr));
+            if let Some(addr) = peer {
+                if let Some(hwnd) = service_window(s, "RapiSrv") {
+                    s.posted_messages.push_back((hwnd, 74, 0, addr));
+                    peer = None;
                 }
             }
             FrameAction::Continue

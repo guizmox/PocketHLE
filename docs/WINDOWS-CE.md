@@ -98,7 +98,13 @@ filesystem. Large folders show a scrollbar within the work area.
 Some CE images use the compact Explorer taskbar with one full-width button.
 Use the stacked-windows icon at the far right to switch to another application.
 
-Internet Explorer and Help use the image's MSHTML/URLMON DLLs.
+On CE 2.11 and 3, start Explorer first and open Pocket Internet Explorer
+from the guest shell. The launcher can exit without a window if the shell
+service is absent. The native shell and browser need intact COM servers
+and registry data. Creating a missing Desktop folder alone cannot repair
+an incomplete extraction.
+
+On later images, Internet Explorer and Help can use MSHTML/URLMON.
 The recorded CE6 test renders `file:///Windows/about.htm` with its
 logo, background and script output. WordPad saves to the private overlay.
 Native media playback uses the shared decoder and needs a build with

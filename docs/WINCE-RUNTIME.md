@@ -329,8 +329,9 @@ created by that name or its atom. An unreadable pointer cannot select it.
 Unknown class names still fail with `ERROR_CANNOT_FIND_WND_CLASS` (1407),
 including optional tooltip classes requested by MSHTML.
 
-Explorer registers the device desktop HWND. Shell execution resolves image
-shortcuts, icons and file associations through the device VFS/registry.
+A shell may register its desktop HWND or create an ordinary desktop window.
+Shell execution resolves image shortcuts, icons and file associations through
+the device VFS/registry.
 Folder requests can use the same-process SHEL API set. Slot 9 uses the
 provider's registered signature width to select its argument layout.
 Fallback folder launch uses the image's Explorer executable.
@@ -432,6 +433,11 @@ the caller's UTF-16 path and flags, invokes the registered method on the
 provider's message pump, and returns the guest result. A checkpoint can be
 captured after the call completes. Other PSL methods require their own
 marshalling contracts. [Native AFD and NE2000 test paths](../repro/ce-network/REPRODUCTION.md)
+
+Local ActSync targets a single guest window with a nonzero procedure in the
+owning process. Connection and dialog notifications use the `ReplLog` class.
+The CE 6 peer descriptor goes to `RapiSrv` once its window is ready.
+Missing or ambiguous recipients never redirect messages to other windows.
 
 Device notifications reuse process launch and named events. The virtual
 RTC changes a shared UTC offset. Local time and time-zone queries use the

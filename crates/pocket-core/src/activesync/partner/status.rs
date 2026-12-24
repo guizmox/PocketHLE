@@ -112,11 +112,7 @@ impl Channel {
     pub(super) fn poll(&mut self, state: &mut KernelState) -> Result<bool> {
         if !self.opened && self.ui.state().phase != Phase::Idle {
             // Same activation request as a second invocation of repllog.
-            if let Some((&hwnd, _)) = state
-                .window_classes
-                .iter()
-                .find(|(_, name)| name.eq_ignore_ascii_case("ReplLog"))
-            {
+            if let Some(hwnd) = service_window(state, "ReplLog") {
                 state.posted_messages.push_back((hwnd, 0x400 + 113, 1, 0));
                 self.opened = true;
             }
@@ -224,7 +220,18 @@ mod tests {
         ui.begin().complete(true);
         channel.poll(state)?;
         assert!(!channel.opened);
-        state.window_classes.insert(42, "ReplLog".into());
+        state.window_classes.insert(1, "#32770".into());
+        state.window_procs.insert(1, 123);
+        state.window_classes.insert(42, "REPLLOG".into());
+        channel.poll(state)?;
+        assert!(!channel.opened);
+        state.window_procs.insert(42, 456);
+        state.window_classes.insert(43, "ReplLog".into());
+        state.window_procs.insert(43, 789);
+        channel.poll(state)?;
+        assert!(!channel.opened);
+        state.window_classes.insert(43, "RapiSrv".into());
+        assert_eq!(service_window(state, "RapiSrv"), Some(43));
         channel.poll(state)?;
         channel.poll(state)?;
         assert_eq!(
