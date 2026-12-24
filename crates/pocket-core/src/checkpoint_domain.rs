@@ -168,6 +168,15 @@ impl<T> Participant<T> {
         &self,
         capture: impl FnOnce(CheckpointTime) -> Result<T, String>,
     ) -> Result<Option<Vec<(u32, T)>>, String> {
+        self.capture_with_role(|time, _| capture(time))
+    }
+
+    /// The request elects one owner of shared device state. Pending UI
+    /// replies on another process must not change this election.
+    pub fn capture_with_role(
+        &self,
+        capture: impl FnOnce(CheckpointTime, bool) -> Result<T, String>,
+    ) -> Result<Option<Vec<(u32, T)>>, String> {
         let inner = &self.domain.0;
         let mut state = inner
             .state
@@ -184,6 +193,7 @@ impl<T> Participant<T> {
             request.time = Some(CheckpointTime::now());
         }
         let epoch = request.epoch;
+        let leader = request.leader == self.pid;
         inner.changed.notify_all();
         loop {
             let request = state
@@ -218,8 +228,9 @@ impl<T> Participant<T> {
                 .and_then(|request| request.time)
                 .ok_or("missing common checkpoint epoch")?;
             drop(state);
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture(at)))
-                .unwrap_or_else(|_| Err("process checkpoint capture panicked".into()));
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture(at, leader)))
+                    .unwrap_or_else(|_| Err("process checkpoint capture panicked".into()));
             state = inner
                 .state
                 .lock()
@@ -259,7 +270,7 @@ impl<T> Participant<T> {
             Err(error.clone())
         } else if request.completed != request.members {
             Err("incomplete device checkpoint".into())
-        } else if request.leader == self.pid {
+        } else if leader {
             Ok(Some(
                 std::mem::take(&mut request.values).into_iter().collect(),
             ))
@@ -370,5 +381,58 @@ mod tests {
         drop(guard);
         worker.join().unwrap();
         assert!(!result.unwrap());
+    }
+
+    #[test]
+    fn only_the_elected_owner_captures_shared_state_even_when_the_child_leads() {
+        let domain = CheckpointDomain::default();
+        let parent = domain.register(1).unwrap();
+        let child = domain.register(2).unwrap();
+        for owner in [2, 1] {
+            domain
+                .request(owner, [1, 2], Duration::from_secs(2))
+                .unwrap();
+            std::thread::scope(|scope| {
+                let remote = scope.spawn(|| child.capture_with_role(|_, leader| Ok(leader)));
+                let local = parent.capture_with_role(|_, leader| Ok(leader)).unwrap();
+                let remote = remote.join().unwrap().unwrap();
+                assert_eq!(local.is_some(), owner == 1);
+                assert_eq!(remote.is_some(), owner == 2);
+                assert_eq!(
+                    local.or(remote).unwrap(),
+                    [(1, owner == 1), (2, owner == 2)]
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn participant_exit_cancels_the_round_and_releases_the_next_capture() {
+        let domain = CheckpointDomain::<u32>::default();
+        let parent = domain.register(1).unwrap();
+        let child = domain.register(2).unwrap();
+        domain.request(1, [1, 2], Duration::from_secs(2)).unwrap();
+        drop(child);
+        let failure = parent.capture(|_| Ok(0)).unwrap_err();
+        assert!(failure.contains("process exited"));
+        domain.request(1, [1], Duration::from_secs(2)).unwrap();
+        assert_eq!(parent.capture(|_| Ok(7)).unwrap(), Some(vec![(1, 7)]));
+    }
+
+    #[test]
+    fn a_second_request_cannot_replace_the_elected_owner() {
+        let domain = CheckpointDomain::default();
+        let parent = domain.register(1).unwrap();
+        let child = domain.register(2).unwrap();
+        domain.request(1, [1, 2], Duration::from_secs(2)).unwrap();
+        assert!(domain.request(2, [1, 2], Duration::from_secs(2)).is_err());
+        std::thread::scope(|scope| {
+            let remote = scope.spawn(|| child.capture_with_role(|_, leader| Ok(leader)));
+            assert_eq!(
+                parent.capture_with_role(|_, leader| Ok(leader)).unwrap(),
+                Some(vec![(1, true), (2, false)])
+            );
+            assert!(remote.join().unwrap().unwrap().is_none());
+        });
     }
 }

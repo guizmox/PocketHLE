@@ -66,28 +66,3 @@ impl Host for RunHook {
         self.control().fail(error);
     }
 }
-impl RunHook {
-    pub(super) fn restore_checkpoint(
-        &mut self,
-        emulator: &mut pocket_core::Emulator,
-        saved: pocket_core::SessionSnapshot,
-    ) -> anyhow::Result<pocket_core::RestoredSession> {
-        snapshot::restore(self, emulator, saved)
-    }
-    pub(super) fn capture_checkpoint(
-        &mut self,
-        cpu: &mut dyn pocket_core::cpu::Cpu,
-        process: &mut pocket_core::kernel::Process,
-        point: pocket_core::kernel::ResumePoint,
-    ) {
-        snapshot::capture(self, cpu, process, point, None);
-    }
-    pub(super) fn run_suspended_child(
-        &mut self,
-        cpu: &mut dyn pocket_core::cpu::Cpu,
-        process: &mut pocket_core::kernel::Process,
-        point: pocket_core::kernel::ResumePoint,
-    ) {
-        snapshot::wait_for_child(self, cpu, process, point);
-    }
-}

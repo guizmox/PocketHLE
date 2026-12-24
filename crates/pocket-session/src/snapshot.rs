@@ -1,10 +1,16 @@
 //! One capture, storage, process-rendezvous and cold-restore path for all GUIs.
 use crate::{Control, LaunchContext};
 mod archive;
+mod capture;
+mod process;
+mod replies;
 pub use archive::{
     prepare, prepare_async, queue_managed_captures, Preparation, PreparedRestore, RestoreTarget,
 };
-use archive::{write_checkpoint, Archive};
+pub use capture::{capture, on_checkpoint};
+pub use process::{ProcessSnapshots, Reply};
+use replies::Replies;
+
 use pocket_core::{
     cpu::Cpu,
     kernel::{
@@ -15,73 +21,9 @@ use pocket_core::{
 };
 use std::{
     path::PathBuf,
-    sync::{atomic::Ordering, mpsc::Sender, Arc},
+    sync::{atomic::Ordering, Arc},
     time::Duration,
 };
-
-pub type Reply = Sender<Result<u64, String>>;
-#[derive(Default)]
-pub struct ProcessSnapshots {
-    pub domain: pocket_core::checkpoint_domain::CheckpointDomain<pocket_core::ProcessCheckpoint>,
-    pub participant:
-        Option<pocket_core::checkpoint_domain::Participant<pocket_core::ProcessCheckpoint>>,
-    pub restore_group: Option<Arc<DeviceRestoreGroup>>,
-    pub restore: Option<SessionSnapshot>,
-    pub launch_config: Option<pocket_library::LauncherConfig>,
-    experimental_vfp: Option<bool>,
-    pub managed_restore: Option<pocket_netcf::snapshot::ManagedSnapshot>,
-    pub requests: Vec<Reply>,
-    pub synchronous_launch: bool,
-}
-impl ProcessSnapshots {
-    pub fn program_path(&self) -> Option<&str> {
-        self.restore
-            .as_ref()
-            .map(SessionSnapshot::program_path)
-            .or_else(|| self.managed_restore.as_ref().map(|s| s.program_path()))
-    }
-    /// Each process in a session must use the VFP mode selected at launch.
-    pub fn pin_vfp_mode(&mut self, config: &mut pocket_library::LauncherConfig) {
-        config.experimental_vfp = *self.experimental_vfp.get_or_insert(config.experimental_vfp);
-    }
-
-    pub fn child(&self) -> Self {
-        let mut child = Self::default();
-        child.domain = self.domain.clone();
-        child.launch_config = self.launch_config.clone();
-        child.experimental_vfp = self.experimental_vfp;
-        child
-    }
-    pub fn requested(&self, pid: u32, active: bool) -> bool {
-        self.synchronous_launch
-            || self.domain.requested(pid)
-            || (active && !self.requests.is_empty())
-    }
-    pub fn request(&mut self, pid: u32, state: &pocket_core::kernel::KernelState) {
-        if self.requests.is_empty() || self.domain.requested(pid) {
-            return;
-        }
-        let processes = state.object_handles.checkpoint_process_ids();
-        if processes.len() > 1 || pid != 1 {
-            if let Err(error) = self.domain.request(pid, processes, Duration::from_secs(10)) {
-                for reply in self.requests.drain(..) {
-                    let _ = reply.send(Err(error.clone()));
-                }
-            }
-        }
-    }
-    pub fn register(&mut self, pid: u32) -> Result<(), String> {
-        self.participant = Some(self.domain.register(pid)?);
-        Ok(())
-    }
-}
-impl Drop for ProcessSnapshots {
-    fn drop(&mut self) {
-        for reply in self.requests.drain(..) {
-            let _ = reply.send(Err("Snapshot capture was interrupted".into()));
-        }
-    }
-}
 
 pub struct Child {
     pub context: LaunchContext,
@@ -120,6 +62,32 @@ pub fn spawn_job<T: Send + 'static>(
         crate::launch::child::Clock::Inherit,
         run,
     )
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    Restore(String),
+    Register(String),
+}
+
+/// Register only after restoration, which can replace the initial process ID.
+pub fn start(
+    host: &mut impl Host,
+    emulator: &mut Emulator,
+) -> Result<(u32, Option<RestoredSession>), StartError> {
+    let saved = host.snapshots().restore.take();
+    let restored = saved
+        .map(|snapshot| restore(host, emulator, snapshot))
+        .transpose()
+        .map_err(|error| StartError::Restore(format!("{error:#}")))?;
+    let process = emulator
+        .process()
+        .ok_or_else(|| StartError::Register("No loaded guest process".into()))?;
+    let pid = process.state.object_handles.process_id();
+    host.snapshots()
+        .register(pid)
+        .map_err(StartError::Register)?;
+    Ok((pid, restored))
 }
 
 pub fn restore(
@@ -180,77 +148,6 @@ pub fn restore(
     match host.snapshots().restore_group.as_ref() {
         Some(group) => group.restore_process(emulator, saved),
         None => emulator.restore_snapshot(saved),
-    }
-}
-
-pub fn capture(
-    host: &mut impl Host,
-    cpu: &mut dyn pocket_core::cpu::Cpu,
-    process: &mut pocket_core::kernel::Process,
-    point: pocket_core::kernel::ResumePoint,
-    mut suspended: Option<&mut Option<pocket_core::winceapi::SuspendedSession>>,
-) {
-    let pid = host.pid();
-    let control = host.control();
-    let context = host.launch_context();
-    let runtime = host.snapshots();
-    let started = std::time::Instant::now();
-    let gate = process.state.object_handles.execution_gate();
-    let _gate = (!runtime.domain.requested(pid))
-        .then(|| gate.lock().unwrap_or_else(|error| error.into_inner()));
-    let result = (|| {
-        let launch = context.as_ref().ok_or("missing snapshot launch context")?;
-        let path = pocket_library::snapshot_slot::path_for(&launch.library, &launch.game);
-        let mut snapshot = if runtime.domain.requested(pid) {
-            process.state.publish_handles();
-            let participant = runtime
-                .participant
-                .as_ref()
-                .ok_or("missing checkpoint participant")?;
-            let leader = !runtime.requests.is_empty();
-            let captured = participant.capture(|at| {
-                let mut capture = || {
-                    pocket_core::SessionSnapshot::capture_device_process(
-                        cpu, process, point, leader, at,
-                    )
-                    .map_err(|error| format!("{error:#}"))
-                };
-                match suspended.as_mut() {
-                    Some(slot) => pocket_core::winceapi::SuspendedSession::with_current_at(
-                        slot, at.host, capture,
-                    ),
-                    None => capture(),
-                }
-            })?;
-            let Some(captured) = captured else {
-                return Ok(None);
-            };
-            pocket_core::SessionSnapshot::assemble_device(
-                captured,
-                control.foreground.load(Ordering::Acquire),
-            )
-        } else {
-            pocket_core::SessionSnapshot::capture(cpu, process, point)
-        }
-        .map_err(|error| format!("{error:#}"))?;
-        snapshot.set_environment(crate::compatibility::environment(
-            launch,
-            crate::compatibility::Engine::Arm,
-        ));
-        Ok::<_, String>(Some((path, snapshot)))
-    })();
-    let replies = std::mem::take(&mut runtime.requests);
-    match result {
-        Ok(None) => {}
-        Ok(Some((path, snapshot))) => {
-            log::debug!("Snapshot capture took {:?}", started.elapsed());
-            write_checkpoint(path, Archive::Native(snapshot), replies);
-        }
-        Err(error) => {
-            for reply in replies {
-                let _ = reply.send(Err(error.clone()));
-            }
-        }
     }
 }
 

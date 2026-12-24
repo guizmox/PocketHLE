@@ -650,12 +650,7 @@ fn run_process(
         })
     });
     #[cfg(feature = "unicorn")]
-    if let Some(group) = &hook.snapshots.restore_group {
-        group.cancel(format!(
-            "process stopped before device restore completed: {}",
-            result.0
-        ));
-    }
+    hook.snapshots.process_stopped(&result.0);
     result
 }
 fn run_process_inner(
@@ -806,41 +801,28 @@ fn run_process_inner(
         Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
     };
     #[cfg(feature = "unicorn")]
-    let restored = match hook
-        .snapshots
-        .restore
-        .take()
-        .map(|saved| pocket_session::snapshot::restore(hook, &mut emu, saved))
-        .transpose()
-    {
-        Ok(restored) => restored,
-        Err(error) => {
-            let reason = format!("Cannot restore snapshot: {error:#}");
+    let restored = match pocket_session::snapshot::start(hook, &mut emu) {
+        Ok((pid, restored)) => {
+            hook.pid = pid;
+            restored
+        }
+        Err(pocket_session::snapshot::StartError::Restore(error)) => {
+            let reason = format!("Cannot restore snapshot: {error}");
             if let Some(group) = &hook.snapshots.restore_group {
                 group.cancel(reason.clone());
             }
-            hook.runtime_error = Some(reason.clone());
-            hook.state
-                .session_error
-                .lock()
-                .unwrap()
-                .get_or_insert(reason.clone());
-            hook.stop_all.store(true, Ordering::Release);
+            pocket_session::snapshot::Host::fail(hook, reason.clone());
             drop(emu);
             hook.finish_children();
             return (reason, 13);
         }
-    };
-    #[cfg(feature = "unicorn")]
-    {
-        hook.pid = emu.process().unwrap().state.object_handles.process_id();
-        if let Err(error) = hook.snapshots.register(hook.pid) {
+        Err(pocket_session::snapshot::StartError::Register(error)) => {
             hook.runtime_error = Some(error.clone());
             drop(emu);
             hook.finish_children();
             return (error, 13);
         }
-    }
+    };
     #[cfg(feature = "unicorn")]
     let _attachment = if let Some(environment) = hook
         .ce_environment
@@ -1340,11 +1322,7 @@ impl FrameHook for SessionHook {
         process: &mut pocket_core::kernel::Process,
         point: pocket_core::kernel::ResumePoint,
     ) {
-        if self.snapshots.synchronous_launch || process.state.suspended_process_launch.is_some() {
-            pocket_session::snapshot::wait_for_child(self, cpu, process, point);
-        } else {
-            pocket_session::snapshot::capture(self, cpu, process, point, None);
-        }
+        pocket_session::snapshot::on_checkpoint(self, cpu, process, point);
     }
     fn on_frame(&mut self, kernel: &mut KernelState) -> FrameAction {
         let ce_environment = self

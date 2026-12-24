@@ -1,5 +1,5 @@
 //! Backend-neutral persistence and verified cold-launch targets.
-use super::{Host, ProcessSnapshots, Reply};
+use super::{Host, ProcessSnapshots, Replies};
 use crate::LaunchContext;
 use pocket_core::SessionSnapshot;
 use std::{
@@ -68,28 +68,17 @@ impl Archive {
     }
 }
 /// No native handles enter this worker. Slot replacement and replies are shared.
-pub(super) fn write_checkpoint(path: PathBuf, snapshot: Archive, replies: Vec<Reply>) {
-    let worker_replies = replies.clone();
-    if let Err(error) = std::thread::Builder::new()
-        .name("pockethle-snapshot".into())
-        .spawn(move || {
-            let started = Instant::now();
-            let result =
-                pocket_library::snapshot_slot::save(&path, |output| snapshot.write(output))
-                    .map_err(|e| e.to_string());
-            log::debug!(
-                "Snapshot compression and write took {:?}",
-                started.elapsed()
-            );
-            for reply in worker_replies {
-                let _ = reply.send(result.clone());
-            }
-        })
-    {
-        for reply in replies {
-            let _ = reply.send(Err(format!("Cannot start snapshot writer: {error}")));
-        }
-    }
+pub(super) fn write_checkpoint(path: PathBuf, snapshot: Archive, replies: Replies) {
+    replies.write(move || {
+        let started = Instant::now();
+        let result = pocket_library::snapshot_slot::save(&path, |output| snapshot.write(output))
+            .map_err(|error| error.to_string());
+        log::debug!(
+            "Snapshot compression and write took {:?}",
+            started.elapsed()
+        );
+        result
+    });
 }
 /// The frontend only drains its inputs. All checkpoint request handling and
 /// completion/error delivery stay in this shared coordinator.
@@ -100,32 +89,21 @@ pub fn queue_managed_captures(
     if host.snapshots().requests.is_empty() {
         return;
     }
-    let replies = std::mem::take(&mut host.snapshots().requests);
+    let replies = Replies::take(&mut host.snapshots().requests);
     match host.launch_context() {
         Some(context) => captures.push(managed_request(context, replies)),
-        None => {
-            for reply in replies {
-                let _ = reply.send(Err("Missing managed launch context".into()));
-            }
-        }
+        None => replies.finish(Err("Missing managed launch context".into())),
     }
 }
 /// Managed callbacks capture on their owning emulation thread, then use the
 /// same background writer/atomic slot as native processes.
-fn managed_request(
-    context: LaunchContext,
-    replies: Vec<Reply>,
-) -> pocket_netcf::host::CaptureRequest {
+fn managed_request(context: LaunchContext, replies: Replies) -> pocket_netcf::host::CaptureRequest {
     let environment =
         crate::compatibility::environment(&context, crate::compatibility::Engine::CompactFramework);
     let path = pocket_library::snapshot_slot::path_for(&context.library, &context.game);
     pocket_netcf::host::CaptureRequest::new(environment, move |captured| match captured {
         Ok(snapshot) => write_checkpoint(path, Archive::Managed(snapshot), replies),
-        Err(error) => {
-            for reply in replies {
-                let _ = reply.send(Err(error.clone()));
-            }
-        }
+        Err(error) => replies.finish(Err(error)),
     })
 }
 fn load(context: &LaunchContext) -> Result<Option<(u64, Archive)>, String> {

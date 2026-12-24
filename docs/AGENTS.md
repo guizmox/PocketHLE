@@ -184,6 +184,14 @@ After [execution](../crates/pocket-session/src/launch/execution.rs), present the
 final frame before classifying the exit. Release memory and publish process
 completion before joining children that may be waiting for the parent.
 
+Use the [checkpoint dispatcher](../crates/pocket-session/src/snapshot/capture.rs)
+for both frontends. Restore before registering the final process ID. Never wait
+for another CPU while holding the execution gate. The checkpoint domain elects
+the single owner of shared device state. Local UI requests do not confer
+ownership. Transfer [pending replies](../crates/pocket-session/src/snapshot/replies.rs)
+to the writer only after capture succeeds. Report interrupted or conflicting
+requests explicitly.
+
 Keep [input routing](../crates/pocket-session/src/input/routing.rs) per process.
 Offer the physical key to the media player before phone conversion, including
 releases after playback ends. Pass every Geofence event to the guest. Desktop
