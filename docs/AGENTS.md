@@ -501,6 +501,20 @@ The [guest input contract](FRONTENDS.md#guest-input-delivery) covers held-key
 repeat, input ordering and the distinction between messages and key-state queries.
 
 
+### Restoring a checkpoint
+
+Keep [kernel validation](../crates/pocket-kernel/src/kernel_snapshot_validation.rs)
+read-only and in error order. The [installer](../crates/pocket-kernel/src/kernel_snapshot_install.rs)
+restores RAM before files, then binds services to live handles. Only identical
+field moves belong in `move_fields!`. Keep migrations and resource checks explicit.
+Discard the destination after an installation error.
+
+The [VFS restore gate](../crates/pocket-kernel/src/vfs_restore.rs) spans the entire
+process restore, including the final identity checks. Reserve aliases in the same
+namespace for files, decoders and [devices](../crates/pocket-kernel/src/vfs_restore_devices.rs).
+A reused object keeps its original lease. Release the shared table lock before
+importing aliases. File contents stay queued until the caller installs them.
+
 ## 9. Run loop
 
 The [kernel loop](../crates/pocket-kernel/src/run_loop.rs) checks
