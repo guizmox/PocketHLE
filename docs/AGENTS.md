@@ -169,7 +169,14 @@ app in `pocket-android`.
 
 ### Desktop and Android launch configuration
 
-Both runners build a [NativeLaunch](../crates/pocket-session/src/launch/mod.rs)
+Desktop and Android call the same [process driver](../crates/pocket-session/src/launch/process.rs).
+Keep process ordering and resource lifetimes there. The frontend adapters supply
+host services, diagnostics and the final image. Use the calling frontend's
+Unicorn flag even in a workspace build with unified features. Preserve the
+[managed child rules](../crates/pocket-session/src/launch/process_policy.rs)
+when a guest path is supplied without a startup handshake.
+
+The driver builds a [NativeLaunch](../crates/pocket-session/src/launch/mod.rs)
 from the selected game, pinned settings and PE metadata. Configure input before
 the managed/native split. For native code, load the image before applying
 process settings, attach inherited handles before dividing memory, and keep the

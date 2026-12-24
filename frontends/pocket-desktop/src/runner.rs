@@ -21,9 +21,7 @@ use pocket_core::kernel::{FrameAction, FrameHook, InputEvent, KernelState};
 use pocket_core::Emulator;
 use pocket_library::{is_gizmondo_game, GameEntry};
 use pocket_session::input::{refresh_gps, SessionInput};
-use pocket_session::launch::{
-    release_process, EntryPoint, Frontend, GuestProgram, LaunchError, NativeLaunch, ProcessStartup,
-};
+use pocket_session::launch::{process, Frontend, NativeLaunch, ProcessStartup};
 
 #[cfg(feature = "unicorn")]
 #[path = "runner/snapshots.rs"]
@@ -314,14 +312,17 @@ impl Runner {
             pocket_core::winceapi::gles::with_shared_frame_export(
                 self.shared_export.clone(),
                 || {
-                    self.run_process_inner(
-                        library_root,
-                        game,
-                        card_root,
-                        guest_path,
-                        inherited_ram,
-                        handle_context,
-                        startup,
+                    process::run(
+                        self,
+                        process::Request {
+                            library_root,
+                            game,
+                            card_root,
+                            guest_path,
+                            inherited_ram,
+                            handle_context,
+                            startup,
+                        },
                         hook,
                     )
                 },
@@ -331,267 +332,169 @@ impl Runner {
         hook.snapshots.process_stopped(&result.0.summary);
         result
     }
+}
 
-    fn run_process_inner(
-        &self,
-        library_root: &PathBuf,
-        game: &GameEntry,
-        card_root: &PathBuf,
-        guest_path: Option<&str>,
-        inherited_ram: Option<pocket_core::kernel::memory_division::MemoryDivision>,
-        handle_context: Option<pocket_core::kernel::ProcessHandleContext>,
-        mut startup: Option<ProcessStartup>,
-        hook: &mut RunHook,
-    ) -> (RunOutcome, u32) {
-        let program =
-            GuestProgram::new(Frontend::Desktop, game, library_root, card_root, guest_path);
-        let exe = &program.executable;
-        let mut summary_lines = vec![format!("Application: {}", game.display_name)];
+impl process::Host for RunHook {
+    type Services = Runner;
+    type Radio = Option<crate::cellular::Session>;
+    type Image = FrameSnapshot;
+    const UNICORN: bool = cfg!(feature = "unicorn");
 
-        let metadata = pocket_core::pe::load_file(exe).ok();
-        let launcher_config = {
-            #[cfg(feature = "unicorn")]
-            let pinned = hook.snapshots.launch_config.clone();
-            #[cfg(not(feature = "unicorn"))]
-            let pinned: Option<pocket_library::LauncherConfig> = None;
-            let config = pinned.unwrap_or_else(|| {
-                pocket_library::Library::open_with_profile(library_root, self.library_profile)
-                    .map(|l| l.config().clone())
-                    .unwrap_or_default()
-            });
-            #[cfg(feature = "unicorn")]
-            let config = {
-                let mut config = config;
-                hook.snapshots.pin_vfp_mode(&mut config);
-                config
-            };
-            config
-        };
-        let launch = NativeLaunch::new(game, library_root, &launcher_config, metadata.as_ref());
-        let is_gizmondo = launch.is_gizmondo();
-        hook.controls.configure(&launch);
-        hook.launch_context = Some(LaunchContext {
-            #[cfg(feature = "unicorn")]
-            config: launcher_config.clone(),
-            runner: self.clone(),
-            library_root: library_root.clone(),
-            game: game.clone(),
-            card_root: card_root.clone(),
-        });
-        if (guest_path.is_none() || hook.has_managed_restore())
-            && metadata
-                .as_ref()
-                .is_some_and(|image| image.managed_runtime.is_some())
-        {
-            return run_compact_framework(exe, &launch, hook);
+    fn runtime(&mut self) -> process::Runtime<'_> {
+        process::Runtime {
+            environment: &mut self.ce_environment,
+            stop: &self.stop_all,
+            foreground: &self.foreground,
+            pid: &mut self.pid,
+            started: &mut self.started,
+            error: &mut self.runtime_error,
+            failure: &self.session_error,
+            exit: &mut self.startup_exit,
+            launched_child: self.launched_child,
+            has_image: self.frames.has_image(),
         }
-        let (mut emu, effective_backend) = match launch.start_cpu(
-            Frontend::Desktop,
-            cfg!(feature = "unicorn"),
-            &mut summary_lines,
-        ) {
-            Ok(cpu) => cpu,
-            Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
-        };
-        summary_lines.push(format!("Backend: {}", effective_backend.label()));
-        summary_lines.push(format!("Executable: {}", exe.display()));
-        let fps_limit = launch.configure_execution(&mut emu);
-        hook.frame_interval = frame_interval(fps_limit);
-        log::info!("PRESENTATION_LIMIT={} (completed frames; unbounded intermediate GDI updates remain coalesced)",
-            fps_limit.filter(|fps| *fps != 0).map(|fps| format!("{fps} FPS")).unwrap_or_else(|| if fps_limit == Some(0) { "UNLIMITED".into() } else { "NATIVE".into() }));
+    }
+
+    fn configure(
+        &mut self,
+        runner: &Self::Services,
+        request: &process::Request<'_>,
+        launch: &NativeLaunch<'_>,
+        _config: &pocket_library::LauncherConfig,
+    ) {
+        self.controls.configure(launch);
+        self.launch_context = Some(LaunchContext {
+            #[cfg(feature = "unicorn")]
+            config: _config.clone(),
+            runner: runner.clone(),
+            game: request.game.clone(),
+            library_root: request.library_root.to_path_buf(),
+            card_root: request.card_root.to_path_buf(),
+        });
+    }
+
+    fn managed(&mut self, exe: &std::path::Path, launch: &NativeLaunch<'_>) -> (Self::Output, u32) {
+        run_compact_framework(exe, launch, self)
+    }
+
+    fn profile(runner: &Runner) -> pocket_library::LauncherProfile {
+        runner.library_profile
+    }
+
+    fn capture_gles2(runner: &Runner) -> bool {
+        runner.capture_gles2
+    }
+
+    fn execution_settings(
+        &mut self,
+        runner: &Runner,
+        emu: &mut pocket_core::Emulator,
+        request: &process::Request<'_>,
+        exe: &std::path::Path,
+        fps_limit: Option<u32>,
+    ) {
+        self.frame_interval = frame_interval(fps_limit);
+        log::info!(
+            "PRESENTATION_LIMIT={} (completed frames; unbounded intermediate GDI updates remain coalesced)",
+            match fps_limit {
+                None => "NATIVE".to_owned(),
+                Some(0) => "UNLIMITED".to_owned(),
+                Some(fps) => format!("{fps} FPS"),
+            }
+        );
         emu.set_unimplemented_api_sink(Box::new(
             pocket_core::winceapi::unimplemented_log::UnimplementedLog::new(
-                library_root.join("pockethle-unimplemented-apis.log"),
-                game.display_name.clone(),
-                guest_path
+                request
+                    .library_root
+                    .join("pockethle-unimplemented-apis.log"),
+                request.game.display_name.clone(),
+                request
+                    .guest_path
                     .map(str::to_owned)
                     .unwrap_or_else(|| exe.display().to_string()),
-                Arc::clone(&self.missing_api_logging),
+                Arc::clone(&runner.missing_api_logging),
             ),
         ));
-        let ce_image = match launch.load_image(&mut emu, exe, &mut hook.ce_environment) {
-            Ok(image) => image,
-            Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
-        };
+    }
 
-        let tx = hook.dependency_notice_tx.clone();
-        launch.configure_platform(&mut emu, move |message| {
+    fn platform(
+        &mut self,
+        launch: &NativeLaunch<'_>,
+        emu: &mut pocket_core::Emulator,
+        _: Option<&pocket_core::pe::LoadedImage>,
+    ) {
+        let tx = self.dependency_notice_tx.clone();
+        launch.configure_platform(emu, move |message| {
             if let Some(tx) = &tx {
                 let _ = tx.send(message);
             }
         });
-        if let Err(error) =
-            launch.configure_resources(&mut emu, handle_context, inherited_ram, card_root)
-        {
-            return launch_failure(error, summary_lines, startup.as_mut());
-        }
-        let _pack = pocket_session::graphics_pack::enter(library_root, game);
-        launch.configure_graphics(&mut emu, self.capture_gles2);
-        log::info!("Gizmondo GPS configuration: gizmondo={} host_enabled={} fixed_enabled={} latitude={} longitude={}",is_gizmondo,launcher_config.gps_enabled,launcher_config.gps_fixed_enabled,launcher_config.gps_fixed_latitude,launcher_config.gps_fixed_longitude);
-        let devices = launch.devices();
-        let _cellular = devices
+    }
+
+    fn graphics_ready(
+        &mut self,
+        _: &mut pocket_core::Emulator,
+        _: &process::Request<'_>,
+        _: &std::path::Path,
+        launcher_config: &pocket_library::LauncherConfig,
+        is_gizmondo: bool,
+    ) {
+        log::info!(
+            "Gizmondo GPS configuration: gizmondo={} host_enabled={} fixed_enabled={} latitude={} longitude={}",
+            is_gizmondo,
+            launcher_config.gps_enabled,
+            launcher_config.gps_fixed_enabled,
+            launcher_config.gps_fixed_latitude,
+            launcher_config.gps_fixed_longitude
+        );
+    }
+
+    fn devices(
+        &mut self,
+        runner: &Runner,
+        devices: &pocket_session::devices::Devices<'_>,
+    ) -> Self::Radio {
+        let radio = devices
             .radio
             .is_host()
-            .then(|| crate::cellular::install(self.sms_prompts.clone()));
-        hook.colors_random_gps = devices.random_gps_config();
-        if let Err(error) = launch.configure_devices(
-            &mut emu,
-            &devices,
-            ce_image.as_deref(),
-            guest_path.is_none(),
-        ) {
-            return launch_failure(error, summary_lines, startup.as_mut());
-        }
-        if devices.uses_fixed_gps() {
-            summary_lines.push(format!(
-                "GPS: simulated fixed position ({:.7}, {:.7})",
-                launcher_config.gps_fixed_latitude, launcher_config.gps_fixed_longitude
-            ));
-        }
-        let (screen_w, screen_h) = launch.configure_screen(&mut emu);
-        summary_lines.push(format!(
-            "Screen: {screen_w}x{screen_h}{}",
-            if is_gizmondo { " (Gizmondo)" } else { "" }
-        ));
-        launch.apply_registry(&mut emu);
-
-        hook.pid = match launch.prepare_guest(
-            &mut emu,
-            &program,
-            startup.as_mut(),
-            &hook.stop_all,
-            &mut summary_lines,
-        ) {
-            Ok(pid) => pid,
-            Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
-        };
-        #[cfg(feature = "unicorn")]
-        let restored = match pocket_session::snapshot::start(hook, &mut emu) {
-            Ok((pid, restored)) => {
-                hook.pid = pid;
-                restored
-            }
-            Err(pocket_session::snapshot::StartError::Restore(error)) => {
-                summary_lines.push(format!("Cannot restore snapshot: {error}"));
-                if let Some(group) = &hook.snapshots.restore_group {
-                    group.cancel(error);
-                }
-                hook.stop_all.store(true, Ordering::Release);
-                hook.finish_children();
-                return (
-                    RunOutcome {
-                        summary: summary_lines.join("\n"),
-                        framebuffer: None,
-                    },
-                    13,
-                );
-            }
-            Err(pocket_session::snapshot::StartError::Register(error)) => {
-                hook.runtime_error = Some(error.clone());
-                return (
-                    RunOutcome {
-                        summary: error,
-                        framebuffer: None,
-                    },
-                    13,
-                );
-            }
-        };
-        #[cfg(feature = "unicorn")]
-        let _attachment = if let Some(environment) = hook
-            .ce_environment
-            .as_ref()
-            .filter(|_| guest_path.is_none())
-        {
-            self.dock
-                .attach(
-                    environment.attach_services(
-                        pocket_core::activesync::Device::capture(
-                            &emu.process().unwrap().state,
-                            ce_image.clone(),
-                        )
-                        .after_restore(restored.is_some())
-                        .with_library(&library_root.join(game.relative_dir()), &game.id),
-                        hook.foreground.clone(),
-                    ),
-                )
-                .map_err(|e| log::warn!("ActSync unavailable: {e}"))
-                .ok()
-        } else {
-            None
-        };
-        emu.start_audio();
-        let ce_view = hook.ce_environment.as_ref().map(|environment| {
-            environment.bind_keyboard(hook.pid, &mut emu.process_mut().unwrap().state);
-            environment.lease(hook.pid, hook.foreground.clone())
-        });
-        hook.started = true;
-        #[cfg(feature = "unicorn")]
-        let entry_point = if let Some(saved) = restored {
-            hook.pid = emu.process().unwrap().state.object_handles.process_id();
-            if hook.snapshots.restore_group.is_none() {
-                hook.foreground.store(hook.pid, Ordering::Release);
-            }
-            EntryPoint::Restored(saved)
-        } else {
-            EntryPoint::Fresh
-        };
-        #[cfg(not(feature = "unicorn"))]
-        let entry_point = EntryPoint::Fresh;
-        let report = launch.execute(&mut emu, hook, entry_point);
-        report.stop(
-            &mut emu,
-            &mut hook.runtime_error,
-            &hook.session_error,
-            &hook.stop_all,
-            &mut summary_lines,
-        );
-
-        let framebuffer = emu.process_mut().and_then(|p| {
-            let frame = p
-                .state
-                .presentation_framebuffer()
-                .map_err(|error| log::error!("final presentation failed: {error}"))
-                .ok()?;
-            (!frame.is_all_black()).then(|| FrameSnapshot::from_framebuffer(&frame))
-        });
-        let blank = !hook.frames.has_image() && framebuffer.is_none();
-        let (exit_code, phase) =
-            report.finish(&emu, hook.launched_child, blank, &mut summary_lines);
-        hook.startup_exit = phase;
-        release_process(emu, ce_view, exit_code);
-        #[cfg(feature = "unicorn")]
-        {
-            hook.snapshots.participant = None;
-        }
-        hook.finish_children();
-        (
-            RunOutcome {
-                summary: summary_lines.join("\n"),
-                framebuffer,
-            },
-            exit_code,
-        )
+            .then(|| crate::cellular::install(runner.sms_prompts.clone()));
+        self.colors_random_gps = devices.random_gps_config();
+        radio
     }
-}
 
-fn launch_failure(
-    error: LaunchError,
-    lines: Vec<String>,
-    startup: Option<&mut ProcessStartup>,
-) -> (RunOutcome, u32) {
-    let (summary, status) = error.report(
-        Frontend::Desktop,
-        lines,
-        startup.map(ProcessStartup::error_mut),
-    );
-    (
+    fn final_image(&mut self, frame: &pocket_core::kernel::Framebuffer) -> Option<Self::Image> {
+        Some(FrameSnapshot::from_framebuffer(frame))
+    }
+
+    fn output(summary: String, framebuffer: Option<Self::Image>) -> RunOutcome {
         RunOutcome {
             summary,
-            framebuffer: None,
-        },
-        status,
-    )
+            framebuffer,
+        }
+    }
+
+    fn join_children(&mut self) {
+        self.finish_children();
+    }
+
+    #[cfg(feature = "unicorn")]
+    fn checkpoints(&mut self) -> Option<&mut pocket_session::snapshot::ProcessSnapshots> {
+        Some(&mut self.snapshots)
+    }
+
+    #[cfg(feature = "unicorn")]
+    fn dock(&self, runner: &Runner) -> Option<pocket_core::activesync::Dock> {
+        Some(runner.dock.clone())
+    }
+
+    #[cfg(feature = "unicorn")]
+    fn resume(
+        &mut self,
+        emu: &mut pocket_core::Emulator,
+        lines: &mut Vec<String>,
+    ) -> Result<pocket_session::launch::EntryPoint, String> {
+        process::resume_snapshot(self, emu, lines)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -950,16 +853,6 @@ impl RunHook {
         )
     }
 
-    fn has_managed_restore(&self) -> bool {
-        #[cfg(feature = "unicorn")]
-        {
-            self.snapshots.managed_restore.is_some()
-        }
-        #[cfg(not(feature = "unicorn"))]
-        {
-            false
-        }
-    }
     fn run_pending_child(&mut self, state: &mut KernelState) {
         #[cfg(feature = "unicorn")]
         let deferred = Some(&mut self.snapshots.synchronous_launch);

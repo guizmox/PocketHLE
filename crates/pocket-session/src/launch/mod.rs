@@ -1,5 +1,5 @@
 //! Shared configuration for native desktop and Android processes.
-//! The runner owns presentation, host services and the lifetime of graphics packs.
+//! The process driver owns resource lifetimes. Frontends provide host services and presentation.
 pub mod child;
 mod cpu;
 mod display;
@@ -7,6 +7,7 @@ mod error;
 mod execution;
 mod guest;
 mod managed;
+pub mod process;
 mod registry;
 mod startup;
 pub use execution::{release_process, EntryPoint, RunReport};
