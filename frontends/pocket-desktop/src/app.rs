@@ -299,7 +299,6 @@ pub struct PocketLauncher {
     screen_cache: std::collections::HashMap<String, (ScreenPref, (u32, u32), Option<&'static str>)>,
     analysis_cache: std::collections::HashMap<String, GameAnalysis>,
     upscale_x2: bool,
-    upscale_window_pending: bool,
     shader_library: crate::shader_library::ShaderLibrary,
     upscale_filter: UpscaleFilter,
     control_notice: Option<(String, Instant)>,
@@ -1091,7 +1090,6 @@ impl PocketLauncher {
             screen_cache: std::collections::HashMap::new(),
             analysis_cache: std::collections::HashMap::new(),
             upscale_x2: false,
-            upscale_window_pending: false,
             shader_library: Default::default(),
             upscale_filter: UpscaleFilter::None,
             control_notice: None,
@@ -1745,83 +1743,6 @@ impl PocketLauncher {
         self.uploaded_image_id = Some(frame.image_id);
     }
 
-    fn set_upscale_x2(&mut self, ctx: &egui::Context, enabled: bool) {
-        if self.upscale_x2 == enabled {
-            return;
-        }
-        self.release_all_keys();
-        self.upscale_x2 = enabled;
-        self.upscale_window_pending = enabled;
-        if let Some(frame) = self.last_frame_snapshot.clone() {
-            self.refresh_frame_texture(ctx, &frame);
-        }
-    }
-
-    fn grow_window_for_upscale(&mut self, ui: &egui::Ui) {
-        if !self.upscale_window_pending {
-            return;
-        }
-        let Some(frame) = self.last_frame_snapshot.as_ref() else {
-            return;
-        };
-        let ctx = ui.ctx();
-        let geometry = ctx.input(|input| {
-            let viewport = input.viewport();
-            let inner = viewport.inner_rect?;
-            let monitor = viewport.monitor_size?;
-            let decorations = viewport.outer_rect.map_or(Vec2::ZERO, |outer| {
-                (outer.size() - inner.size()).max(Vec2::ZERO)
-            });
-            Some((
-                inner.size(),
-                decorations,
-                monitor,
-                viewport.maximized.unwrap_or(false),
-            ))
-        });
-        let Some((current, decorations, monitor, maximized)) = geometry else {
-            return;
-        };
-        self.upscale_window_pending = false;
-        if maximized {
-            return;
-        }
-
-        let dpi = ctx.pixels_per_point();
-        let central = ui.available_rect_before_wrap().size();
-        let chrome = (current - central).max(Vec2::ZERO);
-        let required = if self.running_is_gizmondo {
-            let [width, height] = self.gizmondo_presentation_size(frame);
-            Vec2::new(
-                2.0 * width as f32 / dpi
-                    + 2.0 * (crate::gizmondo_layout::MAX_SIDE + crate::gizmondo_layout::GAP),
-                2.0 * height as f32 / dpi
-                    + crate::gizmondo_layout::HEADER
-                    + crate::gizmondo_layout::GAP,
-            )
-        } else {
-            let [width, height] = Self::pocketpc_panel_size(frame, self.game_rotation);
-            let gap = crate::fullscreen_layout::POCKET_PC_GAP;
-            let side = crate::fullscreen_layout::POCKET_PC_MAX_SIDE;
-            let grid_controls = if self.live_grid {
-                crate::fullscreen_layout::LIVE_GRID_CONTROLS_HEIGHT
-            } else {
-                0.0
-            };
-            Vec2::new(
-                2.0 * width as f32 / dpi + 2.0 * (side + 2.0 * gap),
-                2.0 * height as f32 / dpi
-                    + crate::fullscreen_layout::POCKET_PC_TOOLBAR_HEIGHT
-                    + gap
-                    + grid_controls,
-            )
-        };
-        let target = (required + chrome).min(monitor - decorations).max(current);
-        if target.x > current.x || target.y > current.y {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
-        }
-    }
-
     fn pocketpc_panel_size(frame: &FrameSnapshot, rotation: RotationPref) -> [u32; 2] {
         if rotation.is_quarter_turn() {
             [frame.height, frame.width]
@@ -2112,7 +2033,10 @@ impl PocketLauncher {
                 self.release_all_keys();
                 self.screen = Screen::About;
             }
-            Action::Upscale => self.set_upscale_x2(ctx, !self.upscale_x2),
+            Action::Upscale => {
+                self.release_all_keys();
+                self.upscale_x2 = !self.upscale_x2;
+            }
             Action::Filter => self.cycle_deck_upscale_filter(ctx, true),
             Action::Rotation => self.cycle_rotation(ctx),
             Action::Fullscreen => {
@@ -2282,10 +2206,7 @@ impl PocketLauncher {
         if let Some(tx) = self.input_tx.as_ref() {
             let _ = tx.send(InputCommand::Stop);
         }
-        // Reset image zoom without emitting an InnerSize while native
-        // fullscreen may still be active. Restore from the library snapshot.
         self.upscale_x2 = false;
-        self.upscale_window_pending = false;
         self.fullscreen_window_size = None;
         self.library_restore_pending = Some(self.library_viewport);
         self.game_viewport_active = false;
@@ -4979,7 +4900,7 @@ impl PocketLauncher {
         size
     }
 
-    fn ui_fullscreen_game(&mut self, ui: &mut egui::Ui) {
+    fn ui_game_only(&mut self, ui: &mut egui::Ui, fullscreen: bool) {
         let bounds = ui.available_rect_before_wrap();
         if self.direct_keyboard {
             ui.horizontal(|ui| {
@@ -5013,11 +4934,19 @@ impl PocketLauncher {
             (available.width() * dpi).floor() as u32,
             (available.height() * dpi).floor() as u32,
         ];
-        let fit = crate::fullscreen_layout::panel_fullscreen_fit(physical, native);
-        let [left, top, width, height] = if fit.width > physical[0] || fit.height > physical[1] {
-            crate::fullscreen_layout::aspect_fit(physical, native)
+        let [left, top, width, height] = if fullscreen {
+            let fit = crate::fullscreen_layout::panel_fullscreen_fit(physical, native);
+            if fit.width > physical[0] || fit.height > physical[1] {
+                crate::fullscreen_layout::aspect_fit(physical, native)
+            } else {
+                [fit.left, fit.top, fit.width, fit.height]
+            }
         } else {
-            [fit.left, fit.top, fit.width, fit.height]
+            crate::fullscreen_layout::direct_keyboard_fit(
+                physical,
+                Self::pocketpc_panel_size(frame, self.game_rotation),
+                self.upscale_x2,
+            )
         };
         let rect = Rect::from_min_size(
             available.min + Vec2::new(left as f32, top as f32) / dpi,
@@ -5061,9 +4990,8 @@ impl PocketLauncher {
     }
 
     fn ui_run(&mut self, ui: &mut egui::Ui) {
-        self.grow_window_for_upscale(ui);
         if self.direct_keyboard {
-            self.ui_fullscreen_game(ui);
+            self.ui_game_only(ui, false);
         } else if self.running_is_gizmondo {
             self.ui_gizmondo(ui);
         } else {
@@ -5099,13 +5027,13 @@ impl PocketLauncher {
             let guest = Vec2::new(frame.width as f32, frame.height as f32);
             let panel = Self::pocketpc_panel_size(frame, self.game_rotation);
             let dpi = ui.ctx().pixels_per_point();
-            let [left, top, width, height] = crate::fullscreen_layout::presentation_fit_capped(
+            let [left, top, width, height] = crate::fullscreen_layout::windowed_fit(
                 [
                     (room.width().max(1.0) * dpi).floor() as u32,
                     (room.height().max(1.0) * dpi).floor() as u32,
                 ],
                 panel,
-                if self.upscale_x2 { 2 } else { 1 },
+                self.upscale_x2,
             );
             // Physical-pixel origin as well as size: fractional host DPI must not soften x1.
             let origin = Pos2::new(
@@ -8975,7 +8903,7 @@ impl eframe::App for PocketLauncher {
                 return;
             }
             if console_only {
-                self.ui_fullscreen_game(ui);
+                self.ui_game_only(ui, true);
                 return;
             }
             match self.screen {

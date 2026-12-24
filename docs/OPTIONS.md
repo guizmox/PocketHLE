@@ -510,7 +510,7 @@ These are actions or live controls, rather than additional per-game settings.
 | **Switch Launch Executable** | Desktop and Android, for PocketPC and Windows CE. Lists installed executables, saves the selection and runs the shared launch-advice workflow where necessary. |
 | **Add/Replace Data** | Desktop and Android. Choose a destination and browse or create subfolders. Gizmondo adds **SD Card**. **Device Root** is shared on Pocket PC and private to each Windows CE image. ZIP extraction preserves folders. |
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
-| **Upscale ×2** | Desktop action for the running session. PocketPC and Gizmondo can display the image at twice its usual windowed size when space allows. Windows CE images continue to fit the available area. The action can grow the window within the monitor bounds. |
+| **Upscale ×2** | Zoom the game image up to 2× inside the current Desktop window. If space is limited, the image fits proportionally. Press again to return to 1×. Direct Keyboard keeps the image just below Exit and Rotate. Fullscreen uses its own scaling. |
 | **Shaders** | [Manage files, assign effects and tune a preset](#shaders). |
 | **Scaling Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). The in-game rotation button (F7 on Desktop) turns the picture 90° clockwise per press and saves the angle for this game. F12 toggles fullscreen. |
 | **Screenshot**, **Record video** | Desktop F10 and F11 capture the rendered game rectangle with its rotation, filter and visible shader effects. A snapshot saves emulation state separately. |

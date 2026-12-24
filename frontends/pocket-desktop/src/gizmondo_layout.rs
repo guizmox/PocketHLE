@@ -56,12 +56,9 @@ pub fn calculate(size: [f32; 2], native: [u32; 2], dpi: f32, maximum: Option<u32
         (room.w * dpi).floor().max(1.0) as u32,
         (room.h * dpi).floor().max(1.0) as u32,
     ];
-    let fit =
-        crate::fullscreen_layout::integer_fit_capped(physical, native, maximum.unwrap_or(u32::MAX));
-    let fitted = if fit.width > physical[0] || fit.height > physical[1] {
-        crate::fullscreen_layout::aspect_fit(physical, native)
-    } else {
-        [fit.left, fit.top, fit.width, fit.height]
+    let fitted = match maximum {
+        Some(zoom) => crate::fullscreen_layout::windowed_fit(physical, native, zoom == 2),
+        None => crate::fullscreen_layout::presentation_fit_capped(physical, native, u32::MAX),
     };
     let screen = BoxRect::new(
         (room.x * dpi).round() / dpi + fitted[0] as f32 / dpi,

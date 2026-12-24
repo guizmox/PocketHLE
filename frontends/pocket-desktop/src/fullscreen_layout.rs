@@ -26,6 +26,24 @@ pub fn integer_fit_capped(available: [u32; 2], native: [u32; 2], maximum: u32) -
         top: available[1].saturating_sub(height) / 2,
     }
 }
+/// Zoom the guest inside the existing window. Allow a partial step if ×2 won't fit.
+pub fn windowed_fit(available: [u32; 2], panel: [u32; 2], double: bool) -> [u32; 4] {
+    let target = panel.map(|v| v.saturating_mul(if double { 2 } else { 1 }));
+    let [aw, ah] = available;
+    let [w, h] = target;
+    if w > aw || h > ah {
+        aspect_fit(available, panel)
+    } else {
+        [(aw - w) / 2, (ah - h) / 2, w, h]
+    }
+}
+
+/// Keep the image directly below Exit and Rotate, even in a tall window.
+pub fn direct_keyboard_fit(available: [u32; 2], panel: [u32; 2], double: bool) -> [u32; 4] {
+    let [left, _, width, height] = windowed_fit(available, panel, double);
+    [left, 0, width, height]
+}
+
 /// Preserve integer zoom when the source fits, otherwise reduce proportionally.
 pub fn presentation_fit_capped(available: [u32; 2], rendered: [u32; 2], maximum: u32) -> [u32; 4] {
     let fit = integer_fit_capped(available, rendered, maximum);
@@ -52,7 +70,6 @@ pub fn panel_fullscreen_fit(available: [u32; 2], rendered: [u32; 2]) -> IntegerF
     integer_fit(available, base)
 }
 /// Largest aspect-preserving rectangle, including fractional up/downscaling.
-/// Used only when a window is too small to contain the native image.
 pub fn aspect_fit(available: [u32; 2], native: [u32; 2]) -> [u32; 4] {
     let [w, h] = [native[0].max(1) as u64, native[1].max(1) as u64];
     let [aw, ah] = available.map(u64::from);
@@ -226,6 +243,37 @@ pub const LIVE_GRID_CONTROLS_HEIGHT: f32 = 60.0;
 #[cfg(test)]
 mod rendered_resolution_tests {
     use super::*;
+    #[test]
+    fn direct_keyboard_zoom_round_trip_stays_below_host_actions() {
+        let fit = |double| direct_keyboard_fit([1259, 886], [240, 320], double);
+        let original = fit(false);
+        assert_eq!(original, [509, 0, 240, 320]);
+        assert_eq!(fit(true), [389, 0, 480, 640]);
+        assert_eq!(fit(false), original);
+    }
+
+    #[test]
+    fn windowed_zoom_fits_small_windows_and_rotated_panels() {
+        assert_eq!(
+            direct_keyboard_fit([1259, 600], [240, 320], true),
+            [404, 0, 450, 600]
+        );
+        assert_eq!(
+            direct_keyboard_fit([400, 600], [320, 240], true),
+            [0, 0, 400, 300]
+        );
+        assert_eq!(
+            windowed_fit([400, 600], [320, 240], true),
+            [0, 150, 400, 300]
+        );
+        for double in [false, true] {
+            assert_eq!(
+                windowed_fit([200, 300], [240, 320], double),
+                [0, 17, 200, 266]
+            );
+        }
+    }
+
     #[test]
     fn rendered_pixels_are_the_base_for_integer_display_zoom() {
         for native in [[640, 480], [480, 640]] {
