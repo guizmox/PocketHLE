@@ -36,12 +36,9 @@ impl Host for RunHook {
         let mut hook = self.child_hook();
         hook.snapshots.restore = child.snapshot;
         hook.snapshots.restore_group = child.restore_group;
-        let startup = child.command_line.map(|command_line| ProcessStartup {
-            ack: None,
-            table: child.table.clone(),
-            command_line,
-            error: 193,
-        });
+        let startup = child
+            .command_line
+            .map(|command_line| ProcessStartup::new(child.table.clone(), command_line, None));
         let job = snapshot::spawn_job(child.table, child.parent, self.control(), move || {
             runner.run_process(
                 &child.context.library,

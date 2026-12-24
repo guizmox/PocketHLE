@@ -15,7 +15,9 @@ use pocket_core::kernel::{FrameAction, FrameHook, InputEvent, KernelState};
 #[cfg(all(test, feature = "arm-diagnostics"))]
 use pocket_core::Emulator;
 use pocket_library::{is_gizmondo_game, GameEntry};
-use pocket_session::launch::{Frontend, LaunchError, NativeLaunch};
+use pocket_session::launch::{
+    release_process, EntryPoint, Frontend, GuestProgram, LaunchError, NativeLaunch, ProcessStartup,
+};
 
 /// Dirty GDI operations have no completed-frame boundary. Bound their snapshots
 /// independently of Unlimited, rather than converting every intermediate blit.
@@ -348,14 +350,12 @@ impl Runner {
         mut startup: Option<ProcessStartup>,
         hook: &mut RunHook,
     ) -> (RunOutcome, u32) {
-        let exe = if guest_path.is_some() {
-            game.executable_path(library_root)
-        } else {
-            game.launch_path(library_root)
-        };
+        let program =
+            GuestProgram::new(Frontend::Desktop, game, library_root, card_root, guest_path);
+        let exe = &program.executable;
         let mut summary_lines = vec![format!("Application: {}", game.display_name)];
 
-        let metadata = pocket_core::pe::load_file(&exe).ok();
+        let metadata = pocket_core::pe::load_file(exe).ok();
         let launcher_config = {
             #[cfg(feature = "unicorn")]
             let pinned = hook.snapshots.launch_config.clone();
@@ -391,7 +391,7 @@ impl Runner {
                 .is_some_and(|image| image.managed_runtime.is_some())
         {
             return run_compact_framework(
-                &exe,
+                exe,
                 game,
                 library_root,
                 metadata.as_ref(),
@@ -423,7 +423,7 @@ impl Runner {
                 Arc::clone(&self.missing_api_logging),
             ),
         ));
-        let ce_image = match launch.load_image(&mut emu, &exe, &mut hook.ce_environment) {
+        let ce_image = match launch.load_image(&mut emu, exe, &mut hook.ce_environment) {
             Ok(image) => image,
             Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
         };
@@ -469,177 +469,16 @@ impl Runner {
         ));
         launch.apply_registry(&mut emu);
 
-        let extracted = game.extracted_dir(&library_root);
-
-        if !game.is_windows_ce() && !game.is_gizmondo_shell() {
-            emu.mount_read_only_dir("\\Application\\", &extracted);
-            emu.mount_read_only_dir("\\Program Files\\", &extracted);
-            emu.mount_read_only_dir("\\Program Files\\Game\\", &extracted);
-            emu.mount_read_only_dir("\\expresso\\", &extracted);
-            if is_gizmondo {
-                // A real Gizmondo has two distinct storage areas: the game lives on
-                // the removable SD card while persistent save data lives on the
-                // internal `\Flash Disk`. Alternative builds need an isolated
-                // backing directory because they reuse the standard card's paths.
-                // Preserve guest WinCE paths such as
-                // `\Flash Disk\MyGames\Midway\Midway96.sav` work unchanged.
-                let flash_disk = game.gizmondo_flash_dir(library_root);
-                emu.mount_save_dir("\\Flash Disk\\", &flash_disk);
-                summary_lines.push(format!(
-                    "Mounted Gizmondo Flash Disk at {}",
-                    flash_disk.display()
-                ));
-
-                emu.mount_read_only_dir("\\SD Card\\", card_root);
-                emu.mount_read_only_dir("\\Storage Card\\", card_root);
-                if game.settings.storage_card_dir.is_none() {
-                    emu.mount_read_only_dir("\\SD Card\\Game\\", &extracted);
-                    emu.mount_read_only_dir("\\Storage Card\\Game\\", &extracted);
-                }
-                log::info!("Gizmondo SD Card directory: {}", card_root.display());
-                summary_lines.push(format!(
-                    "Mounted Gizmondo SD-card layout at {}",
-                    card_root.display()
-                ));
-            }
-            // A game that keeps its assets in one archive opens it by
-            // absolute path built from its own module path -- Spore Origins
-            // asks for `\Program Files\EA\Spore v1.0.4\data.vfs`. Mount the
-            // extracted directory where the cabinet said it would be
-            // installed and report that path from `GetModuleFileNameW`,
-            // the way the CLI already does for a cab. Without it the
-            // archive never opens and the game calls through a pointer it
-            // never stored, which surfaces as READ_UNMAPPED at 0x2.
-            for (prefix, directory) in game.install_mounts(library_root) {
-                emu.mount_read_only_dir(&prefix, directory);
-            }
-            let origin = if startup.is_some() {
-                pocket_library::LaunchOrigin::Child
-            } else {
-                pocket_library::LaunchOrigin::Library
-            };
-            if let Some(defaults) = game.launch_defaults(library_root, origin) {
-                let paths = defaults.paths;
-                emu.mount_read_only_dir(
-                    &paths.install_prefix,
-                    game.install_mount_dir(library_root, &paths.install_prefix),
-                );
-                emu.set_module_path(&paths.module_path);
-                emu.set_default_dir(&paths.working_dir);
-                if let Some(args) = defaults.arguments {
-                    if let Err(error) = emu.set_startup_command_line(&args) {
-                        summary_lines.push(format!("Portable arguments unavailable: {error:#}"));
-                    }
-                }
-                summary_lines.push(format!("Module path: {}", paths.module_path));
-                let save_dir = game.save_dir(library_root);
-                emu.mount_save_dir(&paths.save_prefix, &save_dir);
-                if let Some(alias) = &paths.save_alias {
-                    emu.mount_save_dir(alias, &save_dir);
-                    summary_lines.push(format!("CAB writable alias: {alias}"));
-                }
-                if let Some(process) = emu.process_mut() {
-                    process.state.cedb.path = Some(save_dir.join("cedb-contacts.json"));
-                }
-                summary_lines.push(format!(
-                    "Save data: {} -> {:?}",
-                    save_dir.display(),
-                    paths.save_prefix
-                ));
-            }
-            if is_gizmondo {
-                for (prefix, directory) in game.gizmondo_card_save_mounts(library_root) {
-                    emu.mount_save_dir(&prefix, directory);
-                }
-            }
-            if !is_gizmondo {
-                for (prefix, directory) in game.application_data_mounts(library_root) {
-                    emu.mount_isolated_save_dir(&prefix, directory);
-                }
-            }
-            if game.my_documents_uses_separate_directory(library_root) {
-                emu.mount_isolated_save_dir(
-                    r"\My Documents",
-                    game.save_dir(library_root).join("my-documents"),
-                );
-            }
-            if !is_gizmondo && game.source_cab.to_ascii_lowercase().ends_with(".cab") {
-                if let Some(install_dir) = game.install_dir.as_deref() {
-                    match emu.complete_cab_registry_setup(&extracted, install_dir) {
-                        Ok(count) if count != 0 => {
-                            summary_lines.push(format!("CAB registry setup completed: {count}"))
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            log::warn!("CAB registry setup failed: {error:#}");
-                            summary_lines.push(format!("CAB registry setup failed: {error:#}"));
-                        }
-                    }
-                }
-            }
-        }
-        // Use the real card-relative executable path after installing aliases.
-        // CoPilot derives pid.cfg from GetModuleFileNameW and exits immediately
-        // when a nested application is falsely reported at the card root.
-        if is_gizmondo && !game.is_gizmondo_shell() {
-            if let Some(guest_exe) = game.gizmondo_guest_exe_path(library_root) {
-                emu.set_module_path(&guest_exe);
-                if let Some((directory, _)) = guest_exe.rsplit_once('\\') {
-                    emu.set_default_dir(&format!("{directory}\\"));
-                }
-                log::info!("Gizmondo module path: {guest_exe}");
-                summary_lines.push(format!("Module path: {guest_exe}"));
-            }
-        }
-        // GUI users actually play the game, so don't auto-fire
-        // `WM_QUIT` after a fixed number of synthetic messages —
-        // budget=0 means "run until the user stops or the game
-        // calls ExitProcess". Real input from the virtual D-pad /
-        // stylus tap arrives through `input_rx` and feeds the
-        // synthetic message pump in pocket-winceapi.
-        emu.set_synthetic_message_budget(0);
-
-        if let Some(guest_exe) = guest_path {
-            emu.set_module_path(guest_exe);
-            if let Some((directory, _)) = guest_exe.rsplit_once('\\') {
-                emu.set_default_dir(&format!("{directory}\\"));
-            }
-            if let Some(parent) = exe
-                .parent()
-                .filter(|_| !game.is_windows_ce() && !game.is_gizmondo_shell())
-            {
-                emu.mount_read_only_dir("\\Application\\", parent);
-                emu.mount_read_only_dir("\\Program Files\\Game\\", parent);
-            }
-        }
-        if let Some(process) = emu.process_mut() {
-            process.state.process_launch_enabled = true;
-        }
-
-        hook.pid = emu.process().unwrap().state.object_handles.process_id();
-        if let Some(startup) = startup.as_mut() {
-            if let Err(error) = emu.set_startup_command_line(&startup.command_line) {
-                startup.error = 8;
-                summary_lines.push(format!("command line failed: {error:#}"));
-                return (
-                    RunOutcome {
-                        summary: summary_lines.join("\n"),
-                        framebuffer: None,
-                    },
-                    0xc0000017,
-                );
-            }
-            if let Some(ack) = startup.ack.take() {
-                let _ = ack.send(Ok(()));
-            }
-            // The parent commits PROCESS_INFORMATION before releasing startup.
-            while !startup.table.start_allowed() && !hook.stop_all.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            if hook.stop_all.load(Ordering::Acquire) {
-                emu.process_mut().unwrap().state.should_stop = true;
-            }
-        }
+        hook.pid = match launch.prepare_guest(
+            &mut emu,
+            &program,
+            startup.as_mut(),
+            &hook.stop_all,
+            &mut summary_lines,
+        ) {
+            Ok(pid) => pid,
+            Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
+        };
         #[cfg(feature = "unicorn")]
         let restored = match hook
             .snapshots
@@ -712,56 +551,25 @@ impl Runner {
         });
         hook.started = true;
         #[cfg(feature = "unicorn")]
-        let fresh = restored.is_none();
-        #[cfg(not(feature = "unicorn"))]
-        let fresh = true;
-        let watch = fresh
-            && !is_gizmondo
-            && !game.is_windows_ce()
-            && game.source_cab.to_ascii_lowercase().ends_with(".cab");
-        let history = watch.then(|| {
-            pocket_core::winceapi::startup_trace::Capture::start(
-                pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW,
-            )
-        });
-        let started_at = std::time::Instant::now();
-        #[cfg(feature = "unicorn")]
-        let run_result = if let Some(restored) = restored {
+        let entry_point = if let Some(saved) = restored {
             hook.pid = emu.process().unwrap().state.object_handles.process_id();
             if hook.snapshots.restore_group.is_none() {
                 hook.foreground.store(hook.pid, Ordering::Release);
             }
-            emu.run_restored(restored, hook)
+            EntryPoint::Restored(saved)
         } else {
-            emu.run_with_hook(hook)
+            EntryPoint::Fresh
         };
         #[cfg(not(feature = "unicorn"))]
-        let run_result = emu.run_with_hook(hook);
-        let elapsed = started_at.elapsed();
-        let early = elapsed < pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW;
-        let events = history.map(|h| h.finish()).unwrap_or_default();
-        if let Err(error) = &run_result {
-            hook.runtime_error = Some(format!("{error:#}"));
-        }
-        if let Some(error) = &hook.runtime_error {
-            hook.session_error
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .get_or_insert_with(|| error.clone());
-            hook.stop_all.store(true, Ordering::Release);
-        }
-        match &run_result {
-            Ok(()) => summary_lines.push("Emulator exited cleanly.".to_string()),
-            Err(e) => summary_lines.push(format!("Emulator stopped: {e:#}")),
-        }
-        emu.stop_audio();
-
-        if let Some(process) = emu.process() {
-            if let Err(e) = process.state.registry.flush() {
-                summary_lines.push(format!("Cannot save device registry: {e}"));
-                log::error!("Cannot save device registry: {e}");
-            }
-        }
+        let entry_point = EntryPoint::Fresh;
+        let report = launch.execute(&mut emu, hook, entry_point);
+        report.stop(
+            &mut emu,
+            &mut hook.runtime_error,
+            &hook.session_error,
+            &hook.stop_all,
+            &mut summary_lines,
+        );
 
         let framebuffer = emu.process_mut().and_then(|p| {
             let frame = p
@@ -771,37 +579,11 @@ impl Runner {
                 .ok()?;
             (!frame.is_all_black()).then(|| FrameSnapshot::from_framebuffer(&frame))
         });
-        let exit_code = if run_result.is_ok() {
-            emu.process()
-                .and_then(|p| p.state.process_exit_code)
-                .unwrap_or(0)
-        } else {
-            0xc0000005
-        };
         let blank = !hook.saw_non_black && framebuffer.is_none();
-        hook.startup_exit = pocket_library::session_diagnostic::ExitPhase::for_session(
-            elapsed,
-            watch && !hook.launched_child,
-            blank,
-        );
-        if watch && (early || run_result.is_err()) {
-            summary_lines.push(format!(
-                "Startup: {} ms, no image: {blank}",
-                elapsed.as_millis()
-            ));
-            summary_lines.extend(events);
-        }
-        // A surviving child may wait for this process to exit. Publish completion
-        // after private RAM is refunded, BEFORE joining those surviving children.
-        // Otherwise a child waiting for its parent and the host joining that child
-        // wait on each other. Thread exits remain independently observable.
-        let table = emu.process().map(|p| p.state.object_handles.clone());
-        drop(emu);
-        drop(ce_view);
-        pocket_core::winceapi::gles::deferred_frame::release_reader();
-        if let Some(table) = table {
-            table.complete_process_exit(exit_code);
-        }
+        let (exit_code, phase) =
+            report.finish(&emu, hook.launched_child, blank, &mut summary_lines);
+        hook.startup_exit = phase;
+        release_process(emu, ce_view, exit_code);
         #[cfg(feature = "unicorn")]
         {
             hook.snapshots.participant = None;
@@ -825,7 +607,7 @@ fn launch_failure(
     let (summary, status) = error.report(
         Frontend::Desktop,
         lines,
-        startup.map(|guard| &mut guard.error),
+        startup.map(ProcessStartup::error_mut),
     );
     (
         RunOutcome {
@@ -1058,20 +840,6 @@ impl LaunchContext {
     }
 }
 
-struct ProcessStartup {
-    ack: Option<Sender<Result<(), u32>>>,
-    table: pocket_core::kernel::handles::HandleTable,
-    command_line: String,
-    error: u32,
-}
-impl Drop for ProcessStartup {
-    fn drop(&mut self) {
-        if let Some(ack) = self.ack.take() {
-            let _ = ack.send(Err(self.error));
-        }
-    }
-}
-
 struct RunHook {
     visual: Arc<pocket_session::visual::VisualState>,
     #[cfg(feature = "unicorn")]
@@ -1177,12 +945,8 @@ impl RunHook {
                 let command_line = request.command_line.clone();
                 let guest_path = request.guest_path.clone();
                 let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-                let startup = ProcessStartup {
-                    ack: Some(ready_tx),
-                    table: child_table.clone(),
-                    command_line,
-                    error: 193,
-                };
+                let startup =
+                    ProcessStartup::new(child_table.clone(), command_line, Some(ready_tx));
                 let clock = pocket_core::kernel::guest_clock::GuestClockSnapshot::capture();
                 let clock_at = Instant::now();
                 let spawned = std::thread::Builder::new()
@@ -1290,12 +1054,11 @@ impl RunHook {
                     Some(&request.guest_path),
                     state.memory_division.clone(),
                     state.child_handle_context(request.process_handle),
-                    Some(ProcessStartup {
-                        ack: None,
-                        table: state.object_handles.child(request.process_handle).unwrap(),
-                        command_line: request.command_line.clone(),
-                        error: 193,
-                    }),
+                    Some(ProcessStartup::new(
+                        state.object_handles.child(request.process_handle).unwrap(),
+                        request.command_line.clone(),
+                        None,
+                    )),
                     &mut child_hook,
                 );
                 exit_code = code;

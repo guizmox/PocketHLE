@@ -1,7 +1,7 @@
 use super::*;
 use pocket_library::{CpuBackendPref, GamePlatform};
 
-fn game(platform: GamePlatform) -> GameEntry {
+pub(super) fn game(platform: GamePlatform) -> GameEntry {
     serde_json::from_value(serde_json::json!({
         "id":"probe", "display_name":"Probe", "source_cab":"probe.cab",
         "executable":"extracted/probe.exe", "platform":platform

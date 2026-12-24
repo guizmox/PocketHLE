@@ -12,6 +12,7 @@ pub enum Failure {
     CeImage,
     Image,
     Handles,
+    CommandLine,
     Memory,
     Storage,
     Profile,
@@ -35,7 +36,7 @@ impl Failure {
         use Frontend::*;
         let (status, parent) = match (self, frontend) {
             (Cpu | CeImage | Image, _) => (0xc0000135, None),
-            (Handles, _) | (Memory, Desktop) => (0xc0000017, Some(8)),
+            (Handles | CommandLine, _) | (Memory, Desktop) => (0xc0000017, Some(8)),
             (Memory, Android) => (0xc0000135, Some(8)),
             (Storage | Profile, _) | (Registry, Desktop) => (29, Some(29)),
             (Gps | Colors, Desktop) => (87, Some(87)),
@@ -70,7 +71,7 @@ impl LaunchError {
         }
     }
 
-    /// Storage and CE initialization return standalone diagnostics.
+    /// Keep standalone diagnostics distinct from errors appended to the launch summary.
     pub fn report(
         self,
         frontend: Frontend,
@@ -81,7 +82,9 @@ impl LaunchError {
         if let (Some(slot), Some(error)) = (parent, codes.parent) {
             *slot = error;
         }
-        if matches!(self.failure, Failure::Storage | Failure::CeImage) {
+        if matches!(self.failure, Failure::Storage | Failure::CeImage)
+            || (self.failure == Failure::CommandLine && frontend == Frontend::Android)
+        {
             return (self.message, codes.status);
         }
         lines.push(self.message);

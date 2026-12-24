@@ -176,6 +176,14 @@ process settings, attach inherited handles before dividing memory, and keep the
 graphics pack active throughout execution. Android publishes its audio tap
 before starting playback. Desktop owns texture capture and the cellular prompt.
 
+[Guest mounts](../crates/pocket-session/src/launch/guest.rs) are ordered. Preserve
+the desktop-only expresso alias and child directory overrides. The guest path
+selects the executable, while the [startup handshake](../crates/pocket-session/src/launch/startup.rs)
+selects child arguments and acknowledges readiness before waiting for permission.
+After [execution](../crates/pocket-session/src/launch/execution.rs), present the
+final frame before classifying the exit. Release memory and publish process
+completion before joining children that may be waiting for the parent.
+
 Keep the [exit status and parent reply](../crates/pocket-session/src/launch/error.rs)
 separate. A missing parent override preserves the startup guard's error.
 Desktop permits a trace-only CPU fallback. Android requires Unicorn.

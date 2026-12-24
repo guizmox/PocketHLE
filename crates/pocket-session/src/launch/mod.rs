@@ -3,7 +3,13 @@
 mod cpu;
 mod display;
 mod error;
+mod execution;
+mod guest;
 mod registry;
+mod startup;
+pub use execution::{release_process, EntryPoint, RunReport};
+pub use guest::GuestProgram;
+pub use startup::ProcessStartup;
 #[cfg(test)]
 mod tests;
 

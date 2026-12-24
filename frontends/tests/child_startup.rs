@@ -18,14 +18,9 @@ fn check_failed_launch(contents: Option<&[u8]>) {
     }
 
     let (ack, replies) = channel();
-    let startup = ProcessStartup {
-        ack: Some(ack),
-        table: Default::default(),
-        command_line: String::new(),
-        error: 193,
-    };
-    // A regression that accepts the image must not wait for a parent thread.
-    startup.table.allow_start();
+    let table = pocket_core::kernel::handles::HandleTable::default();
+    table.allow_start();
+    let startup = ProcessStartup::new(table, String::new(), Some(ack));
     let (summary, status) = run_test_child(root, &game, startup);
     assert!(summary.contains("load_pe failed"), "{summary}");
     // The guest exit status and the parent's Win32 error are separate contracts.

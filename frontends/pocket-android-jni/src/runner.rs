@@ -28,9 +28,7 @@
 //! session ended and stop calling back in).
 
 use pocket_core::child_jobs::{self, ChildJob};
-use pocket_core::kernel::{
-    handles::HandleTable, memory_division::MemoryDivision, ProcessHandleContext,
-};
+use pocket_core::kernel::{memory_division::MemoryDivision, ProcessHandleContext};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -44,7 +42,9 @@ use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaInput, SystemMe
 #[cfg(all(test, feature = "arm-diagnostics"))]
 use pocket_core::Emulator;
 use pocket_library::{is_gizmondo_game, GameEntry, Library};
-use pocket_session::launch::{Frontend, LaunchError, NativeLaunch};
+use pocket_session::launch::{
+    release_process, EntryPoint, Frontend, GuestProgram, LaunchError, NativeLaunch, ProcessStartup,
+};
 
 #[cfg(feature = "unicorn")]
 #[path = "runner_snapshots.rs"]
@@ -617,20 +617,6 @@ impl LaunchContext {
     }
 }
 
-struct ProcessStartup {
-    ack: Option<Sender<Result<(), u32>>>,
-    table: HandleTable,
-    command_line: String,
-    error: u32,
-}
-impl Drop for ProcessStartup {
-    fn drop(&mut self) {
-        if let Some(ack) = self.ack.take() {
-            let _ = ack.send(Err(self.error));
-        }
-    }
-}
-
 fn run_process(
     library_root: &std::path::Path,
     entry: &GameEntry,
@@ -685,12 +671,15 @@ fn run_process_inner(
         format!("Application: {}", entry.display_name),
         format!("Backend: {}", entry.settings.cpu_backend.label()),
     ];
-    let exe = if guest_path.is_some() {
-        entry.executable_path(library_root)
-    } else {
-        entry.launch_path(library_root)
-    };
-    let image = pocket_core::pe::load_file(&exe);
+    let program = GuestProgram::new(
+        Frontend::Android,
+        entry,
+        library_root,
+        card_root,
+        guest_path,
+    );
+    let exe = &program.executable;
+    let image = pocket_core::pe::load_file(exe);
     summary_lines.push(format!("Executable: {}", exe.display()));
 
     let launcher_config = {
@@ -728,7 +717,7 @@ fn run_process_inner(
             let screen = entry.settings.screen.resolve_image(Some(image));
             if guest_path.is_none() || hook.has_managed_restore() {
                 return run_compact_framework(
-                    &exe,
+                    exe,
                     entry,
                     library_root,
                     &launcher_config,
@@ -751,7 +740,7 @@ fn run_process_inner(
     };
     summary_lines.push(format!("Effective backend: {}", effective_backend.label()));
     launch.configure_execution(&mut emu);
-    let ce_image = match launch.load_image(&mut emu, &exe, &mut hook.ce_environment) {
+    let ce_image = match launch.load_image(&mut emu, exe, &mut hook.ce_environment) {
         Ok(image) => image,
         Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
     };
@@ -812,144 +801,16 @@ fn run_process_inner(
     emu.start_audio();
     let (screen_width, screen_height) = launch.configure_screen(&mut emu);
     summary_lines.push(format!("Screen: {screen_width}x{screen_height}"));
-    let extracted = entry.extracted_dir(library_root);
-
-    if !entry.is_windows_ce() && !entry.is_gizmondo_shell() {
-        emu.mount_read_only_dir("\\Application\\", &extracted);
-        emu.mount_read_only_dir("\\Program Files\\", &extracted);
-        emu.mount_read_only_dir("\\Program Files\\Game\\", &extracted);
-        if is_gizmondo {
-            let flash_disk = entry.gizmondo_flash_dir(library_root);
-            emu.mount_save_dir("\\Flash Disk\\", &flash_disk);
-            summary_lines.push(format!(
-                "Mounted Gizmondo Flash Disk at {}",
-                flash_disk.display()
-            ));
-            emu.mount_read_only_dir("\\SD Card\\", card_root);
-            emu.mount_read_only_dir("\\Storage Card\\", card_root);
-            if entry.settings.storage_card_dir.is_none() {
-                emu.mount_read_only_dir("\\SD Card\\Game\\", &extracted);
-                emu.mount_read_only_dir("\\Storage Card\\Game\\", &extracted);
-            }
-            log::info!("Gizmondo SD Card directory: {}", card_root.display());
-            summary_lines.push(format!(
-                "Mounted Gizmondo SD-card layout at {}",
-                card_root.display()
-            ));
-        }
-        for (prefix, directory) in entry.install_mounts(library_root) {
-            emu.mount_read_only_dir(&prefix, directory);
-        }
-        let origin = if startup.is_some() {
-            pocket_library::LaunchOrigin::Child
-        } else {
-            pocket_library::LaunchOrigin::Library
-        };
-        if let Some(defaults) = entry.launch_defaults(library_root, origin) {
-            let paths = defaults.paths;
-            emu.mount_read_only_dir(
-                &paths.install_prefix,
-                entry.install_mount_dir(library_root, &paths.install_prefix),
-            );
-            emu.set_module_path(&paths.module_path);
-            emu.set_default_dir(&paths.working_dir);
-            if let Some(args) = defaults.arguments {
-                if let Err(error) = emu.set_startup_command_line(&args) {
-                    summary_lines.push(format!("Portable arguments unavailable: {error:#}"));
-                }
-            }
-            let save_dir = entry.save_dir(library_root);
-            emu.mount_save_dir(&paths.save_prefix, &save_dir);
-            if let Some(alias) = &paths.save_alias {
-                emu.mount_save_dir(alias, &save_dir);
-                summary_lines.push(format!("CAB writable alias: {alias}"));
-            }
-            summary_lines.push(format!("Module path: {}", paths.module_path));
-            if let Some(process) = emu.process_mut() {
-                process.state.cedb.path = Some(save_dir.join("cedb-contacts.json"));
-            }
-            summary_lines.push(format!(
-                "Save data: {} -> {:?}",
-                save_dir.display(),
-                paths.save_prefix
-            ));
-        }
-        if is_gizmondo {
-            for (prefix, directory) in entry.gizmondo_card_save_mounts(library_root) {
-                emu.mount_save_dir(&prefix, directory);
-            }
-        }
-        if !is_gizmondo {
-            for (prefix, directory) in entry.application_data_mounts(library_root) {
-                emu.mount_isolated_save_dir(&prefix, directory);
-            }
-        }
-        if entry.my_documents_uses_separate_directory(library_root) {
-            emu.mount_isolated_save_dir(
-                r"\My Documents",
-                entry.save_dir(library_root).join("my-documents"),
-            );
-        }
-        if !is_gizmondo && entry.source_cab.to_ascii_lowercase().ends_with(".cab") {
-            if let Some(install_dir) = entry.install_dir.as_deref() {
-                match emu.complete_cab_registry_setup(&extracted, install_dir) {
-                    Ok(count) if count != 0 => {
-                        summary_lines.push(format!("CAB registry setup completed: {count}"))
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        log::warn!("CAB registry setup failed: {error:#}");
-                        summary_lines.push(format!("CAB registry setup failed: {error:#}"));
-                    }
-                }
-            }
-        }
-        // Keep the executable's directory inside the card, as on desktop. Native
-        // DLLs use GetModuleFileName to locate their configuration and assets.
-    }
-    if is_gizmondo && !entry.is_gizmondo_shell() {
-        if let Some(guest_exe) = entry.gizmondo_guest_exe_path(library_root) {
-            emu.set_module_path(&guest_exe);
-            if let Some((directory, _)) = guest_exe.rsplit_once('\\') {
-                emu.set_default_dir(&format!("{directory}\\"));
-            }
-            log::info!("Gizmondo module path: {guest_exe}");
-            summary_lines.push(format!("Module path: {guest_exe}"));
-        }
-    }
-    // Match the desktop GUI: a real user is in the loop, so don't
-    // auto-fire WM_QUIT after a fixed number of synthetic messages.
-    emu.set_synthetic_message_budget(0);
-
-    if let Some(guest_path) = guest_path {
-        emu.set_module_path(guest_path);
-        if let Some((directory, _)) = guest_path.rsplit_once('\\') {
-            emu.set_default_dir(&format!("{directory}\\"));
-        }
-    }
-    let kernel = &mut emu.process_mut().unwrap().state;
-    kernel.process_launch_enabled = true;
-    hook.pid = kernel.object_handles.process_id();
-
-    if let Some(startup) = startup.as_mut() {
-        if let Err(error) = emu.set_startup_command_line(&startup.command_line) {
-            startup.error = 8;
-            return (
-                format!("Cannot initialize child command line: {error:#}"),
-                0xc0000017,
-            );
-        }
-        if let Some(ack) = startup.ack.take() {
-            let _ = ack.send(Ok(()));
-        }
-        // Commit PROCESS_INFORMATION before any child instruction can execute.
-        while !startup.table.start_allowed() && !hook.stop_all.load(Ordering::Acquire) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if hook.stop_all.load(Ordering::Acquire) {
-            emu.process_mut().unwrap().state.should_stop = true;
-        }
-    }
+    hook.pid = match launch.prepare_guest(
+        &mut emu,
+        &program,
+        startup.as_mut(),
+        &hook.stop_all,
+        &mut summary_lines,
+    ) {
+        Ok(pid) => pid,
+        Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
+    };
     #[cfg(feature = "unicorn")]
     let restored = match hook
         .snapshots
@@ -1016,52 +877,17 @@ fn run_process_inner(
     });
     hook.started = true;
     #[cfg(feature = "unicorn")]
-    let fresh = restored.is_none();
+    let entry_point = restored.map_or(EntryPoint::Fresh, EntryPoint::Restored);
     #[cfg(not(feature = "unicorn"))]
-    let fresh = true;
-    let watch = fresh
-        && !is_gizmondo
-        && !entry.is_windows_ce()
-        && entry.source_cab.to_ascii_lowercase().ends_with(".cab");
-    let history = watch.then(|| {
-        pocket_core::winceapi::startup_trace::Capture::start(
-            pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW,
-        )
-    });
-    let started_at = std::time::Instant::now();
-    #[cfg(feature = "unicorn")]
-    let run_result = if let Some(restored) = restored {
-        emu.run_restored(restored, hook)
-    } else {
-        emu.run_with_hook(hook)
-    };
-    #[cfg(not(feature = "unicorn"))]
-    let run_result = emu.run_with_hook(hook);
-    let elapsed = started_at.elapsed();
-    let early = elapsed < pocket_library::session_diagnostic::STARTUP_DIAGNOSTIC_WINDOW;
-    let events = history.map(|h| h.finish()).unwrap_or_default();
-    if let Err(error) = &run_result {
-        hook.runtime_error = Some(format!("{error:#}"));
-    }
-    if let Some(error) = &hook.runtime_error {
-        hook.state
-            .session_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(|| error.clone());
-        hook.stop_all.store(true, Ordering::Release);
-    }
-    match &run_result {
-        Ok(()) => summary_lines.push("Emulator exited cleanly.".to_string()),
-        Err(e) => summary_lines.push(format!("Emulator stopped: {e:#}")),
-    }
-    emu.stop_audio();
-    if let Some(process) = emu.process() {
-        if let Err(e) = process.state.registry.flush() {
-            summary_lines.push(format!("Cannot save device registry: {e}"));
-            log::error!("Cannot save device registry: {e}");
-        }
-    }
+    let entry_point = EntryPoint::Fresh;
+    let report = launch.execute(&mut emu, hook, entry_point);
+    report.stop(
+        &mut emu,
+        &mut hook.runtime_error,
+        &hook.state.session_error,
+        &hook.stop_all,
+        &mut summary_lines,
+    );
 
     let mut final_image = false;
     // Push one last framebuffer so the UI ends up showing whatever
@@ -1079,35 +905,10 @@ fn run_process_inner(
         }
     }
 
-    let code = if run_result.is_ok() {
-        emu.process()
-            .and_then(|p| p.state.process_exit_code)
-            .unwrap_or(0)
-    } else {
-        0xc0000005
-    };
     let blank = !hook.saw_non_black && !final_image;
-    hook.startup_exit = pocket_library::session_diagnostic::ExitPhase::for_session(
-        elapsed,
-        watch && !hook.launched_child,
-        blank,
-    );
-    if watch && (early || run_result.is_err()) {
-        summary_lines.push(format!(
-            "Startup: {} ms, no image: {blank}",
-            elapsed.as_millis()
-        ));
-        summary_lines.extend(events);
-    }
-    // RAMTEST's orphan waits for its parent while remaining alive itself.
-    // Refund private RAM and publish parent completion BEFORE joining children.
-    let table = emu.process().map(|p| p.state.object_handles.clone());
-    drop(emu);
-    drop(ce_view);
-    pocket_core::winceapi::gles::deferred_frame::release_reader();
-    if let Some(table) = table {
-        table.complete_process_exit(code);
-    }
+    let (code, phase) = report.finish(&emu, hook.launched_child, blank, &mut summary_lines);
+    hook.startup_exit = phase;
+    release_process(emu, ce_view, code);
     #[cfg(feature = "unicorn")]
     {
         hook.snapshots.participant = None;
@@ -1124,7 +925,7 @@ fn launch_failure(
     error.report(
         Frontend::Android,
         lines,
-        startup.map(|guard| &mut guard.error),
+        startup.map(ProcessStartup::error_mut),
     )
 }
 
@@ -1411,12 +1212,8 @@ impl SessionHook {
                 let command_line = request.command_line.clone();
                 let guest_path = request.guest_path.clone();
                 let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-                let startup = ProcessStartup {
-                    ack: Some(ready_tx),
-                    table: child_table.clone(),
-                    command_line,
-                    error: 193,
-                };
+                let startup =
+                    ProcessStartup::new(child_table.clone(), command_line, Some(ready_tx));
                 let spawned = std::thread::Builder::new()
                     .name(format!("pockethle-process-{}", table.process_id()))
                     .spawn(move || {
