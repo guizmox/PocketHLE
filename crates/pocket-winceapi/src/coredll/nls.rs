@@ -330,6 +330,7 @@ fn get_locale_info_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     let (key, default) = match kind & !NO_USER_OVERRIDE {
         2 => ("", "en-US"),
         4 => ("", "English"),
+        0xd => ("iMeasure", "1"),
         0xe => ("sDecimal", "."),
         0xf => ("sThousand", ","),
         0x10 => ("sGrouping", "3;0"),
@@ -337,6 +338,8 @@ fn get_locale_info_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         0x12 => ("iLZero", "1"),
         0x14 => ("sCurrency", "$"),
         0x15 => ("", "USD"),
+        0x50 => ("sPositiveSign", ""),
+        0x51 => ("sNegativeSign", "-"),
         _ => {
             set_thread_error(ctx, 1004);
             return Ok(DispatchOutcome::ReturnedR0(0));

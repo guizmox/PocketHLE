@@ -5918,6 +5918,57 @@ fn hidden_main_window_waits_for_explicit_show_before_sizing_and_focus() {
 }
 
 #[test]
+fn ce_first_show_activates_once_before_focus_unless_suppressed() {
+    for (cmd, ex_style, activates) in [
+        (5, 0, true),
+        (4, 0, false),
+        (8, 0, false),
+        (7, 0, false),
+        (5, 0x0800_0000, false),
+    ] {
+        let mut cpu = StubCpu::new();
+        let mut kernel = fresh_kernel();
+        kernel.ce_version = Some((6, 0, 0));
+        kernel.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
+        kernel.active_window = 42;
+        kernel.window_procs.insert(FAKE_HWND, 0x10000);
+        kernel.window_styles.insert(FAKE_HWND, (0, ex_style));
+        kernel.window_visibility.insert(FAKE_HWND, false);
+        let thunk = dummy_thunk();
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        ctx.cpu.write_reg(ArmReg::R0, FAKE_HWND).unwrap();
+        ctx.cpu.write_reg(ArmReg::R1, cmd).unwrap();
+        assert_eq!(
+            show_window(&mut ctx).unwrap(),
+            DispatchOutcome::JumpTo(0x10000)
+        );
+        assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_SIZE);
+        assert_eq!(
+            show_window(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        let mut expected = vec![(WM_SHOWWINDOW, 1, 0)];
+        if activates {
+            expected.extend([(WM_ACTIVATE, 1, 42), (WM_SETFOCUS, 0, 0)]);
+        }
+        assert_eq!(
+            ctx.kernel.active_window,
+            if activates { FAKE_HWND } else { 42 }
+        );
+        assert_eq!(ctx.kernel.pending_startup, expected);
+        ctx.kernel.pending_startup.clear();
+        ctx.cpu.write_reg(ArmReg::R0, FAKE_HWND).unwrap();
+        ctx.cpu.write_reg(ArmReg::R1, cmd).unwrap();
+        show_window(&mut ctx).unwrap();
+        assert!(ctx.kernel.pending_startup.is_empty());
+    }
+}
+
+#[test]
 fn show_window_invalidates_a_newly_visible_window_once() {
     let mut cpu = StubCpu::new();
     let mut kernel = fresh_kernel();

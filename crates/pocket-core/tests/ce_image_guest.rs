@@ -173,26 +173,70 @@ fn image_socket_and_bluetooth_ordinals() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn load_ce6_app(
+    emu: &mut Emulator,
+    image: &Arc<WindowsCeImage>,
+    root: &std::path::Path,
+    exe: &str,
+) -> anyhow::Result<tempfile::TempDir> {
+    let data = tempfile::tempdir()?;
+    emu.set_windows_ce_image(image.clone())?;
+    emu.load_pe(root.join("Windows").join(exe))?;
+    emu.set_screen_size(640, 480);
+    emu.set_module_path(&format!(r"\Windows\{exe}"));
+    emu.set_default_dir("\\Windows\\");
+    emu.set_synthetic_message_budget(0);
+    emu.max_slices = 0;
+    image.configure_device(&mut emu.process_mut().unwrap().state, data.path())?;
+    Ok(data)
+}
+
+#[test]
+#[ignore = "requires CE6 pword.exe and ceplayer.exe in POCKETHLE_CE_IMAGE"]
+fn original_ce6_applications_initialize() -> anyhow::Result<()> {
+    let root = PathBuf::from(std::env::var("POCKETHLE_CE_IMAGE")?);
+    let image = Arc::new(WindowsCeImage::load(&root, (6, 0, 0))?);
+    for exe in ["pword.exe", "ceplayer.exe"] {
+        let mut emu = Emulator::with_unicorn_cpu()?;
+        let _data = load_ce6_app(&mut emu, &image, &root, exe)?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut ready = false;
+        emu.run_with_hook(&mut |state: &mut KernelState| {
+            // A title bar alone does not mean the editor or player initialized.
+            ready = if exe == "pword.exe" {
+                state
+                    .window_classes
+                    .values()
+                    .any(|class| class == "RICHEDIT20W")
+            } else {
+                state
+                    .window_titles
+                    .values()
+                    .any(|title| title == "DShowMsgWindow")
+            };
+            if ready || Instant::now() >= deadline {
+                FrameAction::Stop
+            } else {
+                FrameAction::Continue
+            }
+        })?;
+        anyhow::ensure!(ready, "{exe} failed to initialize");
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires an original extracted ARM CE6 filesystem in POCKETHLE_CE_IMAGE"]
 fn original_explorer_starts_with_a_fresh_device() -> anyhow::Result<()> {
     let root = PathBuf::from(std::env::var("POCKETHLE_CE_IMAGE")?);
     let image = Arc::new(WindowsCeImage::load(&root, (6, 0, 0))?);
-    let data = tempfile::tempdir()?;
     let mut emu = Emulator::with_unicorn_cpu()?;
     if let Some(path) = std::env::var_os("POCKETHLE_CE_TRACE") {
         emu.set_trace_sink(Box::new(std::io::BufWriter::new(std::fs::File::create(
             path,
         )?)));
     }
-    emu.set_windows_ce_image(image.clone())?;
-    emu.load_pe(root.join("Windows/explorer.exe"))?;
-    emu.set_screen_size(640, 480);
-    emu.set_module_path("\\Windows\\explorer.exe");
-    emu.set_default_dir("\\Windows\\");
-    emu.set_synthetic_message_budget(0);
-    emu.max_slices = 0;
-    image.configure_device(&mut emu.process_mut().unwrap().state, data.path())?;
+    let data = load_ce6_app(&mut emu, &image, &root, "explorer.exe")?;
     let mut boot = Boot {
         until: Instant::now() + Duration::from_secs(10),
         window: false,

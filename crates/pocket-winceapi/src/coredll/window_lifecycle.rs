@@ -628,7 +628,7 @@ fn resume_window_show(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
                 && ctx.cpu.read_reg(ArmReg::Sp)? >= frame.sp
             {
                 // Preserve synchronous focus for popups and the first reveal
-                // of a hidden window.
+                // of a hidden standalone game window.
                 // COD2 saves its audio level on focus loss and restores it on
                 // focus gain: a late synthetic WM_SETFOCUS reaches its game loop
                 // without a preceding loss and restores an uninitialized zero.
@@ -640,7 +640,7 @@ fn resume_window_show(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
                     // An already visible window receives a redundant ShowWindow.
                     // Do not pull focus ahead of its queued activation here either.
                     && (!defer_initial_focus(ctx.kernel, hwnd)
-                        || ctx.kernel.pending_startup.iter().any(|m| m.0 == WM_SHOWWINDOW))
+                        || (ctx.kernel.ce_version.is_none() && ctx.kernel.pending_startup.iter().any(|m| m.0 == WM_SHOWWINDOW)))
                     && ctx
                         .kernel
                         .pending_startup
@@ -789,7 +789,7 @@ fn allocate_create_struct(
 
 // Overlapped windows can defer focus while activation is pending.
 // An implicit show consumes focus during creation, before ShowWindow.
-// Popups and initially hidden windows retain synchronous first-show focus.
+// Popups and initially hidden standalone games retain synchronous first-show focus.
 fn defer_initial_focus(kernel: &KernelState, hwnd: u32) -> bool {
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_CHILD: u32 = 0x4000_0000;
@@ -915,17 +915,22 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
             *style &= !0x1000_0000;
         }
     }
-    if show
+    let previous = ctx.kernel.active_window;
+    let ce_image = ctx.kernel.ce_version.is_some();
+    let activate = show
+        && !matches!(cmd_show, 4 | 8)
         && ctx
             .kernel
             .window_styles
             .get(&hwnd)
-            .is_some_and(|s| s.0 & 0x4000_0000 == 0)
-    {
-        if !matches!(cmd_show, 4 | 8) {
-            ctx.kernel.active_window = hwnd;
-            raise_window_panels(ctx.kernel, hwnd);
-        }
+            .is_some_and(|&(style, ex)| {
+                style & 0x4000_0000 == 0
+                    && (!ce_image
+                        || (ex & WS_EX_NOACTIVATE == 0 && !matches!(cmd_show, SW_MINIMIZE | 7)))
+            });
+    if activate {
+        ctx.kernel.active_window = hwnd;
+        raise_window_panels(ctx.kernel, hwnd);
     }
     if let Some(visible) = ctx.kernel.window_visibility.get_mut(&hwnd) {
         *visible = show;
@@ -979,10 +984,15 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         && ctx.kernel.creation.frame().is_none()
     {
         if newly_shown && ctx.kernel.pending_startup.is_empty() {
-            // Explicit show has already selected the active window above.
-            // Do not replay the implicit activation from CreateWindowExW.
+            // Hidden windows received no implicit activation at creation.
+            // CE desktop applications can initialize controls on WA_ACTIVE.
             ctx.kernel.pending_startup.push_back((WM_SHOWWINDOW, 1, 0));
-            if ctx.kernel.active_window == hwnd && !matches!(cmd_show, 4 | 8) {
+            if activate {
+                if ce_image && previous != hwnd {
+                    ctx.kernel
+                        .pending_startup
+                        .push_back((WM_ACTIVATE, 1, previous));
+                }
                 ctx.kernel.pending_startup.push_back((WM_SETFOCUS, 0, 0));
             }
         }

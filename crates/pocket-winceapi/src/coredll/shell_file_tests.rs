@@ -405,22 +405,40 @@ fn sort_compares_guest_item_data_and_keeps_row_identity() {
 }
 
 #[test]
-fn locale_numeric_separators_include_the_terminator() {
+fn locale_numeric_fields_include_the_terminator() {
     let (mut cpu, mut k, mut d) = framework_setup();
     k.ce_version = Some((6, 0, 0));
-    for (field, expected) in [(14, "."), (15, ","), (16, "3;0")] {
+    for (field, expected) in [
+        (13, "1"),
+        (14, "."),
+        (15, ","),
+        (16, "3;0"),
+        (80, ""),
+        (81, "-"),
+    ] {
+        let size = expected.len() as u32 + 1;
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut k,
+                &mut d,
+                "coredll.dll",
+                "GetLocaleInfoW",
+                &[0x400, field, 0, 0]
+            ),
+            DispatchOutcome::ReturnedR0(size)
+        );
         let n = call(
             &mut cpu,
             &mut k,
             &mut d,
             "coredll.dll",
             "GetLocaleInfoW",
-            &[0x400, field, 0x1200, 12],
+            &[0x400, field, 0x1200, size],
         );
-        assert_eq!(n, DispatchOutcome::ReturnedR0(expected.len() as u32 + 1));
+        assert_eq!(n, DispatchOutcome::ReturnedR0(size));
         assert_eq!(
-            cpu.read_mem(0x1200, (expected.len() as u32 + 1) * 2)
-                .unwrap(),
+            cpu.read_mem(0x1200, size * 2).unwrap(),
             expected
                 .encode_utf16()
                 .chain([0])

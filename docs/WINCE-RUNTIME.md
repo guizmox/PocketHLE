@@ -537,8 +537,12 @@ resumes only through its captured bytes, then reports a connection abort.
 See [handle coverage](SNAPSHOTS.md#handle-coverage).
 [Restore pipeline](SNAPSHOTS.md) · [WinCE record registry](SNAPSHOT-WINCE-FORMAT.md)
 
-The [native Explorer test](../crates/pocket-core/tests/ce_image_guest.rs)
-requires an original extracted ARM CE6 image. Unit fixtures exercise
+The [native CE6 tests](../crates/pocket-core/tests/ce_image_guest.rs) use an
+extracted ARM image in `POCKETHLE_CE_IMAGE`. With Explorer, Pocket Word and
+Media Player installed, run
+`cargo test -p pocket-core --features unicorn --test ce_image_guest original_ -- --ignored`
+to check shell restore, editor creation and player initialization. This
+does not exercise media playback. Unit fixtures exercise
 PE, VFS, handles, callbacks, memory and restore independently of image
 availability. See [validation evidence](testing/README.md) for test scope.
 
