@@ -56,8 +56,10 @@ pub enum PocketPcVersion {
     Ce30,
     #[serde(rename = "4.0")]
     Ce40,
-    #[serde(rename = "4.2")]
-    Ce42,
+    #[serde(rename = "4.20", alias = "4.2")]
+    Ce420,
+    #[serde(rename = "4.21")]
+    Ce421,
     #[serde(rename = "5.0")]
     Ce50,
     #[serde(rename = "5.1")]
@@ -68,11 +70,12 @@ pub enum PocketPcVersion {
     Ce60,
 }
 impl PocketPcVersion {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Ce211,
         Self::Ce30,
         Self::Ce40,
-        Self::Ce42,
+        Self::Ce420,
+        Self::Ce421,
         Self::Ce50,
         Self::Ce51,
         Self::Ce52,
@@ -83,7 +86,8 @@ impl PocketPcVersion {
             Self::Ce211 => "2.11",
             Self::Ce30 => "3.0",
             Self::Ce40 => "4.0",
-            Self::Ce42 => "4.2",
+            Self::Ce420 => "4.20",
+            Self::Ce421 => "4.21",
             Self::Ce50 => "5.0",
             Self::Ce51 => "5.1",
             Self::Ce52 => "5.2",
@@ -95,10 +99,11 @@ impl PocketPcVersion {
             Self::Ce211 => (2, 11, 0),
             Self::Ce30 => (3, 0, 0),
             Self::Ce40 => (4, 0, 0),
-            Self::Ce42 => (4, 2, 1081),
+            Self::Ce420 => (4, 20, 1081),
+            Self::Ce421 => (4, 21, 1088),
             Self::Ce50 => (5, 0, 0),
             Self::Ce51 => (5, 1, 0),
-            Self::Ce52 => (5, 2, 19208),
+            Self::Ce52 => pocket_kernel::DEFAULT_POCKET_PC_VERSION,
             Self::Ce60 => (6, 0, 0),
         }
     }

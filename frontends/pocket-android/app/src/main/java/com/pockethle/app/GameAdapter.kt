@@ -68,7 +68,7 @@ class GameAdapter(
             }
             val showArtwork = !gizmondo || bitmap != null
             itemView.findViewById<View>(R.id.game_card_fallback).visibility = if (showArtwork) View.GONE else View.VISIBLE
-            if (gizmondo) artwork.setImageBitmap(bitmap) else artwork.setImageDrawable(PocketPcArtworkDrawable(bitmap))
+            if (gizmondo) artwork.setImageBitmap(bitmap) else artwork.setImageDrawable(PocketPcArtworkDrawable(bitmap, entry.targetLabel))
             artwork.visibility = if (showArtwork) View.VISIBLE else View.GONE
             label.visibility = if (showArtwork) View.GONE else View.VISIBLE
             itemView.contentDescription = entry.displayName

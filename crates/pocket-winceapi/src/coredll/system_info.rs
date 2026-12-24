@@ -54,7 +54,7 @@ pub(super) fn system_parameters_info_w(
         ctx.cpu.write_mem(out, &data)?;
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
-    if ctx.arg_u32(0)? == 0x30 {
+    if action == 0x30 {
         // SPI_GETWORKAREA
         let out = ctx.arg_u32(2)?;
         if !vfs_probe_output(ctx, out, 16) {
@@ -84,9 +84,12 @@ pub(super) fn system_parameters_info_w(
         bytes[8..12].copy_from_slice(&w.to_le_bytes());
         bytes[12..16].copy_from_slice(&h.saturating_sub(bottom).max(top.min(h)).to_le_bytes());
         ctx.cpu.write_mem(out, &bytes)?;
+        return Ok(DispatchOutcome::ReturnedR0(1));
     }
-    // Retain existing handling of other SPI actions in this incremental change.
-    Ok(DispatchOutcome::ReturnedR0(1))
+    // Never claim to have filled an unsupported output buffer. In particular,
+    // the OEM platform version cannot be inferred from the CE kernel version.
+    set_thread_error(ctx, ERROR_NOT_SUPPORTED);
+    Ok(DispatchOutcome::ReturnedR0(0))
 }
 
 pub(super) fn get_system_metrics(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

@@ -1505,7 +1505,7 @@ pub(super) fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     {
         return list_view_context_menu(ctx);
     }
-    if ctx.kernel.ce_version.unwrap_or((5, 2, 19208)) >= (4, 2, 0) {
+    if ctx.kernel.reported_ce_version() >= (4, 20, 0) {
         if matches!(message, 0x205 | 0xa5)
             && !ctx
                 .kernel

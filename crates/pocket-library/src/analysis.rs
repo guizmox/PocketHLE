@@ -25,6 +25,7 @@ pub fn detect_graphics_api(path: &std::path::Path) -> Option<&'static str> {
 
 #[derive(Clone)]
 struct ModuleGraphics {
+    ce_target: Option<(u16, u16)>,
     options: GraphicsOptions,
     label: Option<&'static str>,
     dependencies: std::collections::BTreeSet<String>,
@@ -160,6 +161,7 @@ fn read_graphics_module(path: &std::path::Path) -> Option<ModuleGraphics> {
     options.gles |= label.is_some_and(|api| api.starts_with(GLES_GENERIC));
     let label = managed.or(label);
     Some(ModuleGraphics {
+        ce_target: image.ce_target,
         options,
         high_resolution_aware: image.high_resolution_aware,
         imported_gles,
@@ -305,27 +307,66 @@ pub fn game_card_identity(game: &GameEntry, root: &std::path::Path) -> (bool, Op
     )
 }
 
+/// A subsystem target identifies a family at best. CE 3.0 spans both Pocket PC releases.
+fn target_labels(version: (u16, u16)) -> Option<(&'static str, &'static str)> {
+    Some(match version {
+        (2, 11) => ("CE 2.11", "Windows CE 2.11"),
+        (3, 0) => ("CE 3.0", "Pocket PC 2000 / 2002"),
+        (4, 0) => ("CE 4.0", "Windows CE 4.0"),
+        (4, 20) => ("WM 2003", "Windows Mobile 2003"),
+        (4, 21) => ("WM 2003 SE", "Windows Mobile 2003 SE"),
+        (5, 0) => ("CE 5.0", "Windows CE 5.0"),
+        (5, 1) => ("WM 5.0", "Windows Mobile 5.0"),
+        (5, 2) => ("WM 6.x", "Windows Mobile 6.x"),
+        (6, 0) => ("CE 6.0", "Windows CE 6.0"),
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub struct CardDisplay {
+    pub size: (u32, u32),
+    pub graphics_api: Option<&'static str>,
+    pub target: Option<&'static str>,
+}
+
 /// Both frontends use the actual launch variant once for the card caption.
 /// Changing the selected EXE, adding/removing a sibling, or replacing a local
 /// graphics DLL still uses the existing detection and metadata invalidation.
-pub fn game_card_display(
-    game: &GameEntry,
-    root: &std::path::Path,
-    gizmondo: bool,
-) -> ((u32, u32), Option<&'static str>) {
+pub fn game_card_display(game: &GameEntry, root: &std::path::Path, gizmondo: bool) -> CardDisplay {
     let path = game.launch_path(root);
+    let mut cache = graphics_cache();
+    let mut target = None;
+    let mut high_res = false;
+    let api = detect_from_modules(&path, false, |module| {
+        let info = cache.get(module, read_graphics_module)?;
+        if module == path {
+            high_res = info.high_resolution_aware;
+            if !gizmondo && !game.is_windows_ce() {
+                target = info
+                    .ce_target
+                    .and_then(target_labels)
+                    .map(|(short, _)| short);
+            }
+        }
+        Some(info)
+    });
     let size = if gizmondo {
         (320, 240)
-    } else if game.settings.screen == crate::ScreenPref::Portrait {
-        default_screen_size_cached(&path)
+    } else if game.settings.screen == crate::ScreenPref::Portrait && high_res {
+        (480, 640)
     } else {
         game.settings.screen.size()
     };
-    let api = match detect_graphics_api_cached(&path) {
+    let graphics_api = match api {
         Some(GLES_LEGACY_CM) if gizmondo => Some("OpenGL ES 1.0 CM"),
         api => api,
     };
-    (size, api)
+    CardDisplay {
+        size,
+        graphics_api,
+        target,
+    }
 }
 
 pub fn game_graphics_api(game: &GameEntry, root: &std::path::Path) -> Option<&'static str> {
@@ -683,14 +724,35 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     } else {
         "Pocket PC / Windows CE".into()
     };
-    let path = game.executable_path(root);
+    let path = if giz {
+        game.executable_path(root)
+    } else {
+        game.launch_path(root)
+    };
     let bytes = std::fs::read(&path).unwrap_or_default();
+    let metadata = pocket_pe::file_metadata(&bytes).ok();
+    if !giz && !game.is_windows_ce() {
+        if let Some((major, minor)) = metadata.as_ref().and_then(|m| m.ce_target) {
+            a.executable
+                .push(("PE target".into(), format!("Windows CE {major}.{minor}")));
+            if let Some((_, name)) = target_labels((major, minor)) {
+                a.executable
+                    .push(("Possible generation".into(), name.into()));
+            }
+        }
+        let [min, max] = pocket_cab::installed_os_bounds(&game.extracted_dir(root));
+        for (label, bound) in [("CAB minimum OS", min), ("CAB maximum OS", max)] {
+            if let Some(version) = bound {
+                a.executable.push((label.into(), version));
+            }
+        }
+    }
     let strings = binary_strings(&bytes);
     let mut text = strings.join(" ").to_ascii_lowercase();
     // Resolve the shared CE4.2 ordinal map for Gizmondo; Pocket PC versions
     // can use different tables, so do not infer their features from these ordinals.
     if giz {
-        if let Ok(img) = pocket_pe::load_file(&path) {
+        if let Some(img) = &metadata {
             let table: serde_json::Value = serde_json::from_str(include_str!(
                 "../../pocket-winceapi/data/coredll-ordinals.json"
             ))
@@ -745,9 +807,11 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
         a.executable
             .push(("Support libraries".into(), libraries.join(", ")));
     }
-    if let Ok(img) = pocket_pe::load_file(&path) {
-        a.executable
-            .push(("Architecture".into(), img.machine_name().into()));
+    if let Some(img) = &metadata {
+        a.executable.push((
+            "Architecture".into(),
+            pocket_pe::machine_name(img.machine).into(),
+        ));
         a.executable
             .push(("Format".into(), "PE32 / Windows CE".into()));
         let dlls: std::collections::BTreeSet<_> = img
@@ -990,6 +1054,42 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_executable_drives_card_and_information_without_a_cab() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let mut game: GameEntry = serde_json::from_value(serde_json::json!({
+            "id": "test", "display_name": "Test", "source_cab": "removed.cab",
+            "executable": "extracted/first.exe"
+        }))
+        .unwrap();
+        std::fs::create_dir_all(game.extracted_dir(root)).unwrap();
+        for (file, major, minor, expected) in [
+            ("first.exe", 3, 0, "CE 3.0"),
+            ("second.exe", 4, 20, "WM 2003"),
+            ("se.exe", 4, 21, "WM 2003 SE"),
+            ("later.exe", 5, 2, "WM 6.x"),
+        ] {
+            game.executable = std::path::Path::new("extracted").join(file);
+            let path = game.executable_path(root);
+            crate::tests::write_pe_importing(&path, &["coredll.dll"]);
+            let mut pe = std::fs::read(&path).unwrap();
+            const OPTIONAL: usize = 0x80 + 24;
+            pe[OPTIONAL + 48..OPTIONAL + 52].copy_from_slice(&[major, 0, minor, 0]);
+            std::fs::write(&path, &pe).unwrap();
+            assert_eq!(game_card_display(&game, root, false).target, Some(expected));
+            assert_eq!(game_card_display(&game, root, true).target, None);
+            assert!(analyze_game(&game, root)
+                .executable
+                .contains(&("PE target".into(), format!("Windows CE {major}.{minor}"))));
+            // A CLR directory prevents a managed image being labelled from its native stub.
+            pe[OPTIONAL + 208..OPTIONAL + 216].copy_from_slice(&[0, 16, 0, 0, 72, 0, 0, 0]);
+            pe.push(0);
+            std::fs::write(&path, pe).unwrap();
+            assert_eq!(game_card_display(&game, root, false).target, None);
+        }
+    }
 
     #[test]
     fn information_json_preserves_binary_metadata_and_detection_sections() {
@@ -1354,6 +1454,7 @@ mod catalogue_cache_tests {
                 panic!("unreferenced DLL was scanned")
             };
             Some(ModuleGraphics {
+                ce_target: None,
                 options: GraphicsOptions::default(),
                 high_resolution_aware: false,
                 imported_gles: None,

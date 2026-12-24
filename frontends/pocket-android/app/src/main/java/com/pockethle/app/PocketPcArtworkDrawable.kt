@@ -4,7 +4,7 @@ import android.graphics.*
 import android.graphics.drawable.Drawable
 
 /** Shared Pocket PC tile: keep the icon's aspect ratio inside the device screen. */
-class PocketPcArtworkDrawable(private val icon: Bitmap?) : Drawable() {
+class PocketPcArtworkDrawable(private val icon: Bitmap?, private val target: String?) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     override fun draw(canvas: Canvas) {
         val save = canvas.save()
@@ -22,15 +22,21 @@ class PocketPcArtworkDrawable(private val icon: Bitmap?) : Drawable() {
         paint.color = Color.rgb(38,61,80)
         canvas.drawRoundRect(30f,16f,96f,97f,3f,3f,paint)
         if (icon != null) {
-            val factor = minOf(56f / icon.width, 71f / icon.height)
+            val area = if (target == null) RectF(35f, 21f, 91f, 92f) else RectF(37f, 21.5f, 89f, 73.5f)
+            val factor = minOf(area.width() / icon.width, area.height() / icon.height)
             val w = icon.width * factor
             val h = icon.height * factor
-            canvas.drawBitmap(icon,null,RectF(63f-w/2,56.5f-h/2,63f+w/2,56.5f+h/2),paint)
-        } else {
-            paint.color = Color.rgb(198,220,234)
-            paint.textSize = 12f
+            area.inset((area.width() - w) / 2, (area.height() - h) / 2)
+            canvas.drawBitmap(icon, null, area, paint)
+        }
+        if (target != null || icon == null) {
+            val text = target ?: "Pocket PC"
+            paint.color = Color.rgb(220, 234, 246)
+            paint.textSize = 11f
             paint.textAlign = Paint.Align.CENTER
-            canvas.drawText("Pocket PC",63f,60f,paint)
+            if (paint.measureText(text) > 62f) paint.textSize *= 62f / paint.measureText(text)
+            val center = if (icon == null) 56.5f else 86f
+            canvas.drawText(text, 63f, center - (paint.ascent() + paint.descent()) / 2, paint)
         }
         paint.color = Color.rgb(204,214,225)
         canvas.drawCircle(63f,109f,5f,paint)

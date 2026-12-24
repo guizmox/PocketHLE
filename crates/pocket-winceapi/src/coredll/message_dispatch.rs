@@ -1447,7 +1447,7 @@ pub(super) fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
             ctx.thunk.thunk_va,
             ctx.cpu.read_reg(ArmReg::Sp)?,
         ));
-        let result = if ctx.kernel.ce_version.unwrap_or((5, 2, 19208)).0 < 4 {
+        let result = if ctx.kernel.reported_ce_version().0 < 4 {
             u32::MAX
         } else {
             0

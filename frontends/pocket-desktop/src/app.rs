@@ -296,7 +296,7 @@ struct SnapshotSlotStatus {
 pub struct PocketLauncher {
     icon_cache: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     game_card_metadata: std::collections::HashMap<String, (bool, Option<String>)>,
-    screen_cache: std::collections::HashMap<String, (ScreenPref, (u32, u32), Option<&'static str>)>,
+    screen_cache: std::collections::HashMap<String, (ScreenPref, pocket_library::analysis::CardDisplay)>,
     analysis_cache: std::collections::HashMap<String, GameAnalysis>,
     upscale_x2: bool,
     shader_library: crate::shader_library::ShaderLibrary,
@@ -2658,6 +2658,14 @@ impl PocketLauncher {
             Vec2::new(size.x, 126.0),
         );
         let (giz, title_id) = self.cached_game_card_metadata(game_index).clone();
+        let display = match self.screen_cache.get(&game.id) {
+            Some((pref, display)) if *pref == game.settings.screen => *display,
+            _ => {
+                let display = pocket_library::analysis::game_card_display(game, self.library.root(), giz);
+                self.screen_cache.insert(game.id.clone(), (game.settings.screen, display));
+                display
+            }
+        };
         if giz {
             let artwork = if game.icon.as_deref() == Some(std::path::Path::new("cartridge.png")) {
                 self.cached_game_icon(ui.ctx(), game)
@@ -2686,22 +2694,30 @@ impl PocketLauncher {
             );
             painter.rect_filled(screen, 3.0, Color32::from_rgb(38, 61, 80));
             let artwork = self.cached_game_icon(ui.ctx(), game);
+            let mut center = screen.center();
             if let Some((texture, size)) = artwork {
-                let available = screen.shrink(5.0).size();
+                let available = if display.target.is_some() {
+                    center.y -= 9.0;
+                    Vec2::splat(52.0)
+                } else {
+                    screen.shrink(5.0).size()
+                };
                 let scale = (available.x / size.x).min(available.y / size.y);
                 painter.image(
                     texture,
-                    Rect::from_center_size(screen.center(), size * scale),
+                    Rect::from_center_size(center, size * scale),
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
-            } else {
+                center.y = screen.bottom() - 11.0;
+            }
+            if display.target.is_some() || artwork.is_none() {
                 painter.text(
-                    screen.center(),
+                    center,
                     egui::Align2::CENTER_CENTER,
-                    "Pocket PC",
-                    egui::FontId::proportional(12.0),
-                    Color32::from_rgb(198, 220, 234),
+                    display.target.unwrap_or("Pocket PC"),
+                    egui::FontId::proportional(11.0),
+                    Color32::from_rgb(220, 234, 246),
                 );
             }
             painter.circle_filled(
@@ -2733,17 +2749,8 @@ impl PocketLauncher {
         );
         text_ui.spacing_mut().item_spacing.y = 1.0;
         library_title(&mut text_ui, &game.id, &game.display_name);
-        let ((width, height), graphics_api) = match self.screen_cache.get(&game.id) {
-            Some((pref, size, api)) if *pref == game.settings.screen => (*size, *api),
-            _ => {
-                let (size, api) =
-                    pocket_library::analysis::game_card_display(game, self.library.root(), giz);
-                self.screen_cache
-                    .insert(game.id.clone(), (game.settings.screen, size, api));
-                (size, api)
-            }
-        };
-        let caption = match graphics_api {
+        let (width, height) = display.size;
+        let caption = match display.graphics_api {
             Some(api) => format!("{width}×{height} • {api}"),
             None => format!("{width}×{height}"),
         };
@@ -3278,7 +3285,7 @@ impl PocketLauncher {
                 let mut analysis = analyze_game(game, &root);
                 if !is_gizmondo_game(game, &root) {
                     analysis.dependencies =
-                        pocket_core::dependencies::information(&game.executable_path(&root), &root);
+                        pocket_core::dependencies::information(&game.launch_path(&root), &root);
                 }
                 analysis
             })
@@ -3657,12 +3664,13 @@ impl PocketLauncher {
                 crate::controller_ui::checkbox(ui, &mut draft.experimental_vfp, "");
                 ui.end_row();
                 ui.label("Library root");
+                const SHOW_CAB_CLEANUP: bool = false;
                 let cleanup_available = !self.library_busy
                     && self.running_game.is_none()
                     && self.pending_run.is_none();
                 let cleanup_clicked = ui.vertical(|ui| {
                     ui.label(library_root);
-                    ui.add_enabled_ui(cleanup_available, |ui| {
+                    SHOW_CAB_CLEANUP && ui.add_enabled_ui(cleanup_available, |ui| {
                         crate::controller_ui::button(ui, "Clean up CAB install files")
                             .on_hover_text("Move verified duplicate CAB files to a backup folder in the library.")
                             .clicked()

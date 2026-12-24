@@ -73,14 +73,10 @@ available on both platforms and is a separate feature.
 | **Show CPU/GPU/RAM usage** | Desktop and Android. Off by default. Shows CPU, GPU and RAM on separate lines inside the top-left corner of the game image, independently of FPS and IPS. Android applies changes on the next launch. See [counter definitions](GPU.md#fps-and-frame-limits). |
 | **Experimental VFP fast mode** | Both. Off by default and applied on the next launch. Relaxes ARM floating-point accuracy for speed on supported hosts. Results, rounding and flags can differ, which can affect gameplay. Use the same mode when saving and restoring a snapshot. |
 | **Library root** / **Game library folder** | Both; read-only display of the active library directory. Not a folder picker. Desktop can select a custom root with `POCKETHLE_LIBRARY`; see [library storage](../README-DETAILED.md#library). |
-| **Clean up CAB install files** | Both. Moves verified redundant installer aliases into `cab-alias-backup-*` under the library root, preserving their game-relative paths. The result reports the backup path and skipped/failed folders. It does not delete files merely because they have a numbered extension. Run while no game/import is active. |
 | **Verbosity (0..3)** / **Log verbosity** | Both; normal default 1. Higher levels produce more diagnostic output and can affect timing. |
 
 PocketHLE-Reborn automatically logs missing APIs in the library folder. Desktop writes
 `pockethle-unimplemented-apis.log` and Android writes `pockethle-unimplemented.log`.
-
-The cleanup operation and imports use the common CAB/library implementation.
-Backups are retained on disk; the button is not an automatic backup deletion tool.
 
 ### Android display and controls
 
@@ -458,6 +454,7 @@ detection. See [import workflows](FRONTENDS.md#desktop-focus-and-import-launch-s
 
 | Option | Choices and behavior |
 | --- | --- |
+| **Windows CE version** | Standalone Pocket PC applications default to 5.2. Select a different reported version for the next launch. Saved 4.2 settings now report 4.20. The 4.21 option is separate. This does not install a different shell or change the detected PE target. |
 | **OEM model (readable text)** | Optional reported device model override. |
 | **Platform type (readable text)** | Optional reported platform override. |
 | **Random seed override (compatibility)** | Empty uses normal behavior; a decimal value 0–4294967295 forces the supplied seed for intercepted `srand` calls. Not a hardware identifier. |

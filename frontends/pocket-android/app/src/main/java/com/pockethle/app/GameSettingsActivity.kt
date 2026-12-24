@@ -227,7 +227,9 @@ class GameSettingsActivity : HostKeyActivity() {
                     key = "pocketpc_version"
                     title = "Windows CE version"
                     isPersistent = false
-                    val versions = arrayOf("2.11", "3.0", "4.0", "4.2", "5.0", "5.1", "5.2", "6.0")
+                    val choices = display?.optJSONArray("ce_versions") ?: JSONArray()
+                    val versions = Array(choices.length()) { choices.getString(it) }
+                    isEnabled = versions.isNotEmpty()
                     entries = arrayOf("Default (5.2)", *versions)
                     entryValues = arrayOf("default", *versions)
                     value = current.pocketpcVersion ?: "default"

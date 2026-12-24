@@ -315,16 +315,20 @@ impl LoadedImage {
     }
 
     pub fn machine_name(&self) -> &'static str {
-        match self.machine {
-            machine::ARM => "ARM (legacy)",
-            machine::THUMB => "ARM Thumb",
-            machine::ARMNT => "ARMv7 Thumb-2 (ARMNT)",
-            machine::I386 => "x86",
-            machine::MIPS_R3000 | machine::MIPS_R4000 => "MIPS",
-            machine::SH3 => "SH-3",
-            machine::SH4 => "SH-4",
-            _ => "unknown",
-        }
+        machine_name(self.machine)
+    }
+}
+
+pub fn machine_name(machine: u16) -> &'static str {
+    match machine {
+        machine::ARM => "ARM (legacy)",
+        machine::THUMB => "ARM Thumb",
+        machine::ARMNT => "ARMv7 Thumb-2 (ARMNT)",
+        machine::I386 => "x86",
+        machine::MIPS_R3000 | machine::MIPS_R4000 => "MIPS",
+        machine::SH3 => "SH-3",
+        machine::SH4 => "SH-4",
+        _ => "unknown",
     }
 }
 
@@ -511,6 +515,8 @@ fn resource_bytes<'a>(
 /// Read launcher metadata without allocating a guest virtual image or its BSS.
 #[derive(Debug)]
 pub struct FileMetadata {
+    /// Only native Windows CE subsystem versions describe a CE target.
+    pub ce_target: Option<(u16, u16)>,
     pub machine: u16,
     pub imports: Vec<ImportSymbol>,
     pub high_resolution_aware: bool,
@@ -567,7 +573,15 @@ pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
                 bytes.get(start as usize..(start as usize).saturating_add(2)) == Some(&[1, 0][..])
             })
         });
+    let ce_target = pe.header.optional_header.as_ref().and_then(|header| {
+        let w = &header.windows_fields;
+        (w.subsystem == subsystem::WINDOWS_CE_GUI
+            && w.major_subsystem_version != 0
+            && header.data_directories.get_clr_runtime_header().is_none())
+        .then_some((w.major_subsystem_version, w.minor_subsystem_version))
+    });
     Ok(FileMetadata {
+        ce_target,
         machine,
         imports,
         high_resolution_aware,

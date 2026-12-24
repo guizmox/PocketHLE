@@ -130,6 +130,9 @@ pub use audio::{AudioEngine, AudioTap, GuestFormat, VoiceParams};
 pub use framebuffer::{Framebuffer, FB_BYTES, FB_HEIGHT, FB_WIDTH};
 pub use gdi::{GdiState, Surface};
 
+/// Compatibility identity for standalone applications without an override.
+pub const DEFAULT_POCKET_PC_VERSION: (u32, u32, u32) = (5, 2, 19208);
+
 /// Default base address of the synthetic IAT thunk pool.
 pub const THUNK_REGION_BASE: u32 = 0x7000_0000;
 /// Size, in bytes, of every IAT thunk slot. Most slots only hold a
@@ -3054,7 +3057,7 @@ impl KernelState {
     pub fn reported_ce_version(&self) -> (u32, u32, u32) {
         self.ce_version
             .or(self.pocketpc_version)
-            .unwrap_or((5, 2, 19208))
+            .unwrap_or(DEFAULT_POCKET_PC_VERSION)
     }
 
     // Standalone Pocket PC models VGA and WVGA panels at twice QVGA density.

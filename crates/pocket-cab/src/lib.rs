@@ -1584,9 +1584,68 @@ fn cab_install_destinations(
     (by_source, destinations)
 }
 
+fn read_manifest(root: &Path, path: &Path) -> Option<Vec<u8>> {
+    let manifest_limit = 16 * 1024 * 1024;
+    if !plain_path_below(root, path, false) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(manifest_limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= manifest_limit).then_some(bytes)
+}
+
+/// Installer bounds are independent of the selected executable's PE target.
+/// Consult retained manifests only on demand. Never guess between multiple CABs.
+pub fn installed_os_bounds(root: &Path) -> [Option<String>; 2] {
+    let mut xml = None;
+    let mut headers = Vec::new();
+    let Ok(files) = fs::read_dir(root) else {
+        return [None, None];
+    };
+    for file in files.flatten() {
+        let path = file.path();
+        if file.file_name().eq_ignore_ascii_case("_setup.xml") {
+            xml = Some(path);
+        } else if path.extension().is_some_and(|ext| ext == "000") {
+            headers.push(path);
+        }
+    }
+    if let Some(data) = xml.and_then(|path| read_manifest(root, &path)) {
+        let text = String::from_utf8_lossy(&data);
+        let bounds = ["OSVersionMin", "OSVersionMax"].map(|key| {
+            let value = parm_value(text.split('>').find(|tag| tag.contains(key))?, key)?;
+            let (major, minor) = value.split_once('.')?;
+            let major = major.parse::<u16>().ok()?;
+            let minor = minor.parse::<u16>().ok()?;
+            (major > 0).then(|| format!("{major}.{minor}"))
+        });
+        if bounds.iter().any(Option::is_some) {
+            return bounds;
+        }
+    }
+    let [path] = headers.as_slice() else {
+        return [None, None];
+    };
+    let Some(data) = read_manifest(root, path)
+        .filter(|b| b.len() >= MSCE_HEADER_LEN && b.starts_with(MSCE_MAGIC))
+    else {
+        return [None, None];
+    };
+    // MSCE fixed header: two little-endian DWORDs per version, after processor ID.
+    [24, 32].map(|offset| {
+        let mut cursor = Cursor::at(&data, offset);
+        let major = u16::try_from(cursor.u32()?).ok()?;
+        let minor = u16::try_from(cursor.u32()?).ok()?;
+        (major > 0).then(|| format!("{major}.{minor}"))
+    })
+}
+
 /// Identify byte-identical aliases left by an earlier CAB import.
 pub fn installed_cab_aliases(root: &Path, executable: &Path) -> io::Result<Vec<PathBuf>> {
-    let manifest_limit = 16 * 1024 * 1024;
     let mut members = Vec::new();
     let mut headers = Vec::new();
     let mut by_id = HashMap::<u16, usize>::new();
@@ -1606,23 +1665,11 @@ pub fn installed_cab_aliases(root: &Path, executable: &Path) -> io::Result<Vec<P
             }
         }
     }
-    let read_manifest = |path: &Path| {
-        if !plain_path_below(root, path, false) {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        File::open(path)
-            .ok()?
-            .take(manifest_limit + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() as u64 <= manifest_limit).then_some(bytes)
-    };
-    let setup =
-        read_manifest(&root.join("_setup.xml")).map(|bytes| WinCeSetupScript::parse_bytes(&bytes));
+    let setup = read_manifest(root, &root.join("_setup.xml"))
+        .map(|bytes| WinCeSetupScript::parse_bytes(&bytes));
     let header = match headers.as_slice() {
         [path] => {
-            read_manifest(path).and_then(|bytes| WinCeInstallHeader::parse_bytes(&bytes).ok())
+            read_manifest(root, path).and_then(|bytes| WinCeInstallHeader::parse_bytes(&bytes).ok())
         }
         _ => None,
     };
@@ -2521,6 +2568,28 @@ mod tests {
             b"keep"
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn installed_bounds_use_retained_xml_or_one_structured_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(installed_os_bounds(root), [None, None]);
+        let mut header = synthetic_msce();
+        header[24..28].copy_from_slice(&3u32.to_le_bytes());
+        fs::write(root.join("game.000"), &header).unwrap();
+        assert_eq!(installed_os_bounds(root), [Some("3.0".into()), None]);
+        fs::write(root.join("second.000"), &header).unwrap();
+        assert_eq!(installed_os_bounds(root), [None, None]);
+        fs::write(
+            root.join("_SETUP.XML"),
+            br#"<parm name="OSVersionMin" value="4.20"/><parm name="OSVersionMax" value="9.9"/>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            installed_os_bounds(root),
+            [Some("4.20".into()), Some("9.9".into())]
+        );
     }
 
     #[test]

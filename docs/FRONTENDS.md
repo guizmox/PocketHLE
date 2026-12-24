@@ -323,6 +323,13 @@ and relevant local dependencies; they describe static evidence, not a live rende
 trace. **Information** shows additional detected hardware and executable details.
 Replacing or switching an executable refreshes its detection.
 
+Pocket PC tiles show the native launch EXE’s subsystem target. **CE 3.0**
+covers Pocket PC 2000 and 2002. **WM** abbreviates Windows Mobile, and **WM 6.x**
+covers several releases. These labels suggest a generation, not a tested OS.
+**Information** lists the exact PE target and any retained CAB minimum and
+maximum separately, even for existing installs. Missing manifests, managed
+stubs and unknown versions never trigger a profile change.
+
 Android refreshes the catalogue in the background. Platform tabs filter the
 loaded catalogue, and unchanged cards reuse their artwork and metadata.
 

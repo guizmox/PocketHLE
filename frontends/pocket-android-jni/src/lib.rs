@@ -201,12 +201,12 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_listGames<'local>(
                     pocket_library::analysis::game_card_identity(game, &root);
                 value["is_gizmondo"] = gizmondo.into();
                 value["title_id"] = serde_json::to_value(title_id)?;
-                let ((width, height), graphics_api) =
-                    pocket_library::analysis::game_card_display(game, &root, gizmondo);
-                value["screen_width"] = width.into();
-                value["screen_height"] = height.into();
+                let card = pocket_library::analysis::game_card_display(game, &root, gizmondo);
+                value["target_label"] = card.target.into();
+                value["screen_width"] = card.size.0.into();
+                value["screen_height"] = card.size.1.into();
                 value["custom_settings"] = game.settings.has_custom_settings(lib.config()).into();
-                value["graphics_api"] = serde_json::to_value(graphics_api)?;
+                value["graphics_api"] = card.graphics_api.into();
                 Ok(value)
             })
             .collect::<Result<Vec<serde_json::Value>, serde_json::Error>>()?;
@@ -808,10 +808,12 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_displayChoices<'local
         let library = Library::open(&root)?;
         let game = library.get(&id).context("unknown game")?;
         let display = pocket_library::gpu_profile::DisplayChoices::for_game(game, &root);
-        Ok(
-            serde_json::json!({"screens":screen_choices(display),"graphics":display.graphics})
-                .to_string(),
-        )
+        Ok(serde_json::json!({
+            "screens": screen_choices(display),
+            "graphics": display.graphics,
+            "ce_versions": pocket_library::windows_ce::PocketPcVersion::ALL,
+        })
+        .to_string())
     })();
     match result {
         Ok(json) => new_jstring(&env, json),
@@ -1798,7 +1800,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_analyzeGame<'local>(
         let mut analysis = pocket_library::analyze_game(game, &root);
         if !pocket_library::is_gizmondo_game(game, &root) {
             analysis.dependencies =
-                pocket_core::dependencies::information(&game.executable_path(&root), &root);
+                pocket_core::dependencies::information(&game.launch_path(&root), &root);
         }
         Ok(serde_json::to_string(&analysis)?)
     })();

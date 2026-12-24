@@ -5,7 +5,7 @@
   <PreferenceCategory android:key="misc_options" android:title="Misc" android:order="20">
   <SwitchPreferenceCompat android:key="experimental_vfp" android:title="Experimental VFP fast mode" android:summary="Applies on next launch. Can produce incorrect ARM floating-point results or flags." android:persistent="false"/>
   <Preference android:key="library_root" android:title="Game library folder" android:selectable="false"/>
-  <Preference android:key="cleanup_cab" android:title="Clean up CAB install files" android:summary="Move verified duplicate CAB files to a backup folder in the library."/>
+  <Preference android:key="cleanup_cab" app:isPreferenceVisible="false" android:title="Clean up CAB install files" android:summary="Move verified duplicate CAB files to a backup folder in the library."/>
   </PreferenceCategory>
   <PreferenceCategory android:key="diagnostic_options" android:title="Diagnostics" android:order="30">
   <SeekBarPreference android:key="verbosity" android:title="Log verbosity" android:max="3" app:min="0" app:showSeekBarValue="true"/>

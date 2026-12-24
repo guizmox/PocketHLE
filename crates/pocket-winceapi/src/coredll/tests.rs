@@ -1629,7 +1629,7 @@ fn get_version_ex_exports_keep_legacy_sizes_and_reject_short_headers() {
     let mut dispatcher = WinCeDispatcher::new();
     let exports = [
         ("GetVersionExW", None, [5, 2, 19208]),
-        ("GetVersionExA", Some((4, 2, 1081)), [4, 2, 1081]),
+        ("GetVersionExA", Some((4, 20, 1081)), [4, 20, 1081]),
         ("GetVersionEx", None, [5, 2, 19208]),
     ];
     for (index, (name, profile, [major, minor, build])) in exports.into_iter().enumerate() {
@@ -8707,13 +8707,14 @@ fn pocketpc_version_override_keeps_packed_and_structured_queries_in_sync() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let thunk = dummy_thunk();
-    for (legacy, image, (major, minor, build)) in [
-        (false, None, (5u32, 2u32, 19208u32)),
-        (true, None, (4, 2, 1081)),
-        (true, Some((5, 0, 1400)), (5, 0, 1400)),
+    for (identity, image, (major, minor, build)) in [
+        (None, None, (5u32, 2u32, 19208u32)),
+        (Some((4, 20, 1081)), None, (4, 20, 1081)),
+        (Some((4, 21, 1088)), None, (4, 21, 1088)),
+        (Some((4, 20, 1081)), Some((5, 0, 1400)), (5, 0, 1400)),
     ] {
         kernel.ce_version = image;
-        kernel.pocketpc_version = legacy.then_some((4, 2, 1081));
+        kernel.pocketpc_version = identity;
         for size in [0u32, 276] {
             cpu.write_mem(0x2100, &size.to_le_bytes()).unwrap();
             cpu.write_reg(ArmReg::R0, 0x2100).unwrap();
@@ -11832,6 +11833,27 @@ fn default_overlapped_window_uses_pocket_pc_work_area() {
         initial_window_rect(0x1000_0000, (0, 0, 240, 320), (240, 320), 26),
         (0, 0, 240, 320)
     );
+}
+
+#[test]
+fn unsupported_spi_never_reports_unwritten_data_as_valid() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let thunk = dummy_thunk();
+    cpu.write_reg(ArmReg::R0, 0xffff).unwrap();
+    cpu.write_reg(ArmReg::R1, 8).unwrap();
+    cpu.write_reg(ArmReg::R2, 0x1800).unwrap();
+    cpu.write_mem(0x1800, &[0xab; 8]).unwrap();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    assert_eq!(
+        system_parameters_info_w(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    assert_eq!(ctx.cpu.read_mem(0x1800, 8).unwrap(), [0xab; 8]);
 }
 
 #[test]
