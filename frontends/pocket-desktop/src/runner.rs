@@ -1,9 +1,9 @@
 //! Background runner that drives [`pocket_core::Emulator`] for the
 //! desktop GUI.
 
-use pocket_session::pacing::presentation_phase;
 use pocket_core::child_jobs::{self, ChildJob};
 use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaInput, SystemMediaStatus};
+use pocket_session::pacing::presentation_phase;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -12,8 +12,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pocket_core::kernel::{FrameAction, FrameHook, InputEvent, KernelState};
+#[cfg(all(test, feature = "arm-diagnostics"))]
 use pocket_core::Emulator;
-use pocket_library::{is_gizmondo_game, CpuBackendPref, GameEntry};
+use pocket_library::{is_gizmondo_game, GameEntry};
+use pocket_session::launch::{Frontend, LaunchError, NativeLaunch};
 
 /// Dirty GDI operations have no completed-frame boundary. Bound their snapshots
 /// independently of Unlimited, rather than converting every intermediate blit.
@@ -354,24 +356,6 @@ impl Runner {
         let mut summary_lines = vec![format!("Application: {}", game.display_name)];
 
         let metadata = pocket_core::pe::load_file(&exe).ok();
-        let machine = metadata
-            .as_ref()
-            .map(|image| image.machine)
-            .unwrap_or(pocket_core::pe::machine::ARM);
-        // The Stub CPU does not interpret instructions — it is a
-        // trace-only harness that exists so loader-level code can be
-        // unit-tested without pulling in unicorn-engine. Trying to
-        // actually `run` a game on it is guaranteed to crash with
-        // "guest jumped to unmapped address 0x00000000" because the
-        // stub never sets LR while pretending to call a guest
-        // function. End users who click "Run" in the GUI always
-        // want the real ARM core, regardless of what is persisted in
-        // their `library.json` — so when a Stub-backed game is
-        // launched and unicorn is compiled in, we silently promote
-        // the run to Unicorn. This is defense-in-depth on top of
-        // [`pocket_library::Library::migrate_legacy_entries`], which
-        // covers users who downgrade or who have a stale
-        // `library.json` from before that migration existed.
         let launcher_config = {
             #[cfg(feature = "unicorn")]
             let pinned = hook.snapshots.launch_config.clone();
@@ -390,24 +374,9 @@ impl Runner {
             };
             config
         };
-        if !game.is_windows_ce() {
-            hook.smartphone_keypad =
-                game.settings.pocketpc_phone_softkeys && !is_gizmondo_game(&game, &library_root);
-            hook.accelerometer_keys.configure(
-                game.settings.accelerometer_arrows,
-                (game.settings.rotation.degrees() / 90) as u8,
-            );
-            if !is_gizmondo_game(&game, &library_root)
-                && game.settings.accelerometer_output == pocket_library::AccelerometerOutput::Stick
-            {
-                hook.accelerometer_keys.set_aim(
-                    launcher_config.stylus_stick.clone(),
-                    (240, 320),
-                    game.settings.controls_mode()
-                        == pocket_library::stylus_grid::ControlsMode::Zones,
-                );
-            }
-        }
+        let launch = NativeLaunch::new(game, library_root, &launcher_config, metadata.as_ref());
+        let is_gizmondo = launch.is_gizmondo();
+        launch.configure_input(&mut hook.smartphone_keypad, &mut hook.accelerometer_keys);
         hook.launch_context = Some(LaunchContext {
             #[cfg(feature = "unicorn")]
             config: launcher_config.clone(),
@@ -430,35 +399,17 @@ impl Runner {
                 hook,
             );
         }
-        let requested_backend = game.settings.cpu_backend;
-        let mut effective_backend = requested_backend;
-        let unicorn = build_unicorn_for_machine(machine, launcher_config.experimental_vfp);
-        let mut emu = match requested_backend {
-            CpuBackendPref::Unicorn => match unicorn {
-                Ok(emu) => emu,
-                Err(e) => {
-                    summary_lines.push(format!("Unicorn unavailable, falling back to stub: {e}"));
-                    effective_backend = CpuBackendPref::Stub;
-                    Emulator::with_stub_cpu()
-                }
-            },
-            CpuBackendPref::Stub => match unicorn {
-                Ok(emu) => {
-                    summary_lines.push(
-                        "Saved CPU backend was Stub (trace-only); promoting to \
-                         Unicorn so the game can actually execute."
-                            .to_string(),
-                    );
-                    effective_backend = CpuBackendPref::Unicorn;
-                    emu
-                }
-                Err(_) => Emulator::with_stub_cpu(),
-            },
+        let (mut emu, effective_backend) = match launch.start_cpu(
+            Frontend::Desktop,
+            cfg!(feature = "unicorn"),
+            &mut summary_lines,
+        ) {
+            Ok(cpu) => cpu,
+            Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
         };
         summary_lines.push(format!("Backend: {}", effective_backend.label()));
         summary_lines.push(format!("Executable: {}", exe.display()));
-        let fps_limit = game.settings.effective_frame_rate_limit(&launcher_config);
-        emu.set_frame_rate_limit(fps_limit);
+        let fps_limit = launch.configure_execution(&mut emu);
         hook.frame_interval = frame_interval(fps_limit);
         log::info!("PRESENTATION_LIMIT={} (completed frames; unbounded intermediate GDI updates remain coalesced)",
             fps_limit.filter(|fps| *fps != 0).map(|fps| format!("{fps} FPS")).unwrap_or_else(|| if fps_limit == Some(0) { "UNLIMITED".into() } else { "NATIVE".into() }));
@@ -472,274 +423,51 @@ impl Runner {
                 Arc::clone(&self.missing_api_logging),
             ),
         ));
-        emu.max_slices = game.settings.max_slices;
-        emu.instruction_budget_per_slice = game.settings.instructions_per_slice;
-
-        let is_gizmondo = is_gizmondo_game(&game, &library_root);
-        let ce_image = match pocket_session::ce::prepare(
-            &mut emu,
-            game,
-            library_root,
-            &mut hook.ce_environment,
-        ) {
+        let ce_image = match launch.load_image(&mut emu, &exe, &mut hook.ce_environment) {
             Ok(image) => image,
-            Err(error) => {
-                return (
-                    RunOutcome {
-                        summary: format!("Cannot initialize Windows CE image: {error:#}"),
-                        framebuffer: None,
-                    },
-                    0xc0000135,
-                );
-            }
+            Err(error) => return launch_failure(error, summary_lines, startup.as_mut()),
         };
-        if let Err(e) = pocket_session::ce::load_executable(&mut emu, game, library_root, &exe) {
-            summary_lines.push(format!("load_pe failed: {e:#}"));
-            return (
-                RunOutcome {
-                    summary: summary_lines.join("\n"),
-                    framebuffer: None,
-                },
-                0xc0000135,
-            );
-        }
 
-        // The screen has to be sized before the game runs: a GAPI title
-        // reads the display geometry once during start-up and lays its
-        // HUD out around it. `set_screen_size` requires `load_pe` to have
-        // created the process first, so this call must come after the
-        // load succeeds.
-        // Gizmondo hardware has a native 320x240 landscape LCD. Detect the
-        // platform before the title starts so GAPI sees the real geometry.
-        emu.set_pocket_pc_input(!is_gizmondo);
-        if is_gizmondo {
-            emu.set_gizmondo_platform_identity();
-        }
-        emu.set_gizmondo_audio_compatibility(is_gizmondo);
-        if let Some(process) = emu.process_mut() {
-            process.state.accelerometer_to_arrows =
-                !game.is_windows_ce() && game.settings.accelerometer_arrows.enabled();
-            if !is_gizmondo && !game.is_windows_ce() {
-                process.state.virtual_tilt_axes =
-                    game.settings.effective_tilt_axes(&launcher_config);
+        let tx = hook.dependency_notice_tx.clone();
+        launch.configure_platform(&mut emu, move |message| {
+            if let Some(tx) = &tx {
+                let _ = tx.send(message);
             }
-            process.state.touch_steering.enabled = !is_gizmondo
-                && !game.is_windows_ce()
-                && (game.settings.controls_mode()
-                    == pocket_library::stylus_grid::ControlsMode::Zones);
-        }
-        if !is_gizmondo && !game.is_windows_ce() {
-            let tx = hook.dependency_notice_tx.clone();
-            emu.configure_pocketpc_dependencies(library_root, move |message| {
-                if let Some(tx) = &tx {
-                    let _ = tx.send(message);
-                }
-            });
-        }
-        if let Some(context) = handle_context {
-            context.table.defer_process_exit();
-            if let Some(process) = emu.process_mut() {
-                if let Err(error) = process.state.attach_handle_context(context) {
-                    if let Some(startup) = startup.as_mut() {
-                        startup.error = 8;
-                    }
-                    summary_lines.push(format!("Cannot inherit process resources: {error}"));
-                    return (
-                        RunOutcome {
-                            summary: summary_lines.join("\n"),
-                            framebuffer: None,
-                        },
-                        0xc0000017,
-                    );
-                }
-            }
-        }
-        let ram = inherited_ram.or_else(|| {
-            is_gizmondo
-                .then(pocket_core::kernel::memory_division::MemoryDivision::gizmondo_sdk_default)
         });
-        if !emu.set_memory_division(ram) {
-            if let Some(startup) = startup.as_mut() {
-                startup.error = 8;
-            }
-            summary_lines.push("Insufficient device RAM to load process".to_string());
-            return (
-                RunOutcome {
-                    summary: summary_lines.join("\n"),
-                    framebuffer: None,
-                },
-                0xc0000017,
-            );
+        if let Err(error) =
+            launch.configure_resources(&mut emu, handle_context, inherited_ram, card_root)
+        {
+            return launch_failure(error, summary_lines, startup.as_mut());
         }
-        if !is_gizmondo && !game.is_windows_ce() {
-            if let Err(error) = emu.configure_pocketpc_storage(library_root) {
-                if let Some(startup) = startup.as_mut() {
-                    startup.error = 29;
-                }
-                return (
-                    RunOutcome {
-                        summary: format!("Cannot initialize PocketPC storage: {error:#}"),
-                        framebuffer: None,
-                    },
-                    29,
-                );
-            }
-        }
-        if game.is_gizmondo_shell() {
-            if let Err(error) =
-                pocket_session::gizmondo_profile::configure(&mut emu, game, library_root, card_root)
-            {
-                if let Some(startup) = startup.as_mut() {
-                    startup.error = 29;
-                }
-                summary_lines.push(format!("Cannot mount Gizmondo profile: {error:#}"));
-                return (
-                    RunOutcome {
-                        summary: summary_lines.join("\n"),
-                        framebuffer: None,
-                    },
-                    29,
-                );
-            }
-        }
-
-        if !is_gizmondo {
-            if let Err(error) = emu.set_pocketpc_processor(&launcher_config.pocketpc_processor) {
-                log::warn!("{error}; using default PXA270 identity");
-                let _ = emu.set_pocketpc_processor("pxa270");
-            }
-        }
-        let profile = game.settings.gpu_compatibility_profile;
-        let programmable = !is_gizmondo
-            && (profile.programmable_gles()
-                || metadata
-                    .as_ref()
-                    .is_some_and(pocket_library::uses_programmable_gles));
-        // A process can expose GLES2 entry points and still use GLES1 through
-        // libGLES_CM/CL. Keep the GLES1 backend tied to the global setting.
         let _pack = pocket_session::graphics_pack::enter(library_root, game);
-        emu.set_gpu_renderer(launcher_config.gpu_renderer);
-        emu.set_gizmondo_goforce_driver(is_gizmondo);
-        emu.set_programmable_gles(programmable);
-        if programmable && self.capture_gles2 {
-            pocket_core::winceapi::gles2::capture_textures_on_start();
-        }
-        emu.set_goforce_5500_profile(!is_gizmondo && profile.nvidia_combiners());
-        emu.set_nv_combiner_allowed(is_gizmondo || profile.nvidia_combiners());
-        emu.set_intel2700g_profile(!is_gizmondo && profile.intel_depth_bias());
-        emu.set_gles_internal_resolution(launcher_config.gles_internal_resolution);
+        launch.configure_graphics(&mut emu, self.capture_gles2);
         log::info!("Gizmondo GPS configuration: gizmondo={} host_enabled={} fixed_enabled={} latitude={} longitude={}",is_gizmondo,launcher_config.gps_enabled,launcher_config.gps_fixed_enabled,launcher_config.gps_fixed_latitude,launcher_config.gps_fixed_longitude);
-        use pocket_session::devices::{Devices, SetupError};
-        let devices = Devices::new(game, library_root, &launcher_config, is_gizmondo);
+        let devices = launch.devices();
         let _cellular = devices
             .radio
             .is_host()
             .then(|| crate::cellular::install(self.sms_prompts.clone()));
-        if let Some(process) = emu.process_mut() {
-            hook.colors_random_gps = devices.random_gps_config();
-            if let Err(error) = devices.apply(
-                &mut process.state,
-                ce_image.as_deref(),
-                guest_path.is_none(),
-            ) {
-                let code = match &error {
-                    SetupError::Gps(_) | SetupError::Colors(_) => 87,
-                    SetupError::Registry(_) | SetupError::Identity(_) => 29,
-                };
-                if !matches!(&error, SetupError::Identity(_)) {
-                    if let Some(startup) = startup.as_mut() {
-                        startup.error = code;
-                    }
-                }
-                summary_lines.push(error.to_string());
-                return (
-                    RunOutcome {
-                        summary: summary_lines.join("\n"),
-                        framebuffer: None,
-                    },
-                    code,
-                );
-            }
-            if devices.uses_fixed_gps() {
-                summary_lines.push(format!(
-                    "GPS: simulated fixed position ({:.7}, {:.7})",
-                    launcher_config.gps_fixed_latitude, launcher_config.gps_fixed_longitude
-                ));
-            }
+        hook.colors_random_gps = devices.random_gps_config();
+        if let Err(error) = launch.configure_devices(
+            &mut emu,
+            &devices,
+            ce_image.as_deref(),
+            guest_path.is_none(),
+        ) {
+            return launch_failure(error, summary_lines, startup.as_mut());
         }
-        if !is_gizmondo {
-            if let Err(e) = emu
-                .set_pocketpc_identity(
-                    &game.settings.pocketpc_owner_name,
-                    &game.settings.pocketpc_device_name,
-                    &game.settings.pocketpc_device_id,
-                )
-                .and_then(|_| emu.set_pocketpc_preset_hex(&game.settings.pocketpc_preset_id))
-                .and_then(|_| emu.set_pocketpc_random_seed(&game.settings.pocketpc_random_seed))
-                .and_then(|_| {
-                    emu.set_pocketpc_oem_identity(
-                        &game.settings.pocketpc_oem_info,
-                        &game.settings.pocketpc_platform_type,
-                    )
-                })
-            {
-                summary_lines.push(format!("Invalid PocketPC identity: {e}"));
-                return (
-                    RunOutcome {
-                        summary: summary_lines.join("\n"),
-                        framebuffer: None,
-                    },
-                    87,
-                );
-            }
+        if devices.uses_fixed_gps() {
+            summary_lines.push(format!(
+                "GPS: simulated fixed position ({:.7}, {:.7})",
+                launcher_config.gps_fixed_latitude, launcher_config.gps_fixed_longitude
+            ));
         }
-        let (screen_w, screen_h) = if is_gizmondo {
-            game.settings.screen.gizmondo_size()
-        } else {
-            game.settings.screen.resolve_image(metadata.as_ref())
-        };
-        emu.set_screen_size(screen_w, screen_h);
-        if !is_gizmondo {
-            emu.set_egl_surface_format(game.settings.egl_surface_format);
-        }
-        emu.set_pocketpc_gapi_columns(if is_gizmondo {
-            (screen_w, screen_h) == (320, 240)
-                && metadata
-                    .as_ref()
-                    .is_some_and(pocket_library::analysis::uses_rotated_gizmondo_lcd)
-        } else {
-            game.settings.pocketpc_gapi_columns
-        });
-        if launcher_config.show_ips {
-            if let Some(process) = emu.process_mut() {
-                process.state.framebuffer.enable_ips();
-            }
-        }
+        let (screen_w, screen_h) = launch.configure_screen(&mut emu);
         summary_lines.push(format!(
             "Screen: {screen_w}x{screen_h}{}",
             if is_gizmondo { " (Gizmondo)" } else { "" }
         ));
-
-        for value in &game.registry {
-            let registry_value = if let Some(text) = value.string.as_deref() {
-                pocket_core::kernel::registry::RegistryValue::Sz(text.to_string())
-            } else if let Some(number) = value.dword {
-                pocket_core::kernel::registry::RegistryValue::Dword(number)
-            } else {
-                continue;
-            };
-            let saved = emu
-                .process()
-                .and_then(|p| p.state.registry.value(&value.key, &value.name));
-            if saved.is_none() || value.name.eq_ignore_ascii_case("InstallDir") {
-                emu.set_registry_value(&value.key, &value.name, registry_value);
-            }
-        }
-        if let Some((key, dir)) = pocket_library::cab_defaults::missing_save_dir(&game.registry) {
-            if let Some(process) = emu.process_mut() {
-                process.state.registry.apply_cab_save_default(key, dir);
-            }
-        }
+        launch.apply_registry(&mut emu);
 
         let extracted = game.extracted_dir(&library_root);
 
@@ -1089,23 +817,23 @@ impl Runner {
     }
 }
 
-#[cfg(feature = "unicorn")]
-fn build_unicorn_for_machine(machine: u16, experimental_vfp: bool) -> anyhow::Result<Emulator> {
-    if matches!(
-        machine,
-        pocket_core::pe::machine::MIPS_R3000 | pocket_core::pe::machine::MIPS_R4000
-    ) {
-        Emulator::with_unicorn_cpu_for_arch(pocket_core::cpu::Arch::Mips)
-    } else {
-        Emulator::with_unicorn_vfp_mode(pocket_core::cpu::Arch::Arm, experimental_vfp)
-    }
-}
-
-#[cfg(not(feature = "unicorn"))]
-fn build_unicorn_for_machine(_machine: u16, _experimental_vfp: bool) -> anyhow::Result<Emulator> {
-    Err(anyhow::anyhow!(
-        "binary was not compiled with the `unicorn` feature"
-    ))
+fn launch_failure(
+    error: LaunchError,
+    lines: Vec<String>,
+    startup: Option<&mut ProcessStartup>,
+) -> (RunOutcome, u32) {
+    let (summary, status) = error.report(
+        Frontend::Desktop,
+        lines,
+        startup.map(|guard| &mut guard.error),
+    );
+    (
+        RunOutcome {
+            summary,
+            framebuffer: None,
+        },
+        status,
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -2342,7 +2070,7 @@ mod launcher_return_tests {
         }
         std::fs::write(card.join("GZHD999989/GZHD999989"), 999999u32.to_le_bytes()).unwrap();
         let mut settings = pocket_library::GameSettings::default();
-        settings.cpu_backend = CpuBackendPref::Unicorn;
+        settings.cpu_backend = pocket_library::CpuBackendPref::Unicorn;
         settings.max_slices = 3_000_000;
         let game = GameEntry {
             platform: None,
@@ -2443,7 +2171,7 @@ mod launcher_return_tests {
         }
         std::fs::write(card.join("GZHD999989/GZHD999989"), 999998u32.to_le_bytes()).unwrap();
         let mut settings = pocket_library::GameSettings::default();
-        settings.cpu_backend = CpuBackendPref::Unicorn;
+        settings.cpu_backend = pocket_library::CpuBackendPref::Unicorn;
         settings.max_slices = 3_000_000;
         let game = GameEntry {
             platform: None,
@@ -3024,10 +2752,20 @@ mod deferred_read_tests {
 mod child_startup;
 
 #[cfg(all(test, feature = "unicorn"))]
-fn run_test_child(root: &std::path::Path, game: &GameEntry, startup: ProcessStartup) -> (String, u32) {
+fn run_test_child(
+    root: &std::path::Path,
+    game: &GameEntry,
+    startup: ProcessStartup,
+) -> (String, u32) {
     let root = root.to_path_buf();
     let (outcome, status) = Runner::default().run_process(
-        &root, game, &root, Some(r"\worker.exe"), None, None, Some(startup),
+        &root,
+        game,
+        &root,
+        Some(r"\worker.exe"),
+        None,
+        None,
+        Some(startup),
         &mut RunHook::new(None, None),
     );
     (outcome.summary, status)

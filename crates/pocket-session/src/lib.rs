@@ -28,6 +28,7 @@ pub struct LaunchContext {
 }
 pub mod compatibility;
 pub mod input;
+pub mod launch;
 pub mod pacing;
 #[cfg(feature = "snapshots")]
 pub mod snapshot;

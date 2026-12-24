@@ -10,7 +10,8 @@ description = "Shared native game-session lifecycle and checkpoint orchestration
 
 [features]
 default = []
-snapshots = ["pocket-core/unicorn"]
+unicorn = ["pocket-core/unicorn"]
+snapshots = ["unicorn"]
 
 [dependencies]
 pocket-core = { path = "../pocket-core" }

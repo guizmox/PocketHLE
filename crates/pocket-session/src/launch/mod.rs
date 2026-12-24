@@ -1,0 +1,231 @@
+//! Shared configuration for native desktop and Android processes.
+//! The runner owns presentation, host services and the lifetime of graphics packs.
+mod cpu;
+mod display;
+mod error;
+mod registry;
+#[cfg(test)]
+mod tests;
+
+use crate::devices::{Devices, SetupError};
+use crate::input::AccelerometerKeys;
+pub use error::{Failure, Frontend, LaunchError};
+use pocket_core::{
+    ce_image::WindowsCeImage,
+    kernel::{memory_division::MemoryDivision, ProcessHandleContext},
+    pe::LoadedImage,
+    Emulator,
+};
+use pocket_library::{GameEntry, LauncherConfig};
+use std::path::Path;
+
+/// Borrow the launcher's pinned configuration and the already decoded PE metadata.
+pub struct NativeLaunch<'a> {
+    game: &'a GameEntry,
+    root: &'a Path,
+    config: &'a LauncherConfig,
+    image: Option<&'a LoadedImage>,
+    gizmondo: bool,
+}
+
+impl<'a> NativeLaunch<'a> {
+    pub fn new(
+        game: &'a GameEntry,
+        root: &'a Path,
+        config: &'a LauncherConfig,
+        image: Option<&'a LoadedImage>,
+    ) -> Self {
+        Self {
+            game,
+            root,
+            config,
+            image,
+            gizmondo: pocket_library::is_gizmondo_game(game, root),
+        }
+    }
+
+    pub fn is_gizmondo(&self) -> bool {
+        self.gizmondo
+    }
+
+    fn zones(&self) -> bool {
+        self.game.settings.controls_mode() == pocket_library::stylus_grid::ControlsMode::Zones
+    }
+
+    /// Key translation is also used by managed applications before CPU selection.
+    pub fn configure_input(&self, keypad: &mut bool, keys: &mut AccelerometerKeys) {
+        if self.game.is_windows_ce() {
+            return;
+        }
+        let settings = &self.game.settings;
+        *keypad = settings.pocketpc_phone_softkeys && !self.gizmondo;
+        keys.configure(
+            settings.accelerometer_arrows,
+            (settings.rotation.degrees() / 90) as u8,
+        );
+        if !self.gizmondo
+            && settings.accelerometer_output == pocket_library::AccelerometerOutput::Stick
+        {
+            keys.set_aim(self.config.stylus_stick.clone(), (240, 320), self.zones());
+        }
+    }
+
+    /// Prepare any CE image before loading the executable into its address space.
+    pub fn load_image(
+        &self,
+        emu: &mut Emulator,
+        path: &Path,
+        cached: &mut Option<crate::ce::Environment>,
+    ) -> Result<Option<std::sync::Arc<WindowsCeImage>>, LaunchError> {
+        let image = crate::ce::prepare(emu, self.game, self.root, cached).map_err(|error| {
+            LaunchError::new(
+                Failure::CeImage,
+                format!("Cannot initialize Windows CE image: {error:#}"),
+            )
+        })?;
+        crate::ce::load_executable(emu, self.game, self.root, path).map_err(|error| {
+            LaunchError::new(Failure::Image, format!("load_pe failed: {error:#}"))
+        })?;
+        Ok(image)
+    }
+
+    /// Must follow PE loading. Windows CE images supply their own input and runtime files.
+    pub fn configure_platform(
+        &self,
+        emu: &mut Emulator,
+        notice: impl FnMut(String) + Send + 'static,
+    ) {
+        emu.set_pocket_pc_input(!self.gizmondo);
+        if self.gizmondo {
+            emu.set_gizmondo_platform_identity();
+        }
+        emu.set_gizmondo_audio_compatibility(self.gizmondo);
+        let pocket_pc = !self.gizmondo && !self.game.is_windows_ce();
+        if let Some(process) = emu.process_mut() {
+            process.state.accelerometer_to_arrows =
+                !self.game.is_windows_ce() && self.game.settings.accelerometer_arrows.enabled();
+            if pocket_pc {
+                process.state.virtual_tilt_axes =
+                    self.game.settings.effective_tilt_axes(self.config);
+            }
+            process.state.touch_steering.enabled = pocket_pc && self.zones();
+        }
+        if pocket_pc {
+            emu.configure_pocketpc_dependencies(self.root, notice);
+        }
+    }
+
+    fn memory(&self, inherited: Option<MemoryDivision>) -> Option<MemoryDivision> {
+        inherited.or_else(|| self.gizmondo.then(MemoryDivision::gizmondo_sdk_default))
+    }
+
+    /// Attach shared handles before assigning RAM or mounting private storage.
+    pub fn configure_resources(
+        &self,
+        emu: &mut Emulator,
+        handles: Option<ProcessHandleContext>,
+        inherited: Option<MemoryDivision>,
+        card: &Path,
+    ) -> Result<(), LaunchError> {
+        if let Some(context) = handles {
+            context.table.defer_process_exit();
+            let process = emu.process_mut().ok_or_else(|| {
+                LaunchError::new(
+                    Failure::Handles,
+                    "Cannot inherit process resources: no loaded process",
+                )
+            })?;
+            process
+                .state
+                .attach_handle_context(context)
+                .map_err(|error| {
+                    LaunchError::new(
+                        Failure::Handles,
+                        format!("Cannot inherit process resources: {error}"),
+                    )
+                })?;
+        }
+        let ram = self.memory(inherited);
+        if !emu.set_memory_division(ram) {
+            return Err(LaunchError::new(
+                Failure::Memory,
+                "Insufficient device RAM to load process",
+            ));
+        }
+        if !self.gizmondo && !self.game.is_windows_ce() {
+            emu.configure_pocketpc_storage(self.root).map_err(|error| {
+                LaunchError::new(
+                    Failure::Storage,
+                    format!("Cannot initialize PocketPC storage: {error:#}"),
+                )
+            })?;
+        }
+        if self.game.is_gizmondo_shell() {
+            crate::gizmondo_profile::configure(emu, self.game, self.root, card).map_err(
+                |error| {
+                    LaunchError::new(
+                        Failure::Profile,
+                        format!("Cannot mount Gizmondo profile: {error:#}"),
+                    )
+                },
+            )?;
+        }
+        if !self.gizmondo {
+            if let Err(error) = emu.set_pocketpc_processor(&self.config.pocketpc_processor) {
+                log::warn!("{error}; using default PXA270 identity");
+                let _ = emu.set_pocketpc_processor("pxa270");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn devices(&self) -> Devices<'a> {
+        Devices::new(self.game, self.root, self.config, self.gizmondo)
+    }
+
+    pub fn configure_devices(
+        &self,
+        emu: &mut Emulator,
+        devices: &Devices<'_>,
+        image: Option<&WindowsCeImage>,
+        primary: bool,
+    ) -> Result<(), LaunchError> {
+        if let Some(process) = emu.process_mut() {
+            devices
+                .apply(&mut process.state, image, primary)
+                .map_err(|error| {
+                    let kind = match &error {
+                        SetupError::Gps(_) => Failure::Gps,
+                        SetupError::Registry(_) => Failure::Registry,
+                        SetupError::Identity(_) => Failure::Identity,
+                        SetupError::Colors(_) => Failure::Colors,
+                    };
+                    LaunchError::new(kind, error.to_string())
+                })?;
+        }
+        if !self.gizmondo {
+            self.configure_identity(emu).map_err(|error| {
+                LaunchError::new(
+                    Failure::PocketPcIdentity,
+                    format!("Invalid PocketPC identity: {error}"),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn configure_identity(&self, emu: &mut Emulator) -> anyhow::Result<()> {
+        let settings = &self.game.settings;
+        emu.set_pocketpc_identity(
+            &settings.pocketpc_owner_name,
+            &settings.pocketpc_device_name,
+            &settings.pocketpc_device_id,
+        )?;
+        emu.set_pocketpc_preset_hex(&settings.pocketpc_preset_id)?;
+        emu.set_pocketpc_random_seed(&settings.pocketpc_random_seed)?;
+        emu.set_pocketpc_oem_identity(
+            &settings.pocketpc_oem_info,
+            &settings.pocketpc_platform_type,
+        )
+    }
+}

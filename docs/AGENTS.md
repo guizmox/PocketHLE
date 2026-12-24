@@ -158,7 +158,7 @@ omits build, test and third-party dependencies. Update it with
 | `pocket-d3dm` | Direct3D Mobile transforms, vertex buffers and device commands. Uses the GLES renderer without depending on the guest runtime. |
 | `pocket-gles` | OpenGL ES 1.x emulation with software and native GPU backends: geometry, rasterization, textures, fixed-point and matrix math. Host-side only — knows nothing about guest memory. |
 | `pocket-core` | Wires loader + CPU + kernel + dispatcher into an `Emulator` the frontends drive. |
-| `pocket-session` | Shared Desktop/Android snapshot commands, verified restore targets, compatibility policy, capture rendezvous, child-job lifecycle and cold device restore. UI/JNI and presentation remain in frontend adapters. |
+| `pocket-session` | Shared Desktop/Android native launch configuration, snapshot commands, verified restore targets, compatibility policy, capture rendezvous, child-job lifecycle and cold device restore. UI/JNI and presentation remain in frontend adapters. |
 | `pocket-snapshot` | Bounded bincode/zlib streams and buffered I/O for native and managed payloads. No kernel, GPU, game catalogue or frontend dependency; state schemas belong to their owners. |
 | `pocket-netcf` | Executes supported Compact Framework IL and adapts managed APIs to shared host services. |
 | `pocket-library` | Imports desktop installer containers and manages the game catalogue, installation state and per-game metadata. [Supported installers](../README-DETAILED.md#pocket-pc-installers) |
@@ -167,6 +167,21 @@ Frontends: `pocket-cli` (headless, scriptable — the one to use for
 debugging), `pocket-desktop` (egui), `pocket-android-jni` plus the Kotlin
 app in `pocket-android`.
 
+### Desktop and Android launch configuration
+
+Both runners build a [NativeLaunch](../crates/pocket-session/src/launch/mod.rs)
+from the selected game, pinned settings and PE metadata. Configure input before
+the managed/native split. For native code, load the image before applying
+process settings, attach inherited handles before dividing memory, and keep the
+graphics pack active throughout execution. Android publishes its audio tap
+before starting playback. Desktop owns texture capture and the cellular prompt.
+
+Keep the [exit status and parent reply](../crates/pocket-session/src/launch/error.rs)
+separate. A missing parent override preserves the startup guard's error.
+Desktop permits a trace-only CPU fallback. Android requires Unicorn.
+Exercise the shared rules with `cargo test -p pocket-session --lib launch::`
+and run the [child startup tests](../frontends/tests/child_startup.rs) in both
+frontend test targets with Unicorn enabled.
 
 ## 3. The guest address space
 
