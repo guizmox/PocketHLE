@@ -207,6 +207,14 @@ is terminal for this session. A restore may clear a temporary stop only while
 holding the same lock as the user stop. Keep joins, channel operations and
 frame cleanup outside that lock.
 
+Keep Desktop worker events in arrival order. A cancelled
+[library operation](../frontends/pocket-desktop/src/app/library_events.rs)
+ends only its own handler. For [session events](../frontends/pocket-desktop/src/app/session_events.rs),
+finish the previous worker, check restore and save replies, then launch a
+queued game before reading its first frame. Each [pending reply](../frontends/pocket-desktop/src/app/async_reply.rs)
+retains its original game until delivery or disconnection. An empty channel
+requests another poll. A late save can update only its own slot.
+
 The Desktop [update loop](../frontends/pocket-desktop/src/app.rs) drains worker
 events before dialog selection and again after keyboard and stylus input.
 Keep the two [dialog passes](../frontends/pocket-desktop/src/app/frame_dialogs.rs)

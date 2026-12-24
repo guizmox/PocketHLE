@@ -1,5 +1,6 @@
 //! egui application: library screen, settings, per-game sheet.
 
+mod async_reply;
 mod frame_dialogs;
 mod frame_policy;
 mod frame_update;
@@ -9,6 +10,10 @@ mod gamepad_navigation;
 mod held_buttons;
 mod input_routing;
 mod keyboard_input;
+mod library_events;
+mod session_events;
+
+use async_reply::PendingReply;
 use held_buttons::{translated_key_text, HeldButtons, InputSource};
 #[cfg(test)]
 use keyboard_input::windows_ce_virtual_key;
@@ -367,10 +372,11 @@ pub struct PocketLauncher {
     #[cfg(feature = "unicorn")]
     file_dialog: Option<crate::file_dialog::FileDialog>,
     pending_run: Option<(GameEntry, bool)>,
-    snapshot_result: Option<(String, Receiver<Result<u64, String>>)>,
+    snapshot_result: Option<PendingReply<String, u64>>,
     restoring_snapshot: bool,
     #[cfg(feature = "unicorn")]
-    snapshot_preflight: Option<(GameEntry, pocket_session::snapshot::Preparation)>,
+    snapshot_preflight:
+        Option<PendingReply<GameEntry, Option<pocket_session::snapshot::PreparedRestore>>>,
     snapshot_slot: Option<SnapshotSlotStatus>,
     gtshell_startup: Option<(GameEntry, pocket_library::gizmondo_profile::Settings)>,
     gtshell_data_notice: Option<String>,
@@ -1213,365 +1219,33 @@ impl PocketLauncher {
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = self.frame_rx.as_ref() {
-            let native_wake = ctx.data(|data| {
-                data.get_temp::<std::sync::Arc<dyn Fn() + Send + Sync>>(egui::Id::new(
-                    "pockethle.native_image_wake",
-                ))
-            });
-            let ctx = ctx.clone();
-            rx.set_waker_once(std::sync::Arc::new(move || {
-                if let Some(wake) = native_wake.as_ref() {
-                    wake();
-                } else {
-                    ctx.request_repaint();
-                }
-            }));
+        self.install_frame_waker(ctx);
+        while let Ok(event) = self.events_rx.try_recv() {
+            self.handle_worker_event(ctx, event);
         }
-        while let Ok(ev) = self.events_rx.try_recv() {
-            match ev {
-                UiEvent::DataFolders(request, result) => {
-                    self.library_busy = false;
-                    if self.data_game.take().as_deref() != Some(request.id.as_str()) {
-                        continue;
-                    }
-                    self.add_data = Some(match result {
-                        Ok(folders) => DataPrompt::Folder(request, folders),
-                        Err(message) => DataPrompt::Notice {
-                            title: "Cannot open destination folder",
-                            message,
-                        },
-                    });
-                }
-                UiEvent::DataPrepared(result) => {
-                    self.controller_ui.stop_repeat();
-                    self.deck_library_actions.clear();
-                    self.library_busy = false;
-                    // Returning to the library during preparation cancels the
-                    // staged operation, including its automatic no-conflict commit.
-                    if self.data_game.take().is_none() {
-                        self.status = "Add/Replace Data cancelled.".into();
-                        continue;
-                    }
-                    match result {
-                        Ok(pending) if !pending.executables().is_empty() => {
-                            self.add_data = Some(DataPrompt::Executable(pending));
-                        }
-                        Ok(pending) => self.confirm_data(pending),
-                        Err(message) => {
-                            self.add_data = Some(DataPrompt::Notice {
-                                title: "Add/Replace Data failed",
-                                message,
-                            });
-                        }
-                    }
-                }
-                UiEvent::DataFinished(result) => {
-                    self.controller_ui.stop_repeat();
-                    self.deck_library_actions.clear();
-                    self.library_busy = false;
-                    let (title, message) = match result {
-                        Ok((message, selected_game)) => {
-                            self.analysis_cache.clear();
-                            self.game_card_metadata.clear();
-                            self.screen_cache.clear();
-                            self.icon_cache.clear();
-                            self.reload_library();
-                            self.status = "Application data updated.".into();
-                            if selected_game
-                                .as_deref()
-                                .is_some_and(|id| self.queue_executable_compatibility(id))
-                            {
-                                continue;
-                            }
-                            ("Add/Replace Data complete", message)
-                        }
-                        Err(message) => ("Add/Replace Data failed", message),
-                    };
-                    self.add_data = Some(DataPrompt::Notice { title, message });
-                }
-                UiEvent::CabCleanupFinished(result) => {
-                    self.library_busy = false;
-                    let (title, message) = match result {
-                        Ok(message) => ("CAB cleanup complete", message),
-                        Err(message) => ("CAB cleanup failed", message),
-                    };
-                    self.add_data = Some(DataPrompt::Notice { title, message });
-                }
-                UiEvent::GtshellDataImported(result) => {
-                    self.gtshell_data_importing = false;
-                    self.gtshell_data_notice = Some(match result {
-                        Ok(count) => format!("Imported or updated {count} records."),
-                        Err(error) => format!("Import failed: {error}"),
-                    });
-                }
-                UiEvent::GtshellCardImported(result) => {
-                    self.gtshell_data_importing = false;
-                    self.gtshell_data_notice = Some(match result {
-                        Ok(card) => {
-                            self.reload_library();
-                            if let Some((game, _)) = self.gtshell_startup.as_mut() {
-                                game.settings.storage_card_dir = Some(card);
-                            }
-                            "SD card imported.".into()
-                        }
-                        Err(error) => format!("SD card import failed: {error}"),
-                    });
-                }
-                UiEvent::BackupFinished(result) => {
-                    self.library_busy = false;
-                    match result {
-                        Ok(message) => {
-                            self.status = message;
-                            self.reload_library();
-                            self.icon_cache.clear();
-                            self.game_card_metadata.clear();
-                            self.screen_cache.clear();
-                            self.selected_game = None;
-                        }
-                        Err(error) => {
-                            self.status = format!("Backup/restore failed: {error}");
-                            self.import_error_title = "Backup/restore failed";
-                            self.import_error = Some(error);
-                        }
-                    }
-                }
-                UiEvent::ColorsUnlocked(result) => {
-                    self.library_busy = false;
-                    self.colors_startup_notice = Some((
-                        "Unlock Turf Wars + Tag Editor".into(),
-                        result.unwrap_or_else(|error| {
-                            format!("Could not unlock Colors menus: {error}")
-                        }),
-                    ));
-                }
-                UiEvent::ReleaseAvailable(update) => self.release_update = Some(update),
-                UiEvent::ImportPrepared(pending) => {
-                    self.executable_picker.reset();
-                    self.pending_import = Some(pending);
-                    self.deck_library_actions.clear();
-                    self.controller_ui.stop_repeat();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    self.status = "Waiting for import confirmation...".into();
-                }
-                UiEvent::ImportFinished(Ok(ImportedGames {
-                    entries,
-                    pocketpc_import_options,
-                    first_import_setups,
-                })) => {
-                    self.first_import_setups.extend(first_import_setups);
-                    self.pocketpc_import_options.extend(pocketpc_import_options);
-                    self.library_busy = false;
-                    let updated = self.updating_import;
-                    self.updating_import = false;
-                    self.status = format!(
-                        "{} {} game(s).",
-                        if updated {
-                            "Imported or updated"
-                        } else {
-                            "Imported"
-                        },
-                        entries.len()
-                    );
-                    if entries.iter().any(GameEntry::is_gizmondo_shell) {
-                        self.status = "Gizmondo GTShell profile imported.".into();
-                    }
-                    self.reload_library();
-                    self.icon_cache.clear();
-                    self.game_card_metadata.clear();
-                    if let Some(game) = entries.first() {
-                        let (id, name) = (game.id.clone(), game.display_name.clone());
-                        self.library_query.clear();
-                        self.library_tab = if game.is_windows_ce() {
-                            crate::deck_navigation::LibraryTab::WindowsCe
-                        } else if is_gizmondo_game(game, self.library.root()) {
-                            crate::deck_navigation::LibraryTab::Gizmondo
-                        } else {
-                            crate::deck_navigation::LibraryTab::PocketPc
-                        };
-                        self.selected_game = Some(id.clone());
-                        if !updated && entries.len() == 1 && self.library.is_demo_card(&id) {
-                            self.demo_import = Some((id, name));
-                        } else {
-                            self.queue_import_names(&entries);
-                        }
-                    }
-                }
-                UiEvent::ImportFinished(Err(e)) => {
-                    self.updating_import = false;
-                    self.library_busy = false;
-                    self.status = format!("Import failed: {e}");
-                    if e != "cancelled" {
-                        self.import_error_title = "Import failed";
-                        self.import_error = Some(e);
-                    }
-                    self.reload_library();
-                }
-                UiEvent::DemoSplitFinished(id, result) => {
-                    self.library_busy = false;
-                    self.reload_library();
-                    self.icon_cache.clear();
-                    self.game_card_metadata.clear();
-                    match result {
-                        Ok(entries) => {
-                            self.status = format!("Imported {} separate games.", entries.len());
-                            self.selected_game = entries.first().map(|e| e.id.clone());
-                            self.queue_import_names(&entries);
-                        }
-                        Err(e) => {
-                            self.status = format!("Could not split card: {e}");
-                            if let Some(entry) = self.library.get(&id) {
-                                self.rename_draft = Some((id, entry.display_name.clone(), true));
-                            }
-                        }
-                    }
-                }
-                UiEvent::RunFinished(outcome, diagnostic) => {
-                    self.diagnostic_can_resume = false;
-                    if let Some(worker) = self.run_thread.take() {
-                        let _ = worker.join();
-                    }
-                    if self.shader_library.tuner.take().is_some() {
-                        self.shader_library.draft = None;
-                    }
-                    self.last_frame_status = Some(outcome.summary.clone());
-                    // A finished game's final image is not displayed in the
-                    // library. Drop it and all UI-held sources before retirement.
-                    drop(outcome.framebuffer);
-                    self.last_frame_snapshot = None;
-                    self.last_frame_texture = None;
-                    self.uploaded_image_id = None;
-                    if let Some(renderer) = self.reconstruction.as_ref() {
-                        renderer
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .end_session();
-                    }
-                    self.status = outcome.summary;
-                    self.frame_rx = None;
-                    self.input_tx = None;
-                    self.shader_library.inspector.end_capture();
-                    self.system_media = SystemMediaView::default();
-                    self.release_all_keys();
-                    self.pointer_down_at = None;
-                    self.right_pointer_down_at = None;
-                    self.running_game = None;
-                    self.host_usage = None;
-                    self.upscale_filter = UpscaleFilter::None;
-                    self.restoring_snapshot = false;
-                    if self.game_viewport_active && self.pending_run.is_none() {
-                        if let Some(diagnostic) = diagnostic {
-                            self.screen = Screen::Run;
-                            self.run_diagnostic = Some((diagnostic, false));
-                            ctx.request_repaint();
-                        } else {
-                            self.return_to_library(ctx);
-                        }
-                    }
-                }
-            }
-        }
-        #[cfg(feature = "unicorn")]
-        if let Some((_, receiver)) = &self.snapshot_preflight {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Snapshot verification was interrupted".into()))
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(100));
-                    None
-                }
-            };
-            if let Some(result) = result {
-                let (game, _) = self.snapshot_preflight.take().unwrap();
-                match result {
-                    Ok(Some(prepared)) => {
-                        self.runner.stage_restore(game.id.clone(), prepared);
-                        self.spawn_run_selected_with_snapshot(&game, true);
-                    }
-                    Ok(None) => self.status.clear(),
-                    Err(error) => self.show_snapshot_error(true, error),
-                }
-            }
-        }
-        if let Some((game_id, receiver)) = &self.snapshot_result {
-            match receiver.try_recv() {
-                Ok(Ok(timestamp)) => {
-                    if let Some(slot) = self.snapshot_slot.as_mut() {
-                        if &slot.game_id == game_id {
-                            slot.timestamp = Some(timestamp);
-                        }
-                    }
-                    self.status = format!(
-                        "Snapshot saved {}",
-                        pocket_library::snapshot_slot::format_timestamp(timestamp)
-                    );
-                    self.snapshot_result = None;
-                }
-                Ok(Err(error)) => {
-                    self.snapshot_result = None;
-                    self.show_snapshot_error(false, error);
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.snapshot_result = None;
-                    self.show_snapshot_error(false, "Snapshot capture was interrupted".into());
-                }
-                Err(mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(Duration::from_millis(100))
-                }
-            }
-        }
-        // A second game may be selected while the first worker is still
-        // stopping. Wait for its completion event before replacing channels
-        // or accepting a final snapshot under the new game's identity.
-        if self.running_game.is_none() {
-            if let Some((game, restore_snapshot)) = self.pending_run.take() {
-                self.spawn_run_selected_with_snapshot(&game, restore_snapshot);
-            }
-        }
-        // Drain any live preview frames the background runner may
-        // have produced since the last UI tick.
-        let mut latest: Option<FrameSnapshot> = None;
-        if let Some(rx) = self.frame_rx.as_ref() {
-            // The mailbox already discards superseded images on the producer.
-            // Take once: a fast producer must not keep the UI draining forever.
-            latest = rx.try_recv().ok();
-        }
-        if self.dependency_notice.is_none() {
-            if let Some(rx) = &self.dependency_notice_rx {
-                if let Ok(message) = rx.try_recv() {
-                    self.dependency_notice = Some(message);
-                }
-            }
-        }
-        if let Some(message) = self.dependency_notice.clone() {
-            egui::Window::new("PocketPC dependency")
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .collapsible(false)
-                .resizable(true)
-                .show(ctx, |ui| {
-                    ui.label(message);
-                    if crate::controller_ui::button(ui, "OK").clicked() {
-                        self.dependency_notice = None;
-                    }
-                });
-        }
-        if let Some(rx) = &self.gps_notice_rx {
-            while let Ok((lat, lon)) = rx.try_recv() {
-                self.gps_notice = Some((
-                    format!(
-                        "Fake GPS position refreshed!\nLatitude: {lat:.6}\nLongitude: {lon:.6}"
-                    ),
-                    Instant::now() + Duration::from_secs(3),
-                ));
-            }
-        }
-        if let Some(frame) = latest {
-            if self.pending_run.is_none() {
-                self.restoring_snapshot = false;
-            }
-            self.upload_frame_texture(ctx, &frame);
+        // Finish the old session and process snapshot replies before replacing
+        // its channels. Read the preview only after the queued launch.
+        self.poll_snapshot_replies(ctx);
+        self.start_queued_game();
+        self.poll_session_output(ctx);
+    }
+
+    fn handle_worker_event(&mut self, ctx: &egui::Context, event: UiEvent) {
+        match event {
+            UiEvent::DataFolders(request, result) => self.receive_folders(request, result),
+            UiEvent::DataPrepared(result) => self.receive_prepared_data(result),
+            UiEvent::DataFinished(result) => self.finish_data_update(result),
+            UiEvent::CabCleanupFinished(result) => self.finish_cab_cleanup(result),
+            UiEvent::GtshellDataImported(result) => self.finish_shell_data(result),
+            UiEvent::GtshellCardImported(result) => self.finish_shell_card(result),
+            UiEvent::BackupFinished(result) => self.finish_backup(result),
+            UiEvent::ColorsUnlocked(result) => self.finish_colors_unlock(result),
+            UiEvent::ReleaseAvailable(update) => self.release_update = Some(update),
+            UiEvent::ImportPrepared(pending) => self.request_import_confirmation(ctx, pending),
+            UiEvent::ImportFinished(Ok(games)) => self.finish_import(games),
+            UiEvent::ImportFinished(Err(error)) => self.fail_import(error),
+            UiEvent::DemoSplitFinished(id, result) => self.finish_demo_split(id, result),
+            UiEvent::RunFinished(outcome, diagnostic) => self.finish_run(ctx, outcome, diagnostic),
         }
     }
 
@@ -2011,7 +1685,7 @@ impl PocketLauncher {
             };
             let (reply, result) = mpsc::channel();
             if input.send(InputCommand::SaveSnapshot(reply)).is_ok() {
-                self.snapshot_result = Some((game.id.clone(), result));
+                self.snapshot_result = Some(PendingReply::new(game.id.clone(), result));
                 self.status = "Saving snapshot…".into();
             }
         }
@@ -2033,7 +1707,7 @@ impl PocketLauncher {
             };
             match pocket_session::snapshot::prepare_async(context) {
                 Ok(receiver) => {
-                    self.snapshot_preflight = Some((game, receiver));
+                    self.snapshot_preflight = Some(PendingReply::new(game, receiver));
                     self.status = "Checking snapshot…".into();
                 }
                 Err(error) => self.show_snapshot_error(true, error),
