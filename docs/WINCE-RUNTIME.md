@@ -14,7 +14,7 @@ defined in the [record registry](SNAPSHOT-WINCE-FORMAT.md).
 |---|---|
 | Reported OS | Image version first, then the [Pocket PC setting](OPTIONS.md), otherwise 5.2. Used by version queries, Control Panel, invalid GetMessage filters and automatic context menus. |
 | Imported image | ROM setup, shell and taskbar, native calls, process and memory rules, registry, locales, OLE and ActiveSync. Selecting the same number for a standalone app never enables image services. |
-| Executable target | GetProcessVersion and DPI virtualization with HI_RES_AWARE. Catalogue labels and Automatic share the [supported targets](../crates/pocket-library/src/windows_ce.rs). CAB bounds are informational. |
+| Executable target | GetProcessVersion and DPI virtualization with HI_RES_AWARE. Catalogue labels and Automatic share the [supported targets](../crates/pocket-library/src/windows_ce.rs). A recognized CAB minimum can raise the estimate without changing the PE metadata. |
 
 [API-set ABI](../crates/pocket-kernel/src/ce_services.rs) validates image profiles
 at load and snapshot restore. A version mentioned in an API implementation

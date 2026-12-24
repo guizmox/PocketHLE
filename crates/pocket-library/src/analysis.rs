@@ -1,6 +1,6 @@
 //! Shared executable metadata for desktop and Android information screens.
 
-use crate::{is_gizmondo_game, GameEntry};
+use crate::{is_gizmondo_game, windows_ce::PocketPcVersion, GameEntry};
 
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GameAnalysis {
@@ -242,10 +242,10 @@ fn detect_from_modules(
 /// Process-local cache for catalogue refreshes. File metadata, not game names,
 /// invalidates both known and unknown API results after executable replacement.
 #[derive(Default)]
-struct GraphicsApiCache<T> {
+struct FileCache<T> {
     entries: std::collections::HashMap<std::path::PathBuf, (u64, std::time::SystemTime, T)>,
 }
-impl<T: Clone> GraphicsApiCache<T> {
+impl<T: Clone> FileCache<T> {
     fn get(&mut self, path: &std::path::Path, detect: impl FnOnce(&std::path::Path) -> T) -> T {
         let stamp = std::fs::metadata(path)
             .ok()
@@ -265,8 +265,8 @@ impl<T: Clone> GraphicsApiCache<T> {
         label
     }
 }
-fn graphics_cache() -> std::sync::MutexGuard<'static, GraphicsApiCache<Option<ModuleGraphics>>> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<GraphicsApiCache<Option<ModuleGraphics>>>> =
+fn graphics_cache() -> std::sync::MutexGuard<'static, FileCache<Option<ModuleGraphics>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<FileCache<Option<ModuleGraphics>>>> =
         std::sync::OnceLock::new();
     CACHE
         .get_or_init(Default::default)
@@ -307,6 +307,46 @@ pub fn game_card_identity(game: &GameEntry, root: &std::path::Path) -> (bool, Op
     )
 }
 
+/// A directory stamp detects added/removed manifests. Each file has its own
+/// stamp so edits in place also invalidate the parsed bounds.
+fn installed_bounds(root: &std::path::Path) -> pocket_cab::OsBounds {
+    #[derive(Default)]
+    struct Cache {
+        paths: FileCache<[Option<std::path::PathBuf>; 2]>,
+        bounds: FileCache<pocket_cab::OsBounds>,
+    }
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let paths = cache.paths.get(root, pocket_cab::installed_manifests);
+    for path in paths.into_iter().flatten() {
+        let bounds = cache
+            .bounds
+            .get(&path, |p| pocket_cab::manifest_os_bounds(root, p));
+        if bounds != [None, None] {
+            return bounds;
+        }
+    }
+    [None, None]
+}
+
+/// A CAB can raise a recognized native target, never identify a managed stub
+/// or silently select an OS outside a contradictory installation range.
+fn detected_version(
+    target: (u16, u16),
+    [min, max]: pocket_cab::OsBounds,
+) -> Option<(PocketPcVersion, bool)> {
+    let pe = PocketPcVersion::from_target(target)?;
+    if let Some(min) = min.filter(|&v| v > target && max.is_none_or(|limit| v <= limit)) {
+        if let Some(version) = PocketPcVersion::from_target(min) {
+            return Some((version, true));
+        }
+    }
+    Some((pe, false))
+}
+
 /// Shared by device setup and snapshot checks. Only Automatic consults the launch EXE.
 /// None preserves the kernel default, including for unknown or managed targets.
 pub fn pocketpc_version(
@@ -314,7 +354,6 @@ pub fn pocketpc_version(
     root: &std::path::Path,
     gizmondo: bool,
 ) -> Option<(u32, u32, u32)> {
-    use crate::windows_ce::PocketPcVersion;
     if gizmondo || game.is_windows_ce() {
         return None;
     }
@@ -327,24 +366,9 @@ pub fn pocketpc_version(
     let target = graphics_cache()
         .get(&path, read_graphics_module)?
         .ce_target?;
-    PocketPcVersion::from_target(target)?.fixed_version()
-}
-
-/// A subsystem target identifies a family at best. CE 3.0 spans both Pocket PC releases.
-fn target_labels(version: (u16, u16)) -> Option<(&'static str, &'static str)> {
-    use crate::windows_ce::PocketPcVersion;
-    Some(match PocketPcVersion::from_target(version)? {
-        PocketPcVersion::Ce211 => ("CE 2.11", "Windows CE 2.11"),
-        PocketPcVersion::Ce30 => ("CE 3.0", "Pocket PC 2000 / 2002"),
-        PocketPcVersion::Ce40 => ("CE 4.0", "Windows CE 4.0"),
-        PocketPcVersion::Ce420 => ("WM 2003", "Windows Mobile 2003"),
-        PocketPcVersion::Ce421 => ("WM 2003 SE", "Windows Mobile 2003 SE"),
-        PocketPcVersion::Ce50 => ("CE 5.0", "Windows CE 5.0"),
-        PocketPcVersion::Ce51 => ("WM 5.0", "Windows Mobile 5.0"),
-        PocketPcVersion::Ce52 => ("WM 6.x", "Windows Mobile 6.x"),
-        PocketPcVersion::Ce60 => ("CE 6.0", "Windows CE 6.0"),
-        PocketPcVersion::Automatic => return None,
-    })
+    detected_version(target, installed_bounds(&game.extracted_dir(root)))?
+        .0
+        .fixed_version()
 }
 
 #[derive(Clone, Copy)]
@@ -366,15 +390,24 @@ pub fn game_card_display(game: &GameEntry, root: &std::path::Path, gizmondo: boo
         let info = cache.get(module, read_graphics_module)?;
         if module == path {
             high_res = info.high_resolution_aware;
-            if !gizmondo && !game.is_windows_ce() {
-                target = info
-                    .ce_target
-                    .and_then(target_labels)
-                    .map(|(short, _)| short);
-            }
+            target = info.ce_target;
         }
         Some(info)
     });
+    drop(cache);
+    let target = if gizmondo {
+        None
+    } else if game.is_windows_ce() {
+        Some(
+            game.settings
+                .windows_ce
+                .map_or("WinCE", |profile| profile.badge()),
+        )
+    } else {
+        target
+            .and_then(|pe| detected_version(pe, installed_bounds(&game.extracted_dir(root))))
+            .map(|(version, minimum)| version.badge(minimum))
+    };
     let size = if gizmondo {
         (320, 240)
     } else if game.settings.screen == crate::ScreenPref::Portrait && high_res {
@@ -756,18 +789,23 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     let bytes = std::fs::read(&path).unwrap_or_default();
     let metadata = pocket_pe::file_metadata(&bytes).ok();
     if !giz && !game.is_windows_ce() {
+        let bounds @ [min, max] = installed_bounds(&game.extracted_dir(root));
         if let Some((major, minor)) = metadata.as_ref().and_then(|m| m.ce_target) {
             a.executable
                 .push(("PE target".into(), format!("Windows CE {major}.{minor}")));
-            if let Some((_, name)) = target_labels((major, minor)) {
-                a.executable
-                    .push(("Possible generation".into(), name.into()));
+            if let Some((version, minimum)) = detected_version((major, minor), bounds) {
+                let source = if minimum {
+                    "Automatic (CAB minimum)"
+                } else {
+                    "Automatic (EXE)"
+                };
+                a.executable.push((source.into(), version.label().into()));
             }
         }
-        let [min, max] = pocket_cab::installed_os_bounds(&game.extracted_dir(root));
         for (label, bound) in [("CAB minimum OS", min), ("CAB maximum OS", max)] {
-            if let Some(version) = bound {
-                a.executable.push((label.into(), version));
+            if let Some((major, minor)) = bound {
+                a.executable
+                    .push((label.into(), format!("{major}.{minor}")));
             }
         }
     }
@@ -1080,6 +1118,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retained_minimum_raises_native_target_and_refreshes_after_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let mut game: GameEntry = serde_json::from_value(serde_json::json!({
+            "id": "test", "display_name": "Test", "source_cab": "removed.cab",
+            "executable": "extracted/game.exe"
+        }))
+        .unwrap();
+        let dir = game.extracted_dir(root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = game.executable_path(root);
+        crate::tests::write_pe_importing(&exe, &["coredll.dll"]);
+        let mut bytes = std::fs::read(&exe).unwrap();
+        let subsystem = 0x80 + 24 + 48;
+        bytes[subsystem..subsystem + 4].copy_from_slice(&[4, 0, 10, 0]);
+        std::fs::write(&exe, bytes).unwrap();
+        game.settings.pocketpc_version = Some(PocketPcVersion::Automatic);
+        for (min, badge, expected) in [
+            ("4.21", "WM 2003 SE+", (4, 21, 1088)),
+            ("5.0", "CE 5.0+", (5, 0, 0)),
+        ] {
+            std::fs::write(
+                dir.join("_setup.xml"),
+                format!(r#"<parm name="OSVersionMin" value="{min}"/>"#),
+            )
+            .unwrap();
+            assert_eq!(game_card_display(&game, root, false).target, Some(badge));
+            assert_eq!(pocketpc_version(&game, root, false), Some(expected));
+            let info = analyze_game(&game, root).executable;
+            assert!(info.contains(&("PE target".into(), "Windows CE 4.10".into())));
+            assert!(info.contains(&("CAB minimum OS".into(), min.into())));
+        }
+        game.settings.pocketpc_version = Some(PocketPcVersion::Ce30);
+        assert_eq!(pocketpc_version(&game, root, false), Some((3, 0, 0)));
+        game.platform = Some(crate::GamePlatform::WindowsCe);
+        assert_eq!(game_card_display(&game, root, false).target, Some("WinCE"));
+        game.settings.windows_ce = Some(crate::windows_ce::Profile::Ce3);
+        assert_eq!(game_card_display(&game, root, false).target, Some("CE 3"));
+        assert_eq!(pocketpc_version(&game, root, false), None);
+    }
+
+    #[test]
+    fn cab_never_downgrades_or_guesses_an_unknown_target() {
+        for bounds in [
+            [Some((3, 0)), None],
+            [Some((5, 0)), Some((4, 21))],
+            [Some((4, 99)), None],
+            [None, Some((4, 0))],
+        ] {
+            assert_eq!(
+                detected_version((4, 10), bounds),
+                Some((PocketPcVersion::Ce410, false))
+            );
+        }
+        assert_eq!(detected_version((3, 99), [Some((5, 0)), None]), None);
+    }
+
+    #[test]
     fn installed_executable_drives_card_and_information_without_a_cab() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -1091,6 +1187,7 @@ mod tests {
         std::fs::create_dir_all(game.extracted_dir(root)).unwrap();
         for (file, major, minor, expected) in [
             ("first.exe", 3, 0, "CE 3.0"),
+            ("ce410.exe", 4, 10, "CE 4.10"),
             ("second.exe", 4, 20, "WM 2003"),
             ("se.exe", 4, 21, "WM 2003 SE"),
             ("later.exe", 5, 2, "WM 6.x"),
@@ -1102,7 +1199,6 @@ mod tests {
             const OPTIONAL: usize = 0x80 + 24;
             pe[OPTIONAL + 48..OPTIONAL + 52].copy_from_slice(&[major, 0, minor, 0]);
             std::fs::write(&path, &pe).unwrap();
-            use crate::windows_ce::PocketPcVersion;
             game.settings.pocketpc_version = None;
             assert_eq!(pocketpc_version(&game, root, false), None);
             game.settings.pocketpc_version = Some(PocketPcVersion::Ce51);
@@ -1518,7 +1614,7 @@ mod catalogue_cache_tests {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("game.exe");
         std::fs::write(&file, b"one").unwrap();
-        let mut cache = GraphicsApiCache::default();
+        let mut cache = FileCache::default();
         assert_eq!(cache.get(&file, |_| Some("GDI")), Some("GDI"));
         assert_eq!(
             cache.get(&file, |_| panic!("unchanged executable was rescanned")),

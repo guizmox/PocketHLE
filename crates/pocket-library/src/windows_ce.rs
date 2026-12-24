@@ -21,6 +21,15 @@ impl Profile {
             Self::Ce6 => "Windows CE 6",
         }
     }
+    pub(crate) fn badge(self) -> &'static str {
+        match self {
+            Self::Ce211 => "CE 2.11",
+            Self::Ce3 => "CE 3",
+            Self::Ce4 => "CE 4",
+            Self::Ce5 => "CE 5",
+            Self::Ce6 => "CE 6",
+        }
+    }
     pub fn version(self) -> (u32, u32, u32) {
         match self {
             Self::Ce211 => (2, 11, 0),
@@ -57,6 +66,8 @@ pub enum PocketPcVersion {
     Ce30,
     #[serde(rename = "4.0")]
     Ce40,
+    #[serde(rename = "4.10")]
+    Ce410,
     #[serde(rename = "4.20", alias = "4.2")]
     Ce420,
     #[serde(rename = "4.21")]
@@ -71,11 +82,12 @@ pub enum PocketPcVersion {
     Ce60,
 }
 impl PocketPcVersion {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Automatic,
         Self::Ce211,
         Self::Ce30,
         Self::Ce40,
+        Self::Ce410,
         Self::Ce420,
         Self::Ce421,
         Self::Ce50,
@@ -86,17 +98,36 @@ impl PocketPcVersion {
     pub fn label(self) -> &'static str {
         match self {
             Self::Automatic => "Automatic",
-            Self::Ce211 => "2.11",
-            Self::Ce30 => "3.0",
-            Self::Ce40 => "4.0",
-            Self::Ce420 => "4.20",
-            Self::Ce421 => "4.21",
-            Self::Ce50 => "5.0",
-            Self::Ce51 => "5.1",
-            Self::Ce52 => "5.2",
-            Self::Ce60 => "6.0",
+            Self::Ce211 => "Windows CE 2.11",
+            Self::Ce30 => "Pocket PC 2000 / 2002",
+            Self::Ce40 => "Windows CE 4.0",
+            Self::Ce410 => "Windows CE 4.10",
+            Self::Ce420 => "WM 2003",
+            Self::Ce421 => "WM 2003 SE",
+            Self::Ce50 => "Windows CE 5.0",
+            Self::Ce51 => "WM 5.0",
+            Self::Ce52 => "WM 6.x",
+            Self::Ce60 => "Windows CE 6.0",
         }
     }
+
+    pub(crate) fn badge(self, minimum: bool) -> &'static str {
+        let labels = match self {
+            Self::Automatic => return self.label(),
+            Self::Ce211 => ["CE 2.11", "CE 2.11+"],
+            Self::Ce30 => ["CE 3.0", "CE 3.0+"],
+            Self::Ce40 => ["CE 4.0", "CE 4.0+"],
+            Self::Ce410 => ["CE 4.10", "CE 4.10+"],
+            Self::Ce420 => ["WM 2003", "WM 2003+"],
+            Self::Ce421 => ["WM 2003 SE", "WM 2003 SE+"],
+            Self::Ce50 => ["CE 5.0", "CE 5.0+"],
+            Self::Ce51 => ["WM 5.0", "WM 5.0+"],
+            Self::Ce52 => ["WM 6.x", "WM 6.x+"],
+            Self::Ce60 => ["CE 6.0", "CE 6.0+"],
+        };
+        labels[usize::from(minimum)]
+    }
+
     /// The catalogue and Automatic must recognize the same native PE targets.
     pub(crate) fn from_target((major, minor): (u16, u16)) -> Option<Self> {
         Self::ALL.into_iter().find(|choice| {
@@ -112,6 +143,7 @@ impl PocketPcVersion {
             Self::Ce211 => (2, 11, 0),
             Self::Ce30 => (3, 0, 0),
             Self::Ce40 => (4, 0, 0),
+            Self::Ce410 => (4, 10, 0),
             Self::Ce420 => (4, 20, 1081),
             Self::Ce421 => (4, 21, 1088),
             Self::Ce50 => (5, 0, 0),

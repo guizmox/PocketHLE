@@ -2716,7 +2716,7 @@ impl PocketLauncher {
                     center,
                     egui::Align2::CENTER_CENTER,
                     display.target.unwrap_or("Pocket PC"),
-                    egui::FontId::proportional(11.0),
+                    egui::FontId::proportional(if display.target.is_some_and(|s| s.len() > 10) { 10.0 } else { 11.0 }),
                     Color32::from_rgb(220, 234, 246),
                 );
             }
@@ -4197,16 +4197,16 @@ impl PocketLauncher {
                             });
                     } else {
                         use pocket_library::windows_ce::PocketPcVersion;
-                        ui.label("Windows CE version");
+                        ui.label("OS version");
                         crate::controller_ui::ComboBox::from_id_source("pocketpc_version")
-                            .selected_text(draft.pocketpc_version.map_or("Default (5.2)", PocketPcVersion::label))
+                            .selected_text(draft.pocketpc_version.map_or("Default (WM 6.x)", PocketPcVersion::label))
                             .show_ui(ui, |ui| {
-                                crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_version, None, "Default (5.2)");
+                                crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_version, None, "Default (WM 6.x)");
                                 for version in PocketPcVersion::ALL {
                                     crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_version, Some(version), version.label());
                                 }
                             })
-                            .response.on_hover_text("Automatic uses the launch EXE target or falls back to 5.2. Restart the application to apply.");
+                            .response.on_hover_text("Automatic uses the launch EXE and retained CAB minimum. Unknown targets use WM 6.x. Restart to apply.");
                     }
                     ui.end_row();
                     ui.label("OEM model (readable text)");
@@ -4322,6 +4322,7 @@ impl PocketLauncher {
             self.game_settings_draft = Some((id, draft, display));
             return;
         }
+        self.screen_cache.remove(&id);
         self.status = "Application settings saved.".into();
         self.screen = if self.running_game.is_some() {
             Screen::Run

@@ -84,10 +84,14 @@ class FrontendParity(unittest.TestCase):
         jni = read(ROOT / "frontends/pocket-android-jni/src/lib.rs")
         self.assertIn('"ce_versions": pocket_library::windows_ce::PocketPcVersion::ALL', jni)
         self.assertIn('optJSONArray("ce_versions")', self.game)
+        self.assertIn('settings["is_windows_ce"] = entry.is_windows_ce()', jni)
+        self.assertIn('val image = current.isCeImage', self.game)
+        self.assertIn('it.getString("label")', self.game)
+        self.assertIn('it.getString("value")', self.game)
         self.assertIn("PocketPcVersion::ALL", self.desktop)
         gpu = self.game.split('("gpu_compatibility_profile")', 1)[1].split("entries = arrayOf(", 1)[1]
         self.assertEqual(strings(gpu.splitlines()[0]), rust_labels("gpu_profile.rs", "GpuCompatibilityProfile"))
-        for label in ["Default (5.2)", "Linear scanlines (default)", "Rotated LCD columns"]:
+        for label in ["Default (WM 6.x)", "Linear scanlines (default)", "Rotated LCD columns"]:
             self.assertIn(label, self.game)
             self.assertIn(label, self.desktop)
 

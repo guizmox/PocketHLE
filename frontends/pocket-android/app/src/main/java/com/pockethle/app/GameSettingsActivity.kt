@@ -48,11 +48,11 @@ class GameSettingsActivity : HostKeyActivity() {
             gameId = arguments?.getString(EXTRA_GAME_ID).orEmpty()
             current = readGameSettings() ?: GameSettings.default()
             val isGizmondo = NativeBridge.isGizmondoGame(rootDir, gameId)
-            val display = if (isGizmondo || current.windowsCe != null) null else runCatching {
+            val display = if (isGizmondo || current.isCeImage) null else runCatching {
                 JSONObject(NativeBridge.displayChoices(rootDir, gameId))
             }.getOrNull()
             val graphics = display?.optJSONObject("graphics")
-            val showGles = !isGizmondo && (current.windowsCe != null || graphics?.optBoolean("gles") == true)
+            val showGles = !isGizmondo && (current.isCeImage || graphics?.optBoolean("gles") == true)
             setPreferencesFromResource(R.xml.preferences_game, rootKey)
             findPreference<ListPreference>("upscale_filter")?.apply {
                 val filters = PresentationFilters.ids
@@ -141,7 +141,7 @@ class GameSettingsActivity : HostKeyActivity() {
                 }
                 controlsCategory.addPreference(ListPreference(requireContext()).apply {
                     key="pocketpc_controls";title="Control mode";isPersistent=false
-                    if (current.windowsCe != null) {
+                    if (current.isCeImage) {
                         entries = arrayOf("Normal", "Direct Keyboard")
                         entryValues = arrayOf("normal", "direct")
                     } else {
@@ -205,28 +205,23 @@ class GameSettingsActivity : HostKeyActivity() {
                 identityCategory.addPreference(ListPreference(requireContext()).apply {
                     order = 0
                     isPersistent = false
-                    val image = current.windowsCe != null
-                    if (image) {
-                        val json = JSONArray(NativeBridge.windowsCeProfiles())
-                        val profiles = List(json.length()) { json.getJSONObject(it) }
-                        key = "windows_ce_profile"
-                        title = "Windows CE profile"
-                        entries = profiles.map { it.getString("label") }.toTypedArray()
-                        entryValues = profiles.map { it.getString("value") }.toTypedArray()
-                        value = current.windowsCe
-                        summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
-                    } else {
-                        key = "pocketpc_version"
-                        title = "Windows CE version"
-                        val choices = display?.optJSONArray("ce_versions") ?: JSONArray()
-                        val versions = Array(choices.length()) { choices.getString(it) }
-                        isEnabled = versions.isNotEmpty()
-                        entries = arrayOf("Default (5.2)", *versions)
-                        entryValues = arrayOf("default", *versions)
-                        value = current.pocketpcVersion ?: "default"
-                        summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
-                            if (it.value == "Automatic") "Automatic · Uses the launch EXE target or 5.2 at next launch."
-                            else "${it.entry} · Reported to this application at the next launch."
+                    val image = current.isCeImage
+                    val choices = if (image) JSONArray(NativeBridge.windowsCeProfiles())
+                        else display?.optJSONArray("ce_versions") ?: JSONArray()
+                    val profiles = List(choices.length()) { choices.getJSONObject(it) }
+                    val labels = profiles.map { it.getString("label") }.toTypedArray()
+                    val values = profiles.map { it.getString("value") }.toTypedArray()
+                    isEnabled = profiles.isNotEmpty()
+                    key = if (image) "windows_ce_profile" else "pocketpc_version"
+                    title = if (image) "Windows CE profile" else "OS version"
+                    entries = if (image) labels else arrayOf("Default (WM 6.x)", *labels)
+                    entryValues = if (image) values else arrayOf("default", *values)
+                    value = if (image) current.windowsCe else current.pocketpcVersion ?: "default"
+                    summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
+                        when {
+                            image -> it.entry ?: "Choose a profile"
+                            it.value == "Automatic" -> "Automatic · Uses the launch EXE and retained CAB minimum. Unknown targets use WM 6.x."
+                            else -> "${it.entry} · Reported to this application at the next launch."
                         }
                     }
                     setOnPreferenceChangeListener { _, selected ->
@@ -241,7 +236,7 @@ class GameSettingsActivity : HostKeyActivity() {
                 identityField("pocketpc_oem_info", "OEM model (readable text)", current.pocketpcOemInfo) {current=current.copy(pocketpcOemInfo=it)}
                 identityField("pocketpc_platform_type", "Platform type (readable text)", current.pocketpcPlatformType) {current=current.copy(pocketpcPlatformType=it)}
                 findPreference<androidx.preference.PreferenceCategory>("graphics_category")!!.addPreference(ListPreference(requireContext()).apply {
-                    isVisible = current.windowsCe != null || graphics?.optBoolean("gapi") == true
+                    isVisible = current.isCeImage || graphics?.optBoolean("gapi") == true
                     key="pocketpc_gapi_columns";title="GAPI display compatibility";isPersistent=false
                     entries=arrayOf("Linear scanlines (default)","Rotated LCD columns")
                     entryValues=arrayOf("false","true");value=current.pocketpcGapiColumns.toString()
@@ -433,7 +428,7 @@ class GameSettingsActivity : HostKeyActivity() {
             enable("accelerometer_arrows", enabled)
             enable("accelerometer_output", enabled && current.accelerometerArrows != "disabled")
             enable("pocketpc_tilt_input", enabled && current.accelerometerArrows == "disabled")
-            enable("dpad_deadzone", enabled || current.windowsCe == null)
+            enable("dpad_deadzone", enabled || !current.isCeImage)
         }
 
         private fun writeGameSettings(): Boolean {
@@ -441,7 +436,9 @@ class GameSettingsActivity : HostKeyActivity() {
             val result = runCatching { org.json.JSONObject(NativeBridge.writeGameSettings(rootDir, gameId, current.toJson().toString())) }.getOrNull()
             val saved = runCatching { org.json.JSONObject(NativeBridge.readGameSettings(rootDir, gameId)) }.getOrNull()
             val frameLimitSaved = saved != null && saved.has("frame_rate_limit") && (if (saved.isNull("frame_rate_limit")) null else saved.optString("frame_rate_limit")) == current.frameRateLimit
-            val versionSaved = saved != null && (if (saved.isNull("pocketpc_version")) null else saved.optString("pocketpc_version")) == current.pocketpcVersion
+            val versionKey = if (current.isCeImage) "windows_ce" else "pocketpc_version"
+            val expectedVersion = if (current.isCeImage) current.windowsCe else current.pocketpcVersion
+            val versionSaved = saved != null && (if (saved.isNull(versionKey)) null else saved.optString(versionKey)) == expectedVersion
             val eglFormatSaved = saved?.optString("egl_surface_format") == current.eglSurfaceFormat
             val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
             val keyboardSaved = saved != null && (if (saved.isNull("direct_keyboard_input")) null

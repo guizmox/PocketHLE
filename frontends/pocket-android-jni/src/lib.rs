@@ -811,7 +811,8 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_displayChoices<'local
         Ok(serde_json::json!({
             "screens": screen_choices(display),
             "graphics": display.graphics,
-            "ce_versions": pocket_library::windows_ce::PocketPcVersion::ALL,
+            "ce_versions": pocket_library::windows_ce::PocketPcVersion::ALL.map(|version|
+                serde_json::json!({"value": version, "label": version.label()})),
         })
         .to_string())
     })();
@@ -902,6 +903,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGameSettings<'loc
             .get(&id)
             .ok_or_else(|| anyhow::anyhow!("unknown game"))?;
         let mut settings = serde_json::to_value(&entry.settings)?;
+        settings["is_windows_ce"] = entry.is_windows_ce().into();
         settings["support_libraries"] = pocket_library::analysis::support_libraries(entry).into();
         settings["presentation_rotation_degrees"] = entry
             .settings

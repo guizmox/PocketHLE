@@ -5310,7 +5310,11 @@ mod tests {
         for version in windows_ce::PocketPcVersion::ALL {
             settings.pocketpc_version = Some(version);
             let value = serde_json::to_value(&settings).unwrap();
-            assert_eq!(value["pocketpc_version"], version.label());
+            let key = version.fixed_version().map_or_else(
+                || "Automatic".to_owned(),
+                |(major, minor, _)| format!("{major}.{minor}"),
+            );
+            assert_eq!(value["pocketpc_version"], key);
             let restored: GameSettings = serde_json::from_value(value).unwrap();
             assert_eq!(restored.pocketpc_version, Some(version));
             assert!(restored.windows_ce.is_none());

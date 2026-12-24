@@ -70,7 +70,7 @@ impl PocketLauncher {
                         if draft.platform == Platform::WindowsCe {
                             ui.heading("What to import");
                             ui.label("Use a ZIP containing one extracted ARM Windows CE filesystem, with a Windows folder containing coredll.dll, Explorer and its companion system DLLs, resources, fonts and registry hives when supplied. A containing folder is accepted. Raw ROM images (.bin / .nb0) cannot be imported.");
-                            ui.label("Choose the actual Windows CE version (4, 5 or 6), then Explorer for the desktop or another executable. You can change both later in the entry's settings and Switch Launch Executable.");
+                            ui.label("Choose the device's Windows CE version, then Explorer for the desktop or another executable. To change the profile later, open Device Identity in the entry's settings.");
                             ui.label("Each imported image has its own writable files, registry and snapshots. Keep the complete filesystem; PocketHLE-Reborn runs its applications without booting its kernel or OEM drivers.");
                             if let Some(error) = &draft.error { ui.colored_label(Color32::LIGHT_RED, error); }
                             save = crate::controller_ui::button(ui, "Continue").clicked();

@@ -6,6 +6,17 @@ import org.junit.Test
 
 class WindowsCeSettingsTest {
     @Test
+    fun imageWithoutProfileStillOffersDeviceSettings() {
+        val settings = GameSettings.fromJson(JSONObject().put("is_windows_ce", true))
+        assertTrue(settings.isCeImage)
+        assertNull(settings.windowsCe)
+        assertTrue(settings.directKeyboard())
+        val saved = settings.copy(windowsCe = "ce3").toJson()
+        assertFalse(saved.has("is_windows_ce"))
+        assertEquals("ce3", saved.getString("windows_ce"))
+    }
+
+    @Test
     fun directKeyboardControlsLayoutIndependentlyOfPlatform() {
         for (ce in listOf(false, true)) {
             val initial = GameSettings.default().copy(windowsCe = if (ce) "ce5" else null)

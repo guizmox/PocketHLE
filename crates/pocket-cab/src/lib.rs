@@ -1598,9 +1598,10 @@ fn read_manifest(root: &Path, path: &Path) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= manifest_limit).then_some(bytes)
 }
 
-/// Installer bounds are independent of the selected executable's PE target.
-/// Consult retained manifests only on demand. Never guess between multiple CABs.
-pub fn installed_os_bounds(root: &Path) -> [Option<String>; 2] {
+pub type OsBounds = [Option<(u16, u16)>; 2];
+
+/// Prefer the retained XML. Never guess between multiple binary CAB headers.
+pub fn installed_manifests(root: &Path) -> [Option<PathBuf>; 2] {
     let mut xml = None;
     let mut headers = Vec::new();
     let Ok(files) = fs::read_dir(root) else {
@@ -1609,38 +1610,49 @@ pub fn installed_os_bounds(root: &Path) -> [Option<String>; 2] {
     for file in files.flatten() {
         let path = file.path();
         if file.file_name().eq_ignore_ascii_case("_setup.xml") {
+            if xml.is_some() {
+                return [None, None];
+            }
             xml = Some(path);
         } else if path.extension().is_some_and(|ext| ext == "000") {
             headers.push(path);
         }
     }
-    if let Some(data) = xml.and_then(|path| read_manifest(root, &path)) {
+    [
+        xml,
+        if headers.len() == 1 {
+            headers.pop()
+        } else {
+            None
+        },
+    ]
+}
+
+pub fn manifest_os_bounds(root: &Path, path: &Path) -> OsBounds {
+    let Some(data) = read_manifest(root, path) else {
+        return [None, None];
+    };
+    if path
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("_setup.xml"))
+    {
         let text = String::from_utf8_lossy(&data);
-        let bounds = ["OSVersionMin", "OSVersionMax"].map(|key| {
+        return ["OSVersionMin", "OSVersionMax"].map(|key| {
             let value = parm_value(text.split('>').find(|tag| tag.contains(key))?, key)?;
             let (major, minor) = value.split_once('.')?;
             let major = major.parse::<u16>().ok()?;
-            let minor = minor.parse::<u16>().ok()?;
-            (major > 0).then(|| format!("{major}.{minor}"))
+            (major > 0).then_some((major, minor.parse().ok()?))
         });
-        if bounds.iter().any(Option::is_some) {
-            return bounds;
-        }
     }
-    let [path] = headers.as_slice() else {
+    if data.len() < MSCE_HEADER_LEN || !data.starts_with(MSCE_MAGIC) {
         return [None, None];
-    };
-    let Some(data) = read_manifest(root, path)
-        .filter(|b| b.len() >= MSCE_HEADER_LEN && b.starts_with(MSCE_MAGIC))
-    else {
-        return [None, None];
-    };
+    }
     // MSCE fixed header: two little-endian DWORDs per version, after processor ID.
     [24, 32].map(|offset| {
         let mut cursor = Cursor::at(&data, offset);
         let major = u16::try_from(cursor.u32()?).ok()?;
         let minor = u16::try_from(cursor.u32()?).ok()?;
-        (major > 0).then(|| format!("{major}.{minor}"))
+        (major > 0).then_some((major, minor))
     })
 }
 
@@ -2574,21 +2586,24 @@ mod tests {
     fn installed_bounds_use_retained_xml_or_one_structured_header() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        assert_eq!(installed_os_bounds(root), [None, None]);
+        assert_eq!(installed_manifests(root), [None, None]);
         let mut header = synthetic_msce();
         header[24..28].copy_from_slice(&3u32.to_le_bytes());
         fs::write(root.join("game.000"), &header).unwrap();
-        assert_eq!(installed_os_bounds(root), [Some("3.0".into()), None]);
+        assert_eq!(
+            manifest_os_bounds(root, &installed_manifests(root)[1].clone().unwrap()),
+            [Some((3, 0)), None]
+        );
         fs::write(root.join("second.000"), &header).unwrap();
-        assert_eq!(installed_os_bounds(root), [None, None]);
+        assert_eq!(installed_manifests(root), [None, None]);
         fs::write(
             root.join("_SETUP.XML"),
             br#"<parm name="OSVersionMin" value="4.20"/><parm name="OSVersionMax" value="9.9"/>"#,
         )
         .unwrap();
         assert_eq!(
-            installed_os_bounds(root),
-            [Some("4.20".into()), Some("9.9".into())]
+            manifest_os_bounds(root, &installed_manifests(root)[0].clone().unwrap()),
+            [Some((4, 20)), Some((9, 9))]
         );
     }
 

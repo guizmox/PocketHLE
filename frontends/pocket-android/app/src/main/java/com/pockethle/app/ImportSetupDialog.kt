@@ -102,7 +102,7 @@ internal class ImportSetupDialog(
             windowsCe -> {
                 text("What to import", true)
                 text("Use a ZIP containing one extracted ARM Windows CE filesystem, with a Windows folder containing coredll.dll, Explorer and its companion system DLLs, resources, fonts and registry hives when supplied. A containing folder is accepted. Raw ROM images (.bin / .nb0) cannot be imported.")
-                text("Choose the actual Windows CE version (4, 5 or 6), then Explorer for the desktop or another executable. You can change both later in the entry's settings and Switch Launch Executable.")
+                text("Choose the device's Windows CE version, then Explorer for the desktop or another executable. To change the profile later, open Device Identity in the entry's settings.")
                 text("Each imported image has its own writable files, registry and snapshots. Keep the complete filesystem; PocketHLE-Reborn runs its applications without booting its kernel or OEM drivers.")
             }
             gizmondo && step == 0 -> {

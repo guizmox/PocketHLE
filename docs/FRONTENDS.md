@@ -323,13 +323,14 @@ and relevant local dependencies; they describe static evidence, not a live rende
 trace. **Information** shows additional detected hardware and executable details.
 Replacing or switching an executable refreshes its detection.
 
-Pocket PC tiles show the native launch EXE’s subsystem target. **CE 3.0**
-covers Pocket PC 2000 and 2002. **WM** abbreviates Windows Mobile, and **WM 6.x**
-covers several releases. These labels suggest a generation, not a tested OS.
-**Information** lists the exact PE target and any retained CAB minimum and
-maximum separately, even for existing installs. Only **Automatic** uses the EXE
-target for the reported version. Managed stubs and unknown targets fall
-back to 5.2.
+Pocket PC tiles and **Automatic** use the same estimate. A **+** means a
+retained CAB raised the native EXE target to a supported installation minimum.
+**CE 3.0** covers Pocket PC 2000 and 2002. **WM** means Windows Mobile.
+**Information** shows the raw EXE target and CAB bounds separately.
+These labels do not certify compatibility or change a manual setting.
+
+Windows CE image tiles show the selected device profile, or **WinCE** if no
+profile is set. Change it in **Device Identity → Windows CE profile**.
 
 Android refreshes the catalogue in the background. Platform tabs filter the
 loaded catalogue, and unchanged cards reuse their artwork and metadata.

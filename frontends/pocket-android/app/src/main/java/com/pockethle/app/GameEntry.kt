@@ -141,8 +141,12 @@ data class GameSettings(
     val eglSurfaceFormat: String = "auto",
     val storageCardDir: String? = null,
     val originalJson: String = "{}",
+    val imageEntry: Boolean? = null,
 ) {
+    val isCeImage get() = imageEntry ?: (windowsCe != null)
+
     fun toJson(): JSONObject = JSONObject(originalJson).apply {
+        remove("is_windows_ce")
         remove("optimizations")
         remove("anisotropic_filtering")
         optJSONObject("stylus_stick")?.apply { remove("enabled");remove("controller") }
@@ -184,17 +188,17 @@ data class GameSettings(
         if (storageCardDir == null) remove("storage_card_dir") else put("storage_card_dir", storageCardDir)
     }
 
-    fun directKeyboard(isWindowsCe: Boolean = windowsCe != null) = directKeyboardInput ?: isWindowsCe
+    fun directKeyboard(isWindowsCe: Boolean = isCeImage) = directKeyboardInput ?: isWindowsCe
 
     fun controlsMode() = when {
         directKeyboard() -> "direct"
-        windowsCe != null -> "normal"
+        isCeImage -> "normal"
         else -> pocketpcControls ?: if (pocketpcTouchSteering) "zones" else "normal"
     }
 
     fun withControlsMode(mode: String): GameSettings {
         val direct = mode == "direct"
-        val updated = copy(directKeyboardInput = direct.takeIf { it != (windowsCe != null) })
+        val updated = copy(directKeyboardInput = direct.takeIf { it != isCeImage })
         return if (direct) updated else updated.copy(
             pocketpcControls = mode, pocketpcTouchSteering = mode == "zones"
         )
@@ -256,6 +260,7 @@ data class GameSettings(
                 if (obj.optBoolean("pocketpc_egl_rgba8888_only")) "rgba8888_only" else "auto"
             },
             directKeyboardInput = if (obj.isNull("direct_keyboard_input")) null else obj.getBoolean("direct_keyboard_input"),
+            imageEntry = if (obj.isNull("is_windows_ce")) null else obj.getBoolean("is_windows_ce"),
             windowsCe = if (obj.isNull("windows_ce")) null else obj.optString("windows_ce").ifEmpty { null },
             gpuCompatibilityProfile = when (val profile = obj.optString("gpu_compatibility_profile", "generic")) {
                 "generic", "nvidia_goforce5500", "intel2700g", "adreno200" -> profile

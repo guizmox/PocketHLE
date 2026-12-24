@@ -454,7 +454,7 @@ detection. See [import workflows](FRONTENDS.md#desktop-focus-and-import-launch-s
 
 | Option | Choices and behavior |
 | --- | --- |
-| **Windows CE version** | Standalone Pocket PC apps default to 5.2. **Automatic** uses the selected native EXE’s supported CE target at next launch, otherwise 5.2. CAB limits are informational. A fixed choice overrides detection (saved 4.2 means 4.20). This changes the reported version and version-dependent API behavior, not the shell. |
+| **OS version** | **Default (WM 6.x)** reports CE 5.2. **Automatic** uses the [tile estimate](FRONTENDS.md#library-tile-metadata) at launch, falling back to 5.2 for unknown or managed EXEs. Fixed choices override detection. WM 2003 / SE report 4.20 / 4.21 and WM 5.0 reports 5.1. The setting affects version queries and related APIs without changing the shell. |
 | **OEM model (readable text)** | Optional reported device model override. |
 | **Platform type (readable text)** | Optional reported platform override. |
 | **Random seed override (compatibility)** | Empty uses normal behavior; a decimal value 0–4294967295 forces the supplied seed for intercepted `srand` calls. Not a hardware identifier. |
