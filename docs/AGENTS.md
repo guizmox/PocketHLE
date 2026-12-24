@@ -184,6 +184,17 @@ After [execution](../crates/pocket-session/src/launch/execution.rs), present the
 final frame before classifying the exit. Release memory and publish process
 completion before joining children that may be waiting for the parent.
 
+Keep [input routing](../crates/pocket-session/src/input/routing.rs) per process.
+Offer the physical key to the media player before phone conversion, including
+releases after playback ends. Pass every Geofence event to the guest. Desktop
+coalesces simulated fixes until the end of the input batch. Android updates
+on each press outside CE. Apply player commands after releasing the input lock.
+
+Build [Compact Framework options](../crates/pocket-session/src/launch/managed.rs)
+from the same pinned configuration and image as the native launcher. Keep the
+Android receiver available for cold restore and preserve each host's stop and
+discard decisions.
+
 For native frames, check [publication history](../crates/pocket-session/src/presentation.rs)
 before acquiring a shared GPU frame or reading pixels. An unchanged desktop
 present consumes the explicit boundary. A throttled draw stays pending. Android

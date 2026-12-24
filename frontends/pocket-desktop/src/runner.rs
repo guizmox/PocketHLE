@@ -2,7 +2,7 @@
 //! desktop GUI.
 
 use pocket_core::child_jobs::{self, ChildJob};
-use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaInput, SystemMediaStatus};
+use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaStatus};
 use pocket_session::pacing::presentation_phase;
 use pocket_session::presentation::{self, Display, FrameHistory, Source};
 use std::path::PathBuf;
@@ -16,6 +16,7 @@ use pocket_core::kernel::{FrameAction, FrameHook, InputEvent, KernelState};
 #[cfg(all(test, feature = "arm-diagnostics"))]
 use pocket_core::Emulator;
 use pocket_library::{is_gizmondo_game, GameEntry};
+use pocket_session::input::{refresh_gps, SessionInput};
 use pocket_session::launch::{
     release_process, EntryPoint, Frontend, GuestProgram, LaunchError, NativeLaunch, ProcessStartup,
 };
@@ -377,7 +378,7 @@ impl Runner {
         };
         let launch = NativeLaunch::new(game, library_root, &launcher_config, metadata.as_ref());
         let is_gizmondo = launch.is_gizmondo();
-        launch.configure_input(&mut hook.smartphone_keypad, &mut hook.accelerometer_keys);
+        hook.controls.configure(&launch);
         hook.launch_context = Some(LaunchContext {
             #[cfg(feature = "unicorn")]
             config: launcher_config.clone(),
@@ -391,14 +392,7 @@ impl Runner {
                 .as_ref()
                 .is_some_and(|image| image.managed_runtime.is_some())
         {
-            return run_compact_framework(
-                exe,
-                game,
-                library_root,
-                metadata.as_ref(),
-                &launcher_config,
-                hook,
-            );
+            return run_compact_framework(exe, &launch, hook);
         }
         let (mut emu, effective_backend) = match launch.start_cpu(
             Frontend::Desktop,
@@ -848,15 +842,12 @@ struct RunHook {
     system_media: SystemMediaView,
     last_system_media: Option<SystemMediaStatus>,
     media_was_foreground: bool,
-    media_commands: Vec<SystemMediaCommand>,
-    media_input: SystemMediaInput,
     recording_audio: Option<Arc<pocket_core::kernel::audio::OutputRecording>>,
     recording_audio_pending: bool,
     colors_random_gps: Option<pocket_library::LauncherConfig>,
     refresh_colors_gps: bool,
     gps_notice_tx: Option<Sender<(f64, f64)>>,
     dependency_notice_tx: Option<Sender<String>>,
-    geofence_down: bool,
     frame_tx: Option<crate::latest_frame::Sender<FrameSnapshot>>,
     input_rx: Option<Arc<Mutex<Receiver<InputCommand>>>>,
     stop_all: Arc<AtomicBool>,
@@ -881,9 +872,8 @@ struct RunHook {
     user_stop: Arc<AtomicBool>,
     session_error: Arc<Mutex<Option<String>>>,
     launch_context: Option<LaunchContext>,
-    smartphone_keypad: bool,
     ce_environment: Option<pocket_session::ce::Environment>,
-    accelerometer_keys: pocket_session::input::AccelerometerKeys,
+    controls: SessionInput,
 }
 
 impl pocket_session::launch::child::ChildHost for RunHook {
@@ -940,7 +930,7 @@ impl pocket_session::launch::child::ChildHost for RunHook {
     }
 
     fn reset_child_input(&mut self) {
-        self.accelerometer_keys.reset();
+        self.controls.reset_motion();
     }
 }
 
@@ -1038,33 +1028,12 @@ impl RunHook {
                 loop {
                     match rx.try_recv() {
                         Ok(InputCommand::Input(ev)) => {
-                            if self
-                                .media_input
-                                .capture(ev, media_active, &mut self.media_commands)
-                            {
-                                continue;
+                            if let Some(event) = self.controls.accept(ev, media_active) {
+                                let pressed = self.controls.enqueue(event, pending);
+                                self.refresh_colors_gps |=
+                                    pressed && self.colors_random_gps.is_some();
                             }
-                            let ev = pocket_session::input::smartphone_keypad(
-                                ev,
-                                self.smartphone_keypad,
-                            );
-                            let Some(ev) = self.accelerometer_keys.accept(ev) else {
-                                continue;
-                            };
-                            match ev {
-                                InputEvent::KeyDown { vk: 0x73 } => {
-                                    if !self.geofence_down && self.colors_random_gps.is_some() {
-                                        self.refresh_colors_gps = true;
-                                    }
-                                    self.geofence_down = true;
-                                }
-                                InputEvent::KeyUp { vk: 0x73 } => self.geofence_down = false,
-                                _ => {}
-                            }
-                            // Keep Geofence's normal guest behavior for all input sources.
-                            pending.push_back(ev);
                         }
-
                         Ok(InputCommand::ExportTexture(key, tx)) => {
                             let _ = tx.send(pocket_core::winceapi::gles::original_pixels(key));
                         }
@@ -1084,7 +1053,7 @@ impl RunHook {
                             let _ = tx.send(pocket_core::winceapi::gles::highlight_material(key));
                         }
                         Ok(InputCommand::SystemMedia(command)) => {
-                            self.media_commands.push(command);
+                            self.controls.command(command);
                         }
                         Ok(InputCommand::RecordAudio(recording)) => {
                             self.recording_audio = recording;
@@ -1113,8 +1082,7 @@ impl RunHook {
                 }
             }
         }
-        self.accelerometer_keys
-            .poll(!media_active && !stop_requested, pending);
+        self.controls.poll(media_active, stop_requested, pending);
         self.stopped_by_user |= self.user_stop.load(Ordering::Acquire);
         if self.stopped_by_user {
             self.stop_all.store(true, Ordering::Release);
@@ -1164,15 +1132,12 @@ impl RunHook {
             system_media: SystemMediaView::default(),
             last_system_media: None,
             media_was_foreground: false,
-            media_commands: Vec::new(),
-            media_input: SystemMediaInput::default(),
             recording_audio: None,
             recording_audio_pending: false,
             colors_random_gps: None,
             refresh_colors_gps: false,
             gps_notice_tx: None,
             dependency_notice_tx: None,
-            geofence_down: false,
             frame_tx,
             input_rx: input_rx.map(|rx| Arc::new(Mutex::new(rx))),
             stop_all: Arc::new(AtomicBool::new(false)),
@@ -1193,51 +1158,29 @@ impl RunHook {
             user_stop: Arc::new(AtomicBool::new(false)),
             session_error: Arc::new(Mutex::new(None)),
             launch_context: None,
-            smartphone_keypad: false,
             ce_environment: None,
-            accelerometer_keys: Default::default(),
+            controls: SessionInput::default(),
         }
     }
 }
 
 fn run_compact_framework(
     exe: &std::path::Path,
-    game: &GameEntry,
-    library_root: &std::path::Path,
-    image: Option<&pocket_core::pe::LoadedImage>,
-    config: &pocket_library::LauncherConfig,
+    launch: &NativeLaunch<'_>,
     hook: &mut RunHook,
 ) -> (RunOutcome, u32) {
-    let tilt = game.settings.effective_tilt_axes(config);
-    hook.accelerometer_keys
-        .set_size(game.settings.screen.resolve_image(image));
+    #[cfg(feature = "unicorn")]
+    let restore = hook.snapshots.managed_restore.take();
+    #[cfg(not(feature = "unicorn"))]
+    let restore = None;
+    let options = launch.managed_options(restore);
+    hook.controls.set_size(options.size);
     let mut input = std::collections::VecDeque::new();
     let sender = hook.frame_tx.clone();
     let mut framebuffer = None;
     let result = pocket_netcf::host::run(
         exe,
-        pocket_netcf::host::Options {
-            accelerometer_to_arrows: game.settings.accelerometer_arrows.enabled(),
-            size: game.settings.screen.resolve_image(image),
-            restore: {
-                #[cfg(feature = "unicorn")]
-                {
-                    hook.snapshots.managed_restore.take()
-                }
-                #[cfg(not(feature = "unicorn"))]
-                {
-                    None
-                }
-            },
-            save_root: Some(game.save_dir(library_root)),
-            guest_path: game
-                .guest_launch_paths(library_root)
-                .map(|paths| paths.module_path),
-            tilt,
-            gpu_renderer: config.gpu_renderer,
-            gles_internal_resolution: config.gles_internal_resolution,
-            frame_rate_limit: game.settings.effective_frame_rate_limit(config),
-        },
+        options,
         |events, _captures| {
             let stop = hook.drain_input(&mut input);
             #[cfg(feature = "unicorn")]
@@ -1261,11 +1204,7 @@ fn run_compact_framework(
         |audio| audio.start(),
     );
     hook.started = framebuffer.is_some();
-    hook.runtime_error = result.as_ref().err().cloned();
-    let (summary, code) = match result {
-        Ok(()) => ("Compact Framework session ended.".into(), 0),
-        Err(error) => (error, 0xc0000135),
-    };
+    let (summary, code) = pocket_session::launch::managed_outcome(result, &mut hook.runtime_error);
     (
         RunOutcome {
             summary,
@@ -1321,7 +1260,7 @@ impl FrameHook for RunHook {
         }
         let mut stop_requested = if active {
             self.sync_system_media();
-            self.accelerometer_keys
+            self.controls
                 .set_size((state.framebuffer.width, state.framebuffer.height));
             let stop = if let Some(environment) = &ce_environment {
                 let mut input = std::collections::VecDeque::new();
@@ -1333,10 +1272,7 @@ impl FrameHook for RunHook {
             } else {
                 self.drain_input(&mut state.pending_input)
             };
-            if !self.media_commands.is_empty() {
-                for command in self.media_commands.drain(..) {
-                    winceapi::system_media_command(state, command);
-                }
+            if self.controls.apply_media(state) {
                 self.sync_system_media();
             }
             stop
@@ -1357,18 +1293,11 @@ impl FrameHook for RunHook {
             state.audio.record_output(self.recording_audio.clone());
         }
         if std::mem::take(&mut self.refresh_colors_gps) && !stop_requested {
-            if let Some(config) = self.colors_random_gps.as_ref() {
-                if let Some(position) = config.simulated_gps_position() {
-                    if state
-                        .vfs
-                        .gps_service()
-                        .set_fixed_position(Some(position))
-                        .is_ok()
-                    {
-                        if let Some(tx) = &self.gps_notice_tx {
-                            let _ = tx.send(position);
-                        }
-                    }
+            if let Some(position) =
+                refresh_gps(self.colors_random_gps.as_ref(), &state.vfs.gps_service())
+            {
+                if let Some(tx) = &self.gps_notice_tx {
+                    let _ = tx.send(position);
                 }
             }
         }

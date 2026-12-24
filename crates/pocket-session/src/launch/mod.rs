@@ -6,10 +6,12 @@ mod display;
 mod error;
 mod execution;
 mod guest;
+mod managed;
 mod registry;
 mod startup;
 pub use execution::{release_process, EntryPoint, RunReport};
 pub use guest::GuestProgram;
+pub use managed::managed_outcome;
 pub use startup::ProcessStartup;
 #[cfg(test)]
 mod tests;

@@ -39,10 +39,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use pocket_core::kernel::{FrameAction, FrameHook, InputEvent, KernelState};
-use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaInput, SystemMediaStatus};
+use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaStatus};
 #[cfg(all(test, feature = "arm-diagnostics"))]
 use pocket_core::Emulator;
 use pocket_library::{is_gizmondo_game, GameEntry, Library};
+use pocket_session::input::{refresh_gps, SessionInput};
 use pocket_session::launch::{
     release_process, EntryPoint, Frontend, GuestProgram, LaunchError, NativeLaunch, ProcessStartup,
 };
@@ -704,7 +705,7 @@ fn run_process_inner(
 
     let launch = NativeLaunch::new(entry, library_root, &launcher_config, image.as_ref().ok());
     let is_gizmondo = launch.is_gizmondo();
-    launch.configure_input(&mut hook.smartphone_keypad, &mut hook.accelerometer_keys);
+    hook.controls.configure(&launch);
     hook.launch_context = Some(LaunchContext {
         #[cfg(feature = "unicorn")]
         config: launcher_config.clone(),
@@ -715,16 +716,8 @@ fn run_process_inner(
     // Route IL applications through the managed runtime before selecting a native CPU.
     if let Ok(image) = &image {
         if let Some(runtime) = &image.managed_runtime {
-            let screen = entry.settings.screen.resolve_image(Some(image));
             if guest_path.is_none() || hook.has_managed_restore() {
-                return run_compact_framework(
-                    exe,
-                    entry,
-                    library_root,
-                    &launcher_config,
-                    hook,
-                    screen,
-                );
+                return run_compact_framework(exe, &launch, hook);
             }
             summary_lines.push(format!("Unsupported managed child process ({runtime})."));
             return (summary_lines.join("\n"), 0xc0000135);
@@ -932,42 +925,22 @@ fn launch_failure(
 
 fn run_compact_framework(
     exe: &std::path::Path,
-    entry: &GameEntry,
-    library_root: &std::path::Path,
-    config: &pocket_library::LauncherConfig,
+    launch: &NativeLaunch<'_>,
     hook: &mut SessionHook,
-    size: (u32, u32),
 ) -> (String, u32) {
-    let tilt = entry.settings.effective_tilt_axes(config);
-    hook.accelerometer_keys.set_size(size);
+    #[cfg(feature = "unicorn")]
+    let restore = hook.snapshots.managed_restore.take();
+    #[cfg(not(feature = "unicorn"))]
+    let restore = None;
+    let options = launch.managed_options(restore);
+    hook.controls.set_size(options.size);
     let rx = hook.take_input_receiver();
     let stop_all = Arc::clone(&hook.stop_all);
     let state = Arc::clone(&hook.state);
     let mut presented = false;
     let result = pocket_netcf::host::run(
         exe,
-        pocket_netcf::host::Options {
-            accelerometer_to_arrows: entry.settings.accelerometer_arrows.enabled(),
-            size,
-            restore: {
-                #[cfg(feature = "unicorn")]
-                {
-                    hook.snapshots.managed_restore.take()
-                }
-                #[cfg(not(feature = "unicorn"))]
-                {
-                    None
-                }
-            },
-            save_root: Some(entry.save_dir(library_root)),
-            guest_path: entry
-                .guest_launch_paths(library_root)
-                .map(|paths| paths.module_path),
-            tilt,
-            gpu_renderer: config.gpu_renderer,
-            gles_internal_resolution: config.gles_internal_resolution,
-            frame_rate_limit: entry.settings.effective_frame_rate_limit(config),
-        },
+        options,
         |events, _captures| {
             if stop_all.load(Ordering::Acquire) {
                 return if state.restore_requested.load(Ordering::Acquire) {
@@ -979,9 +952,7 @@ fn run_compact_framework(
             loop {
                 match rx.try_recv() {
                     Ok(InputCommand::Input(event)) => {
-                        if let Some(event) = hook.accelerometer_keys.accept(
-                            pocket_session::input::smartphone_keypad(event, hook.smartphone_keypad),
-                        ) {
+                        if let Some(event) = hook.controls.guest_event(event) {
                             events.push(event);
                         }
                     }
@@ -994,7 +965,7 @@ fn run_compact_framework(
                 }
             }
             let mut sensor_events = std::collections::VecDeque::new();
-            hook.accelerometer_keys.poll(true, &mut sensor_events);
+            hook.controls.poll(false, false, &mut sensor_events);
             events.extend(sensor_events);
             #[cfg(feature = "unicorn")]
             pocket_session::snapshot::queue_managed_captures(hook, _captures);
@@ -1020,11 +991,7 @@ fn run_compact_framework(
     // Cold restore reuses the JNI session's original input channel.
     hook.input_rx = Arc::new(Mutex::new(rx));
     hook.started = presented;
-    hook.runtime_error = result.as_ref().err().cloned();
-    match result {
-        Ok(()) => ("Compact Framework session ended.".into(), 0),
-        Err(error) => (error, 0xc0000135),
-    }
+    pocket_session::launch::managed_outcome(result, &mut hook.runtime_error)
 }
 
 pub(crate) fn push_frame(state: &Arc<SessionState>, frame: FrameSnapshot) {
@@ -1057,10 +1024,7 @@ pub(crate) fn push_frame(state: &Arc<SessionState>, frame: FrameSnapshot) {
 struct SessionHook {
     #[cfg(feature = "unicorn")]
     snapshots: pocket_session::snapshot::ProcessSnapshots,
-    media_input: SystemMediaInput,
-    media_commands: Vec<SystemMediaCommand>,
     colors_random_gps: Option<pocket_library::LauncherConfig>,
-    geofence_down: bool,
     state: Arc<SessionState>,
     input_rx: Arc<Mutex<Receiver<InputCommand>>>,
     stop_all: Arc<AtomicBool>,
@@ -1068,9 +1032,8 @@ struct SessionHook {
     pid: u32,
     children: Vec<ChildJob<(String, u32)>>,
     launch_context: Option<LaunchContext>,
-    smartphone_keypad: bool,
     ce_environment: Option<pocket_session::ce::Environment>,
-    accelerometer_keys: pocket_session::input::AccelerometerKeys,
+    controls: SessionInput,
     frames: FrameHistory,
     input_disconnected: bool,
     last_shared: Option<bool>,
@@ -1140,7 +1103,7 @@ impl pocket_session::launch::child::ChildHost for SessionHook {
     }
 
     fn reset_child_input(&mut self) {
-        self.accelerometer_keys.reset();
+        self.controls.reset_motion();
     }
 }
 
@@ -1274,26 +1237,13 @@ impl SessionHook {
         gps: &pocket_core::kernel::gps::Service,
         pending: &mut std::collections::VecDeque<InputEvent>,
     ) {
-        match ev {
-            InputEvent::KeyDown { vk: 0x73 } => {
-                if !self.geofence_down {
-                    if let Some(config) = self.colors_random_gps.as_ref() {
-                        if let Some(position) = config.simulated_gps_position() {
-                            if gps.set_fixed_position(Some(position)).is_ok() {
-                                if let Ok(mut slot) = self.state.gps_notice.lock() {
-                                    *slot = Some(position);
-                                }
-                            }
-                        }
-                    }
+        if self.controls.enqueue(ev, pending) {
+            if let Some(position) = refresh_gps(self.colors_random_gps.as_ref(), gps) {
+                if let Ok(mut slot) = self.state.gps_notice.lock() {
+                    *slot = Some(position);
                 }
-                self.geofence_down = true;
             }
-            InputEvent::KeyUp { vk: 0x73 } => self.geofence_down = false,
-            _ => {}
         }
-        // The simulator action supplements, rather than consumes, the hardware key.
-        pending.push_back(ev);
     }
 
     fn run_pending_child(&mut self, state: &mut KernelState) {
@@ -1350,9 +1300,6 @@ impl SessionHook {
             #[cfg(feature = "unicorn")]
             snapshots: Default::default(),
             colors_random_gps: None,
-            geofence_down: false,
-            media_input: SystemMediaInput::default(),
-            media_commands: Vec::new(),
             stop_all: Arc::clone(&state.stop_all),
             state,
             input_rx: Arc::new(Mutex::new(input_rx)),
@@ -1360,9 +1307,8 @@ impl SessionHook {
             pid: 1,
             children: Vec::new(),
             launch_context: None,
-            smartphone_keypad: false,
             ce_environment: None,
-            accelerometer_keys: Default::default(),
+            controls: SessionInput::default(),
             frames: FrameHistory::default(),
             input_disconnected: false,
             last_shared: None,
@@ -1426,17 +1372,7 @@ impl FrameHook for SessionHook {
             loop {
                 match input.try_recv() {
                     Ok(InputCommand::Input(ev)) => {
-                        if !self
-                            .media_input
-                            .capture(ev, media_active, &mut self.media_commands)
-                        {
-                            let ev = pocket_session::input::smartphone_keypad(
-                                ev,
-                                self.smartphone_keypad,
-                            );
-                            let Some(ev) = self.accelerometer_keys.accept(ev) else {
-                                continue;
-                            };
+                        if let Some(ev) = self.controls.accept(ev, media_active) {
                             if ce_environment.is_some() {
                                 ce_input.push_back(ev);
                             } else {
@@ -1448,7 +1384,7 @@ impl FrameHook for SessionHook {
                             }
                         }
                     }
-                    Ok(InputCommand::SystemMedia(command)) => self.media_commands.push(command),
+                    Ok(InputCommand::SystemMedia(command)) => self.controls.command(command),
                     Ok(InputCommand::Stop) => {
                         self.state.user_stop.store(true, Ordering::Release);
                         stop_requested = true;
@@ -1462,23 +1398,21 @@ impl FrameHook for SessionHook {
                 }
             }
             drop(input);
-            self.accelerometer_keys
+            self.controls
                 .set_size((kernel.framebuffer.width, kernel.framebuffer.height));
-            self.accelerometer_keys.poll(
-                !media_active && !stop_requested,
+            self.controls.poll(
+                media_active,
+                stop_requested,
                 if ce_environment.is_some() {
                     &mut ce_input
                 } else {
                     &mut kernel.pending_input
                 },
             );
-            let status = if self.media_commands.is_empty() {
-                status
-            } else {
-                for command in self.media_commands.drain(..) {
-                    winceapi::system_media_command(kernel, command);
-                }
+            let status = if self.controls.apply_media(kernel) {
                 winceapi::system_media_status()
+            } else {
+                status
             };
             if let Ok(mut slot) = self.state.system_media.lock() {
                 *slot = status;

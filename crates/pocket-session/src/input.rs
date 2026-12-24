@@ -1,5 +1,7 @@
 //! Host input adaptation shared by Desktop and Android before guest delivery.
+mod routing;
 use pocket_core::kernel::InputEvent;
+pub use routing::{refresh_gps, SessionInput};
 
 /// Convert logical PocketPC buttons to a phone keypad without changing the GAPI
 /// key table. Configure once per launch, including child processes.
