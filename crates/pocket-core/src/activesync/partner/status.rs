@@ -77,7 +77,7 @@ impl Channel {
     ) -> Result<Self> {
         // Legacy repllog compares the status with its localized STRINGTABLE
         // entry (64 WCHAR buffer). Later agents recognize a protocol token.
-        let current = if matches!(state.ce_version, Some((2 | 3, _, _))) {
+        let current = if state.is_ce2_or_3_image() {
             use crate::pe::ResourceKey::Id;
             const UP_TO_DATE: u32 = 2053;
             let block = state

@@ -48,6 +48,7 @@ impl Taskbar {
         self.processes.insert(pid, (state.active_window, windows));
 
         let registration = state.shell_registration.taskbar.map(|(hwnd, _)| hwnd);
+        let ce6_or_later = state.is_ce6_or_later_image();
         let announcements = &mut state.shell_registration.taskbar_notifications;
         if announcements.registered != registration {
             announcements.registered = registration;
@@ -75,8 +76,7 @@ impl Taskbar {
 
         // RegisterTaskBar notifications use WM_USER in both images. GWES
         // changed the window event values in CE6.
-        let (created, destroyed, activated, changed) = if state.ce_version.is_some_and(|v| v.0 >= 6)
-        {
+        let (created, destroyed, activated, changed) = if ce6_or_later {
             (6, 7, 8, 9)
         } else {
             (1, 2, 4, 6)

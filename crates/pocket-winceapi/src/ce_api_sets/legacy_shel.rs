@@ -91,7 +91,7 @@ pub(super) fn open(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 pub(crate) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
-    if !matches!(ctx.kernel.ce_version, Some((2, 11, _) | (3, _, _))) {
+    if !ctx.kernel.uses_legacy_shell_trap() {
         return Ok(None);
     }
     let pid = ctx.kernel.object_handles.process_id();

@@ -272,7 +272,7 @@ fn convert_default_locale(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
 // CE 6 wince.nls starts with five DWORDs followed by (LCID, data offset)
 // pairs. Inspect the index only. Do not treat code-page entries as locales.
 fn image_locale(kernel: &mut pocket_kernel::KernelState, locale: u32) -> Option<bool> {
-    if !matches!(kernel.ce_version, Some((6, _, _))) {
+    if !kernel.is_ce6_image() {
         return None;
     }
     let vfs = &mut kernel.vfs;

@@ -89,7 +89,7 @@ pub(crate) fn legacy_native_typelib(
     kernel: &pocket_kernel::KernelState,
     import: &pocket_pe::ImportSymbol,
 ) -> bool {
-    matches!(kernel.ce_version, Some((2, 11, _)))
+    kernel.is_ce211_image()
         && import.dll.eq_ignore_ascii_case("oleaut32.dll")
         && matches!(
             &import.binding,

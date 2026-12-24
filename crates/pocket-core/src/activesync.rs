@@ -112,7 +112,10 @@ impl Device {
         ready: std::sync::mpsc::Sender<Option<[u32; 2]>>,
         child: Option<(pocket_kernel::ProcessHandleContext, String)>,
     ) -> Result<()> {
-        let ce6 = self.image.as_ref().is_some_and(|i| i.version.0 >= 6);
+        let ce6 = self
+            .image
+            .as_ref()
+            .is_some_and(|i| pocket_kernel::ce_runtime::ce6_or_later(i.version));
         let mut emu = self.load(SERVER, link)?;
         if let Some((context, args)) = child {
             emu.process_mut()

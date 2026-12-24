@@ -118,7 +118,7 @@ fn identity(info: &[u8]) -> Result<String> {
 /// unnamed point-to-point connection provided by the dock.
 fn ras_connection(state: &mut KernelState) -> Result<Vec<u8>> {
     let mut record = vec![0; 16];
-    if matches!(state.ce_version, Some((2 | 3, _, _))) {
+    if state.is_ce2_or_3_image() {
         let name = match state.registry.value(r"HKCU\ControlPanel\Comm", "Cnct") {
             Some(pocket_kernel::registry::RegistryValue::Sz(name)) if !name.is_empty() => name,
             _ => "Direct".to_owned(),
@@ -207,7 +207,7 @@ impl Device {
             .resources
             .iter()
             .any(|e| e.ty == crate::pe::ResourceKey::Id(5));
-        let needs_relay = matches!(state.ce_version, Some((6, _, _)));
+        let needs_relay = state.is_ce6_image();
         let can_display = has_dialogs
             && (!needs_relay
                 || state

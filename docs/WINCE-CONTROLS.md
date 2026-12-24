@@ -244,8 +244,8 @@ by Explorer to wake its modeless property-sheet loop after Cancel.
 Dynamic HWND liveness comes from the registered window, control or dialog, not
 membership in the allocator's address range. Existing finite legacy system
 aliases remain modeled. GetMessage rejects a retired non-NULL filter before
-consuming a message or parking: CE5/6 return FALSE with error 1400 and leave MSG
-untouched; the older CE3 profile retains its documented -1 convention. Completed
+consuming a message or parking. It sets error 1400 and leaves MSG untouched.
+The reported OS determines the result, −1 before CE 4 and FALSE from CE 4 onward. Completed
 failed calls retire their wait deadline through the existing clock registry. A
 worker's normal exit then signals its thread object through ordinary teardown.
 Destroying a window leaves the thread's quit state unchanged.

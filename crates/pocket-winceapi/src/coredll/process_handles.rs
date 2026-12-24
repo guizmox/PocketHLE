@@ -269,10 +269,7 @@ pub(super) fn close_owned_handle(kernel: &mut KernelState, handle: u32) -> bool 
 /// Resolve a process handle to its namespace, rather than copying local keys.
 fn process_namespace(kernel: &KernelState, handle: u32) -> Option<u32> {
     let local = kernel.object_handles.process_id();
-    if matches!(kernel.ce_version, Some((6, _, _)))
-        && kernel.ce_runtime.ne2000_probe.is_some()
-        && handle == local
-    {
+    if kernel.is_ce6_image() && kernel.ce_runtime.ne2000_probe.is_some() && handle == local {
         return Some(local);
     }
     match handle_object(kernel, handle)? {
@@ -322,7 +319,7 @@ pub(super) fn local_callback_address(ctx: &CallCtx<'_>, address: u32) -> u32 {
     let base = (LOCAL_PROCESS_INDEX + 1) * SLOT_SIZE;
     if ctx.cpu.arch() != pocket_cpu::Arch::Arm
         || !(base..base + SLOT_SIZE).contains(&entry)
-        || matches!(ctx.kernel.ce_version, Some((6.., _, _)))
+        || ctx.kernel.is_ce6_or_later_image()
         || !matches!(
             ctx.cpu.check_guest_access(entry, 1, Prot::empty()),
             Err(pocket_cpu::CpuError::BadMemory { .. })
@@ -368,7 +365,7 @@ fn validate_legacy_local_pointer(
 ) -> Result<DispatchOutcome, KernelError> {
     // Implicit native calls are routed only within one guest address space.
     // Their caller VA is already valid in that space if the range is mapped.
-    if !matches!(ctx.kernel.ce_version, Some((2, 11, _) | (3 | 4, _, _)))
+    if !ctx.kernel.supports_direct_caller_mapping()
         || !crate::guest_memory::access(ctx, pointer, length.max(1), Prot::READ)?
     {
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
@@ -1683,9 +1680,10 @@ pub(super) fn ce_get_caller_trust(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
     // Both CE6 COREDLL variants implement the legacy query as OEM_CERTIFY_TRUST.
     // CE4 uses its OEM's certification policy, which is not modeled here.
     const OEM_CERTIFY_TRUST: u32 = 2;
-    let trust = match ctx.kernel.ce_version {
-        Some((6, _, _)) => OEM_CERTIFY_TRUST,
-        _ => 0,
+    let trust = if ctx.kernel.is_ce6_image() {
+        OEM_CERTIFY_TRUST
+    } else {
+        0
     };
     Ok(DispatchOutcome::ReturnedR0(trust))
 }

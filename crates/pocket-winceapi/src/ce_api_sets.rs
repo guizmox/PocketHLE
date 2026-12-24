@@ -80,7 +80,7 @@ pub(crate) fn close_api_handle(
 fn afd_socket(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     const AFD_API_SET: u8 = 0x53;
     const SOCKET_METHOD: u8 = 2;
-    if matches!(ctx.kernel.ce_version, Some((6, _, _))) {
+    if ctx.kernel.is_ce6_image() {
         return Ok(DispatchOutcome::JumpTo(pocket_kernel::ce6_method_address(
             AFD_API_SET,
             SOCKET_METHOD,
@@ -139,7 +139,7 @@ fn register_direct_methods(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     let caller = ctx.cpu.read_reg(pocket_cpu::regs::ArmReg::Lr)? & !1;
     // The test loader identifies its resident kernel modules by their ROM
     // address range. The user-mode COREDLL export always fails.
-    let kernel_provider = matches!(ctx.kernel.ce_version, Some((6, _, _)))
+    let kernel_provider = ctx.kernel.is_ce6_image()
         && ctx.kernel.modules.iter().any(|module| {
             module.base >= CE6_KERNEL_MODULE_BASE
                 && caller
@@ -241,10 +241,10 @@ fn available(ctx: &CallCtx<'_>, id: u32) -> Result<bool, u32> {
     }
     // These API sets have HLE providers; a DLL present in the image alone does
     // not advertise networking, telephony or services.exe as running.
-    Ok(match ctx.kernel.ce_version {
-        Some((6, _, _)) => matches!(id, 0 | 80 | 81 | 83 | 84 | 85 | 91),
-        Some(_) => matches!(id, 0 | 2 | 3 | 6 | 7 | 8 | 14),
-        None => false,
+    Ok(if ctx.kernel.is_ce6_image() {
+        matches!(id, 0 | 80 | 81 | 83 | 84 | 85 | 91)
+    } else {
+        ctx.kernel.ce_version.is_some() && matches!(id, 0 | 2 | 3 | 6 | 7 | 8 | 14)
     })
 }
 fn ready(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

@@ -324,28 +324,26 @@ pub fn pocketpc_version(
     }
     // Launch variant selection can itself consult the graphics cache.
     let path = game.launch_path(root);
-    let (major, minor) = graphics_cache()
+    let target = graphics_cache()
         .get(&path, read_graphics_module)?
         .ce_target?;
-    PocketPcVersion::ALL
-        .into_iter()
-        .filter_map(PocketPcVersion::fixed_version)
-        .find(|&(a, b, _)| (a, b) == (major.into(), minor.into()))
+    PocketPcVersion::from_target(target)?.fixed_version()
 }
 
 /// A subsystem target identifies a family at best. CE 3.0 spans both Pocket PC releases.
 fn target_labels(version: (u16, u16)) -> Option<(&'static str, &'static str)> {
-    Some(match version {
-        (2, 11) => ("CE 2.11", "Windows CE 2.11"),
-        (3, 0) => ("CE 3.0", "Pocket PC 2000 / 2002"),
-        (4, 0) => ("CE 4.0", "Windows CE 4.0"),
-        (4, 20) => ("WM 2003", "Windows Mobile 2003"),
-        (4, 21) => ("WM 2003 SE", "Windows Mobile 2003 SE"),
-        (5, 0) => ("CE 5.0", "Windows CE 5.0"),
-        (5, 1) => ("WM 5.0", "Windows Mobile 5.0"),
-        (5, 2) => ("WM 6.x", "Windows Mobile 6.x"),
-        (6, 0) => ("CE 6.0", "Windows CE 6.0"),
-        _ => return None,
+    use crate::windows_ce::PocketPcVersion;
+    Some(match PocketPcVersion::from_target(version)? {
+        PocketPcVersion::Ce211 => ("CE 2.11", "Windows CE 2.11"),
+        PocketPcVersion::Ce30 => ("CE 3.0", "Pocket PC 2000 / 2002"),
+        PocketPcVersion::Ce40 => ("CE 4.0", "Windows CE 4.0"),
+        PocketPcVersion::Ce420 => ("WM 2003", "Windows Mobile 2003"),
+        PocketPcVersion::Ce421 => ("WM 2003 SE", "Windows Mobile 2003 SE"),
+        PocketPcVersion::Ce50 => ("CE 5.0", "Windows CE 5.0"),
+        PocketPcVersion::Ce51 => ("WM 5.0", "Windows Mobile 5.0"),
+        PocketPcVersion::Ce52 => ("WM 6.x", "Windows Mobile 6.x"),
+        PocketPcVersion::Ce60 => ("CE 6.0", "Windows CE 6.0"),
+        PocketPcVersion::Automatic => return None,
     })
 }
 

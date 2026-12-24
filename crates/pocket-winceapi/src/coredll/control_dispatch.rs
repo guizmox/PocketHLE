@@ -1391,7 +1391,7 @@ pub(super) fn list_view_context_menu(
     if !f.fresh {
         if f.phase(ctx)? == 1
             && ctx.cpu.read_reg(ArmReg::R0)? == 0
-            && ctx.kernel.reported_ce_version() >= (4, 20, 0)
+            && ctx.kernel.supports_context_menus()
             && window_exists(ctx.kernel, hwnd)
             && ctx.kernel.window_tree_visible(hwnd, |_| false)
         {

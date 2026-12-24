@@ -376,7 +376,7 @@ fn load_native_library(
 
 /// The legacy AFD service uses the guest Winsock provider catalogue.
 fn legacy_native_winsock(kernel: &KernelState, request: &str) -> bool {
-    matches!(kernel.ce_version, Some((4, _, _)))
+    kernel.is_ce4_image()
         && pocket_kernel::ce_runtime::native_api_sets_requested()
         && module_file_name(request) == "ws2.dll"
 }

@@ -314,7 +314,7 @@ pub(super) fn virtual_copy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
 
     // Experimental zero-filled backing for page-aligned uncached mappings
     // of CE 2.11 images. This does not model a physical device.
-    if !matches!(ctx.kernel.ce_version, Some((2, 11, _)))
+    if !ctx.kernel.is_ce211_image()
         || source == 0
         || source & 0xfff != 0
         || size == 0

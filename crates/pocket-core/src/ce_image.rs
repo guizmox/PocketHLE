@@ -205,7 +205,9 @@ impl WindowsCeImage {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let path = entry.path();
             if name.ends_with(".dll") {
-                if let Some(start) = rom_data_start_in(&path, version.0 <= 3) {
+                if let Some(start) =
+                    rom_data_start_in(&path, pocket_kernel::ce_runtime::legacy_rom(version))
+                {
                     rom_data_start = Some(rom_data_start.map_or(start, |old: u32| old.min(start)));
                 }
             }
@@ -299,7 +301,7 @@ impl WindowsCeImage {
         self.complete_application_defaults(&mut state.registry)?;
         state.vfs.mount_read_only_filesystem("\\", &self.filesystem);
         state.vfs.mount_filesystem("\\", data.join("fs"));
-        if self.version.0 <= 3 {
+        if pocket_kernel::ce_runtime::legacy_rom(self.version) {
             seed_legacy_programs(state, &data)?;
         }
         state.registry.flush()?;

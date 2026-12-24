@@ -107,9 +107,7 @@ fn reg_query_value_ex_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     // CE6 system components can pass a subkey in the otherwise reserved
     // third argument when querying a predefined root.
     let subkey = ctx.arg_u32(2)?;
-    let path = if subkey != 0
-        && matches!(ctx.kernel.ce_version, Some((6, _, _)))
-        && matches!(key, 0x80000000..=0x80000003)
+    let path = if subkey != 0 && ctx.kernel.is_ce6_image() && matches!(key, 0x80000000..=0x80000003)
     {
         read_wstr(ctx, subkey, 260)
             .ok()

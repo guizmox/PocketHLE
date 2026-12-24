@@ -166,7 +166,7 @@ fn resolve_launch(
         // Legacy Explorer also sends bare, braced CLSIDs for its desktop
         // namespace objects. Preserve a matching file and pass shell names
         // to the same native SHEL service as explicit namespace paths.
-        if matches!(kernel.ce_version, Some((2 | 3, _, _)))
+        if kernel.is_ce2_or_3_image()
             && file.len() == 38
             && file.starts_with('{')
             && crate::ole_guid::parse_guid(&file.encode_utf16().collect::<Vec<_>>()).is_some()
@@ -332,7 +332,7 @@ fn open_native_folder(
     let module = guest_callbacks::owner(ctx, WINCE.continue_name)?;
     let frame = Frame::enter(ctx, WINCE, module)?;
     // The legacy SHEL provider parses desktop namespace IDs as bare CLSIDs.
-    let path = if matches!(ctx.kernel.ce_version, Some((2 | 3, _, _))) && namespace_path(path) {
+    let path = if ctx.kernel.is_ce2_or_3_image() && namespace_path(path) {
         &path[2..]
     } else {
         path

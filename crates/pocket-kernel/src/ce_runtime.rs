@@ -1,6 +1,66 @@
-//! Process-local diagnostic metadata and parked device-suspend associations.
+//! CE version policy, process-local diagnostics and parked device-suspend associations.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+// The loader and ActiveSync also need these checks before a process exists.
+pub fn legacy_rom(version: (u32, u32, u32)) -> bool {
+    version.0 <= 3
+}
+
+pub fn ce6_or_later(version: (u32, u32, u32)) -> bool {
+    version.0 >= 6
+}
+
+impl crate::KernelState {
+    /// An imported image always owns its version. A Pocket PC preference
+    /// does not switch the loader, registry or native CE services.
+    pub fn reported_ce_version(&self) -> (u32, u32, u32) {
+        self.ce_version
+            .or(self.pocketpc_version)
+            .unwrap_or(crate::DEFAULT_POCKET_PC_VERSION)
+    }
+
+    pub fn supports_context_menus(&self) -> bool {
+        self.reported_ce_version() >= (4, 20, 0)
+    }
+
+    pub fn invalid_get_message_result(&self) -> u32 {
+        if self.reported_ce_version().0 < 4 {
+            u32::MAX
+        } else {
+            0
+        }
+    }
+
+    // Image-only decisions must never fall back to a standalone application's identity.
+    pub fn is_ce211_image(&self) -> bool {
+        matches!(self.ce_version, Some((2, 11, _)))
+    }
+
+    pub fn is_ce2_or_3_image(&self) -> bool {
+        matches!(self.ce_version, Some((2 | 3, _, _)))
+    }
+
+    pub fn uses_legacy_shell_trap(&self) -> bool {
+        self.is_ce211_image() || matches!(self.ce_version, Some((3, _, _)))
+    }
+
+    pub fn is_ce4_image(&self) -> bool {
+        matches!(self.ce_version, Some((4, _, _)))
+    }
+
+    pub fn supports_direct_caller_mapping(&self) -> bool {
+        self.is_ce211_image() || matches!(self.ce_version, Some((3 | 4, _, _)))
+    }
+
+    pub fn is_ce6_image(&self) -> bool {
+        matches!(self.ce_version, Some((6, _, _)))
+    }
+
+    pub fn is_ce6_or_later_image(&self) -> bool {
+        self.ce_version.is_some_and(ce6_or_later)
+    }
+}
 
 pub fn native_api_sets_requested() -> bool {
     std::env::var_os("POCKETHLE_NATIVE_CE_API").is_some()
@@ -92,6 +152,69 @@ pub struct ProbeCallerBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reported_identity_never_enables_native_image_services() {
+        let mut state = crate::test_support::fresh_kernel();
+        for (version, error, menus) in [
+            ((2, 11, 0), u32::MAX, false),
+            ((3, 0, 0), u32::MAX, false),
+            ((4, 0, 0), 0, false),
+            ((4, 19, 999), 0, false),
+            ((4, 20, 0), 0, true),
+            ((4, 21, 0), 0, true),
+            ((5, 0, 0), 0, true),
+            ((5, 1, 0), 0, true),
+            ((5, 2, 19208), 0, true),
+            ((6, 0, 0), 0, true),
+        ] {
+            state.pocketpc_version = Some(version);
+            assert_eq!(state.reported_ce_version(), version);
+            assert_eq!(state.invalid_get_message_result(), error);
+            assert_eq!(state.supports_context_menus(), menus);
+            assert!(!state.is_ce211_image() && !state.is_ce2_or_3_image());
+            assert!(!state.uses_legacy_shell_trap() && !state.supports_direct_caller_mapping());
+            assert!(
+                !state.is_ce4_image() && !state.is_ce6_image() && !state.is_ce6_or_later_image()
+            );
+        }
+    }
+
+    #[test]
+    fn image_services_follow_the_device_even_with_a_pocket_pc_override() {
+        use crate::ce_services::ApiSetAbi;
+        let mut state = crate::test_support::fresh_kernel();
+        state.pocketpc_version = Some((4, 20, 1081));
+        for (version, bits) in [
+            ((2, 11, 7), Some(32)),
+            ((3, 0, 0), Some(32)),
+            ((4, 0, 0), Some(32)),
+            ((5, 0, 0), Some(32)),
+            ((6, 0, 0), Some(64)),
+            // Check exact vs range predicates without accepting extra image ABIs.
+            ((2, 10, 0), None),
+            ((7, 0, 0), None),
+        ] {
+            state.ce_version = Some(version);
+            assert_eq!(state.reported_ce_version(), version);
+            assert_eq!(
+                ApiSetAbi::for_image_version(version).map(ApiSetAbi::signature_bits),
+                bits
+            );
+            let major = version.0;
+            assert_eq!(legacy_rom(version), major <= 3);
+            assert_eq!(state.is_ce211_image(), major == 2 && bits.is_some());
+            assert_eq!(state.is_ce2_or_3_image(), major <= 3);
+            assert_eq!(state.uses_legacy_shell_trap(), bits.is_some() && major <= 3);
+            assert_eq!(
+                state.supports_direct_caller_mapping(),
+                bits.is_some() && major <= 4
+            );
+            assert_eq!(state.is_ce4_image(), major == 4);
+            assert_eq!(state.is_ce6_image(), bits == Some(64));
+            assert_eq!(state.is_ce6_or_later_image(), major >= 6);
+        }
+    }
+
     #[test]
     fn native_network_resources_cannot_enter_a_checkpoint() {
         let mut state = State::default();

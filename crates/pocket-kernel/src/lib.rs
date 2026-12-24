@@ -2376,7 +2376,7 @@ impl KernelState {
                 .any(|t| t.finished && t.stack_region.is_some())
         {
             callback_frame::retire(cpu, &mut self.heap, &mut self.dynamic_exports, finished)?;
-            if matches!(self.ce_version, Some((2, 11, _) | (3, _, _))) {
+            if self.uses_legacy_shell_trap() {
                 self.object_handles
                     .services
                     .reap_shell_calls(self.object_handles.process_id(), finished);
@@ -3050,14 +3050,6 @@ impl KernelState {
                 && i64::from(y) + i64::from(h) >= i64::from(screen_height)
         });
         !fullscreen
-    }
-
-    /// An imported image always owns its version. A Pocket PC preference
-    /// does not switch the loader, registry or native CE services.
-    pub fn reported_ce_version(&self) -> (u32, u32, u32) {
-        self.ce_version
-            .or(self.pocketpc_version)
-            .unwrap_or(DEFAULT_POCKET_PC_VERSION)
     }
 
     // Standalone Pocket PC models VGA and WVGA panels at twice QVGA density.
@@ -6505,9 +6497,7 @@ pub fn run_main_loop_with_hook(
     );
     let main_entry = pc;
     if cpu.arch() == pocket_cpu::Arch::Arm {
-        if matches!(process.state.ce_version, Some((4, _, _)))
-            && ce_runtime::native_api_sets_requested()
-        {
+        if process.state.is_ce4_image() && ce_runtime::native_api_sets_requested() {
             cpu.add_code_hook_range(CE4_NATIVE_TRAPS_START, CE4_NATIVE_TRAPS_END - 1)?;
         }
         process.state.sync_thread_tls(cpu)?;
@@ -6538,8 +6528,8 @@ pub fn resume_main_loop(
     point: ResumePoint,
 ) -> Result<(), KernelError> {
     let ResumePoint { main_entry, mut pc } = point;
-    let legacy_shell = cpu.arch() == pocket_cpu::Arch::Arm
-        && matches!(process.state.ce_version, Some((2, 11, _) | (3, _, _)));
+    let legacy_shell =
+        cpu.arch() == pocket_cpu::Arch::Arm && process.state.uses_legacy_shell_trap();
     if legacy_shell {
         cpu.add_code_hook(CE_LEGACY_SHELL_TRAP)?;
     }
@@ -6803,16 +6793,14 @@ pub fn resume_main_loop(
                     // Native thunks and CPU-only loops may never dispatch an API.
                 }
                 StopReason::Hook(addr) => {
-                    let method_call = match process.state.ce_version {
-                        Some((6, _, _)) => {
-                            decode_ce_method(addr, CE6_METHOD_BASE, CE6_FIRST_METHOD)
-                        }
-                        Some((4, _, _))
-                            if (CE4_NATIVE_TRAPS_START..CE4_NATIVE_TRAPS_END).contains(&addr) =>
-                        {
-                            decode_ce_method(addr, KERNEL_TRAP_BASE, CE_FIRST_METHOD)
-                        }
-                        _ => None,
+                    let method_call = if process.state.is_ce6_image() {
+                        decode_ce_method(addr, CE6_METHOD_BASE, CE6_FIRST_METHOD)
+                    } else if process.state.is_ce4_image()
+                        && (CE4_NATIVE_TRAPS_START..CE4_NATIVE_TRAPS_END).contains(&addr)
+                    {
+                        decode_ce_method(addr, KERNEL_TRAP_BASE, CE_FIRST_METHOD)
+                    } else {
+                        None
                     };
                     if let Some((id, method)) = method_call {
                         let handles = &process.state.object_handles;
@@ -6852,9 +6840,7 @@ pub fn resume_main_loop(
                             cpu.write_reg(ArmReg::R0, method)?;
                             pc = handler;
                             continue;
-                        } else if registration.is_some()
-                            || matches!(process.state.ce_version, Some((6, _, _)))
-                        {
+                        } else if registration.is_some() || process.state.is_ce6_image() {
                             log::warn!("Unavailable CE API set {id:#x}, method {method:#x}");
                             process.state.set_last_error(120);
                             cpu.write_reg(ArmReg::R0, 120)?;

@@ -1447,11 +1447,7 @@ pub(super) fn get_message_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
             ctx.thunk.thunk_va,
             ctx.cpu.read_reg(ArmReg::Sp)?,
         ));
-        let result = if ctx.kernel.reported_ce_version().0 < 4 {
-            u32::MAX
-        } else {
-            0
-        };
+        let result = ctx.kernel.invalid_get_message_result();
         return Ok(DispatchOutcome::ReturnedR0(result));
     }
     let count = ctx.kernel.synthetic_message_count;

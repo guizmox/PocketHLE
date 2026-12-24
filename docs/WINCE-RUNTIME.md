@@ -6,12 +6,24 @@ manager. Start with [image setup](WINDOWS-CE.md) or
 [separate reference](WINCE-CONTROLS.md). Snapshot record IDs and versions are
 defined in the [record registry](SNAPSHOT-WINCE-FORMAT.md).
 
+## Version policy
+
+[Runtime checks](../crates/pocket-kernel/src/ce_runtime.rs) keep three inputs separate.
+
+| Input | Controls |
+|---|---|
+| Reported OS | Image version first, then the [Pocket PC setting](OPTIONS.md), otherwise 5.2. Used by version queries, Control Panel, invalid GetMessage filters and automatic context menus. |
+| Imported image | ROM setup, shell and taskbar, native calls, process and memory rules, registry, locales, OLE and ActiveSync. Selecting the same number for a standalone app never enables image services. |
+| Executable target | GetProcessVersion and DPI virtualization with HI_RES_AWARE. Catalogue labels and Automatic share the [supported targets](../crates/pocket-library/src/windows_ce.rs). CAB bounds are informational. |
+
+[API-set ABI](../crates/pocket-kernel/src/ce_services.rs) validates image profiles
+at load and snapshot restore. A version mentioned in an API implementation
+does not by itself restrict export availability.
+
 ## Image loading, DLLs and processes
 
 - [Image adapter](../crates/pocket-core/src/ce_image.rs) validates the extracted
   tree and reads system exports, fonts, hives and fixed ROM data addresses.
-  The selected profile configures the API-set ABI. The PE subsystem version
-  describes the executable's minimum OS requirement.
 - On device initialization, a CE 2.11 image with the Pocket IE executable,
   its browser components and `blank.htm` gets missing Pocket IE registry
   values in the private device. Imported values take precedence. The original

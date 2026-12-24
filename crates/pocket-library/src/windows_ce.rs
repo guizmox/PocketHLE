@@ -97,6 +97,15 @@ impl PocketPcVersion {
             Self::Ce60 => "6.0",
         }
     }
+    /// The catalogue and Automatic must recognize the same native PE targets.
+    pub(crate) fn from_target((major, minor): (u16, u16)) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| {
+            choice
+                .fixed_version()
+                .is_some_and(|(a, b, _)| (a, b) == (major.into(), minor.into()))
+        })
+    }
+
     pub fn fixed_version(self) -> Option<(u32, u32, u32)> {
         Some(match self {
             Self::Automatic => return None,
@@ -389,6 +398,25 @@ pub(crate) fn initialize_pocket_ie(filesystem: &Path, saves: &Path) -> anyhow::R
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    fn supported_targets_round_trip_and_image_profiles_have_a_native_abi() {
+        for choice in PocketPcVersion::ALL {
+            if let Some((major, minor, _)) = choice.fixed_version() {
+                assert_eq!(
+                    PocketPcVersion::from_target((major as u16, minor as u16)),
+                    Some(choice)
+                );
+            }
+        }
+        assert_eq!(PocketPcVersion::from_target((4, 2)), None);
+        for profile in Profile::ALL {
+            assert!(
+                pocket_kernel::ce_services::ApiSetAbi::for_image_version(profile.version())
+                    .is_some()
+            );
+        }
+    }
+
     fn archive(root: &Path) -> PathBuf {
         let pe = root.join("core.dll");
         crate::tests::write_stub_pe(&pe, crate::IMAGE_FILE_MACHINE_ARM, 0x2002);
