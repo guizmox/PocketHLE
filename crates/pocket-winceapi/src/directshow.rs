@@ -996,49 +996,7 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             return Ok(DispatchOutcome::ReturnedR0(0x80004003));
         }
         if slot == 0 {
-            if let Some(code) = enumeration::query(ctx, id, this, k)? {
-                return Ok(DispatchOutcome::ReturnedR0(code));
-            }
-            let iid = ctx.arg_u32(1)?;
-            let out = ctx.arg_u32(2)?;
-            if out == 0
-                || ctx
-                    .cpu
-                    .check_guest_access(out, 4, pocket_cpu::Prot::WRITE)
-                    .is_err()
-                || ctx
-                    .cpu
-                    .check_guest_access(iid, 16, pocket_cpu::Prot::READ)
-                    .is_err()
-            {
-                return Ok(DispatchOutcome::ReturnedR0(0x80004003));
-            }
-            ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
-            let bytes = ctx.cpu.read_mem(iid, 16)?;
-            let Some(k) = kind(&bytes) else {
-                return Ok(DispatchOutcome::ReturnedR0(0x80004002));
-            };
-            // The native player uses QI to select its audio/video setup path.
-            // A loaded audio-only stream must not advertise a video renderer.
-            if matches!(k, "video" | "window") && m.path.is_some() && m.info.width == 0 {
-                return Ok(DispatchOutcome::ReturnedR0(0x80004002));
-            }
-            let pair = if let Some(p) = m.objects.get(k) {
-                *p
-            } else {
-                if m.objects.len() >= enumeration::MAX_OBJECTS {
-                    return Ok(DispatchOutcome::ReturnedR0(0x8007000e));
-                }
-                let Some(pair) = allocate(ctx, id, k)? else {
-                    return Ok(DispatchOutcome::ReturnedR0(0x8007000e));
-                };
-                m.objects.insert(k.into(), pair);
-                pair
-            };
-            let refs = ctx.cpu.read_u32_le(id + 4)?.saturating_add(1);
-            ctx.cpu.write_mem(id + 4, &refs.to_le_bytes())?;
-            ctx.cpu.write_mem(out, &pair.0.to_le_bytes())?;
-            return Ok(DispatchOutcome::ReturnedR0(0));
+            return query_interface(ctx, id, m, this, k);
         }
         if slot == 1 || slot == 2 {
             let refs = ctx.cpu.read_u32_le(id + 4)?;
@@ -1082,59 +1040,7 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         let k = if k == "eventex" { "event" } else { k };
         let mut result = 0;
         match (k, slot) {
-            ("graph", 13) => {
-                let p = ctx.arg_u32(1)?;
-                if p == 0 {
-                    return Ok(DispatchOutcome::ReturnedR0(0x80004003));
-                }
-                if ctx.arg_u32(2)? != 0 {
-                    return Ok(DispatchOutcome::ReturnedR0(0x80070057));
-                }
-                let path = read_path(ctx, p)?;
-                let Some(host) = ctx.kernel.vfs.resolve(&path) else {
-                    return Ok(DispatchOutcome::ReturnedR0(0x80070002));
-                };
-                if !host.is_file() {
-                    return Ok(DispatchOutcome::ReturnedR0(0x80070002));
-                }
-                match decode(host.clone(), 0.0, f64::MAX) {
-                    Ok((rx, info, cancel, worker)) => {
-                        m.cancel_decode();
-                        m.path = Some(host);
-                        m.guest_path = Some(path.clone());
-                        m.info = info;
-                        m.offset = 0.0;
-                        m.stop = info.duration;
-                        m.cancel = Some(cancel);
-                        m.worker = Some(worker);
-                        ctx.kernel.audio.stop_mas_stream(id);
-                        m.completion_waits.clear();
-                        m.playing = false;
-                        m.is_paused = false;
-                        m.receiver = Some(rx);
-                        m.frame = None;
-                        m.pending = None;
-                        m.frame_number = 0;
-                        m.frame_ready_sent = false;
-                        m.frame_ready_pending = false;
-                        m.ended = false;
-                        m.completed = false;
-                        m.completion_code = 1;
-                        m.start = None;
-                        m.paused = Duration::ZERO;
-                        m.audio = None;
-                        m.audio_queued = false;
-                        m.audio_end = 0;
-                        log::info!(
-                        "DirectShow RenderFile({path:?}): statically linked FFmpeg decoder started"
-                    );
-                    }
-                    Err(e) => {
-                        log::warn!("DirectShow native decoder unavailable: {e}");
-                        result = 0x80004001;
-                    }
-                }
-            }
+            ("graph", 13) => return render_file(ctx, id, m),
             ("control", 7) | ("filter", 6) => {
                 if m.receiver.is_none() {
                     let code = restart(ctx.kernel, id, m, m.position(), m.stop)?;
@@ -1174,47 +1080,7 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 m.pending = None;
                 ctx.kernel.audio.stop_mas_stream(id);
             }
-            ("control", 15) => {
-                // StopWhenReady prerolls the same decoder, then retains its first
-                // image without advancing the clock or submitting sound. Yield
-                // through the existing guest call until the bounded worker is ready.
-                if m.path.is_none() {
-                    return Ok(DispatchOutcome::ReturnedR0(0x80040227));
-                }
-                let thread = ctx.kernel.current_thread;
-                if !m.is_paused {
-                    m.paused = elapsed(m);
-                    m.start = None;
-                    m.playing = false;
-                    m.is_paused = true;
-                    ctx.kernel.audio.pause_mas_stream(id, true);
-                }
-                if m.receiver.is_none() && !m.ended && m.frame.is_none() {
-                    let code = restart(ctx.kernel, id, m, m.position(), m.stop)?;
-                    if code != 0 {
-                        return Ok(DispatchOutcome::ReturnedR0(code));
-                    }
-                }
-                update_with_preroll(ctx, id, m, true)?;
-                if m.frame.is_none() && !m.ended {
-                    let started = *m
-                        .completion_waits
-                        .entry(thread)
-                        .or_insert_with(Instant::now);
-                    if started.elapsed() < Duration::from_secs(30) {
-                        return Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va));
-                    }
-                    result = 0x80004004;
-                } else if m.completion_code == 3 && m.completed {
-                    result = 0x80004005;
-                }
-                m.completion_waits.remove(&thread);
-                m.is_paused = false;
-                m.playing = false;
-                m.start = None;
-                m.cancel_decode();
-                ctx.kernel.audio.stop_mas_stream(id);
-            }
+            ("control", 15) => return stop_when_ready(ctx, id, m),
             ("control", 10) | ("filter", 7) => {
                 let p = ctx.arg_u32(2)?;
                 if p != 0 {
@@ -1232,88 +1098,8 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 }
             }
             ("sink", 3) => result = events::notify(ctx, m)?,
-            ("event", 8) => {
-                let outputs = [ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?];
-                if outputs.iter().any(|&p| {
-                    p == 0
-                        || ctx
-                            .cpu
-                            .check_guest_access(p, 4, pocket_cpu::Prot::WRITE)
-                            .is_err()
-                }) {
-                    return Ok(DispatchOutcome::ReturnedR0(0x80004003));
-                }
-                update(ctx, id, m)?;
-                if events::receive(ctx, m)? {
-                    return Ok(DispatchOutcome::ReturnedR0(0));
-                }
-                if m.frame_ready_pending {
-                    for (p, v) in [
-                        (ctx.arg_u32(1)?, 0x49u32),
-                        (ctx.arg_u32(2)?, 0),
-                        (ctx.arg_u32(3)?, 0),
-                    ] {
-                        if p != 0 {
-                            ctx.cpu.write_mem(p, &v.to_le_bytes())?;
-                        }
-                    }
-                    m.frame_ready_pending = false;
-                } else if m.completed {
-                    for (p, v) in [
-                        (ctx.arg_u32(1)?, m.completion_code),
-                        (
-                            ctx.arg_u32(2)?,
-                            if m.completion_code == 3 {
-                                0x80004005
-                            } else {
-                                0
-                            },
-                        ),
-                        (ctx.arg_u32(3)?, 0),
-                    ] {
-                        if p != 0 {
-                            ctx.cpu.write_mem(p, &v.to_le_bytes())?;
-                        }
-                    }
-                    m.completed = false;
-                } else {
-                    result = 0x80004004;
-                }
-            }
-            ("event", 9) => {
-                let timeout = ctx.arg_u32(1)?;
-                let p = ctx.arg_u32(2)?;
-                if p == 0 {
-                    return Ok(DispatchOutcome::ReturnedR0(0x80004003));
-                }
-                // WinCE specifies zero when the wait times out. Colors inspects
-                // this output even on E_ABORT; stale stack data skips its intro.
-                ctx.cpu.write_mem(p, &0u32.to_le_bytes())?;
-                update(ctx, id, m)?;
-                let thread = ctx.kernel.current_thread;
-                if m.completed {
-                    m.completion_waits.remove(&thread);
-                    ctx.cpu.write_mem(p, &m.completion_code.to_le_bytes())?;
-                } else if !m.playing {
-                    m.completion_waits.remove(&thread);
-                    result = 0x80040227; // VFW_E_WRONG_STATE
-                } else {
-                    let started = *m
-                        .completion_waits
-                        .entry(thread)
-                        .or_insert_with(Instant::now);
-                    if timeout != 0
-                        && (timeout == u32::MAX
-                            || started.elapsed() < Duration::from_millis(u64::from(timeout)))
-                    {
-                        // Re-enter with unchanged guest registers. Let the run loop
-                        // present frames between slices instead of blocking the host.
-                        return Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va));
-                    }
-                    m.completion_waits.remove(&thread);
-                    result = 0x80004004;
-                }
-            }
+            ("event", 8) => return events::get_event(ctx, id, m),
+            ("event", 9) => return wait_for_completion(ctx, id, m),
             ("event", 12) => {}
             ("event", 13) => {
                 m.notify = ctx.arg_u32(1)?;
@@ -1351,6 +1137,206 @@ fn method(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Ok(DispatchOutcome::ReturnedR0(result))
     })
 }
+
+fn query_interface(
+    ctx: &mut CallCtx<'_>,
+    id: u32,
+    m: &mut Movie,
+    this: u32,
+    k: &str,
+) -> Result<DispatchOutcome, KernelError> {
+    if let Some(code) = enumeration::query(ctx, id, this, k)? {
+        return Ok(DispatchOutcome::ReturnedR0(code));
+    }
+    let iid = ctx.arg_u32(1)?;
+    let out = ctx.arg_u32(2)?;
+    if out == 0
+        || ctx
+            .cpu
+            .check_guest_access(out, 4, pocket_cpu::Prot::WRITE)
+            .is_err()
+        || ctx
+            .cpu
+            .check_guest_access(iid, 16, pocket_cpu::Prot::READ)
+            .is_err()
+    {
+        return Ok(DispatchOutcome::ReturnedR0(0x80004003));
+    }
+    ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+    let bytes = ctx.cpu.read_mem(iid, 16)?;
+    let Some(k) = kind(&bytes) else {
+        return Ok(DispatchOutcome::ReturnedR0(0x80004002));
+    };
+    // The native player uses QI to select its audio/video setup path.
+    // A loaded audio-only stream must not advertise a video renderer.
+    if matches!(k, "video" | "window") && m.path.is_some() && m.info.width == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0x80004002));
+    }
+    let pair = if let Some(p) = m.objects.get(k) {
+        *p
+    } else {
+        if m.objects.len() >= enumeration::MAX_OBJECTS {
+            return Ok(DispatchOutcome::ReturnedR0(0x8007000e));
+        }
+        let Some(pair) = allocate(ctx, id, k)? else {
+            return Ok(DispatchOutcome::ReturnedR0(0x8007000e));
+        };
+        m.objects.insert(k.into(), pair);
+        pair
+    };
+    let refs = ctx.cpu.read_u32_le(id + 4)?.saturating_add(1);
+    ctx.cpu.write_mem(id + 4, &refs.to_le_bytes())?;
+    ctx.cpu.write_mem(out, &pair.0.to_le_bytes())?;
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
+
+fn render_file(
+    ctx: &mut CallCtx<'_>,
+    id: u32,
+    m: &mut Movie,
+) -> Result<DispatchOutcome, KernelError> {
+    let mut result = 0;
+    let p = ctx.arg_u32(1)?;
+    if p == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0x80004003));
+    }
+    if ctx.arg_u32(2)? != 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0x80070057));
+    }
+    let path = read_path(ctx, p)?;
+    let Some(host) = ctx.kernel.vfs.resolve(&path) else {
+        return Ok(DispatchOutcome::ReturnedR0(0x80070002));
+    };
+    if !host.is_file() {
+        return Ok(DispatchOutcome::ReturnedR0(0x80070002));
+    }
+    match decode(host.clone(), 0.0, f64::MAX) {
+        Ok((rx, info, cancel, worker)) => {
+            m.cancel_decode();
+            m.path = Some(host);
+            m.guest_path = Some(path.clone());
+            m.info = info;
+            m.offset = 0.0;
+            m.stop = info.duration;
+            m.cancel = Some(cancel);
+            m.worker = Some(worker);
+            ctx.kernel.audio.stop_mas_stream(id);
+            m.completion_waits.clear();
+            m.playing = false;
+            m.is_paused = false;
+            m.receiver = Some(rx);
+            m.frame = None;
+            m.pending = None;
+            m.frame_number = 0;
+            m.frame_ready_sent = false;
+            m.frame_ready_pending = false;
+            m.ended = false;
+            m.completed = false;
+            m.completion_code = 1;
+            m.start = None;
+            m.paused = Duration::ZERO;
+            m.audio = None;
+            m.audio_queued = false;
+            m.audio_end = 0;
+            log::info!("DirectShow RenderFile({path:?}): statically linked FFmpeg decoder started");
+        }
+        Err(e) => {
+            log::warn!("DirectShow native decoder unavailable: {e}");
+            result = 0x80004001;
+        }
+    }
+    Ok(DispatchOutcome::ReturnedR0(result))
+}
+
+fn stop_when_ready(
+    ctx: &mut CallCtx<'_>,
+    id: u32,
+    m: &mut Movie,
+) -> Result<DispatchOutcome, KernelError> {
+    let mut result = 0;
+    // StopWhenReady prerolls the same decoder, then retains its first
+    // image without advancing the clock or submitting sound. Yield
+    // through the existing guest call until the bounded worker is ready.
+    if m.path.is_none() {
+        return Ok(DispatchOutcome::ReturnedR0(0x80040227));
+    }
+    let thread = ctx.kernel.current_thread;
+    if !m.is_paused {
+        m.paused = elapsed(m);
+        m.start = None;
+        m.playing = false;
+        m.is_paused = true;
+        ctx.kernel.audio.pause_mas_stream(id, true);
+    }
+    if m.receiver.is_none() && !m.ended && m.frame.is_none() {
+        let code = restart(ctx.kernel, id, m, m.position(), m.stop)?;
+        if code != 0 {
+            return Ok(DispatchOutcome::ReturnedR0(code));
+        }
+    }
+    update_with_preroll(ctx, id, m, true)?;
+    if m.frame.is_none() && !m.ended {
+        let started = *m
+            .completion_waits
+            .entry(thread)
+            .or_insert_with(Instant::now);
+        if started.elapsed() < Duration::from_secs(30) {
+            return Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va));
+        }
+        result = 0x80004004;
+    } else if m.completion_code == 3 && m.completed {
+        result = 0x80004005;
+    }
+    m.completion_waits.remove(&thread);
+    m.is_paused = false;
+    m.playing = false;
+    m.start = None;
+    m.cancel_decode();
+    ctx.kernel.audio.stop_mas_stream(id);
+    Ok(DispatchOutcome::ReturnedR0(result))
+}
+
+fn wait_for_completion(
+    ctx: &mut CallCtx<'_>,
+    id: u32,
+    m: &mut Movie,
+) -> Result<DispatchOutcome, KernelError> {
+    let mut result = 0;
+    let timeout = ctx.arg_u32(1)?;
+    let p = ctx.arg_u32(2)?;
+    if p == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(0x80004003));
+    }
+    // WinCE specifies zero when the wait times out. Colors inspects
+    // this output even on E_ABORT; stale stack data skips its intro.
+    ctx.cpu.write_mem(p, &0u32.to_le_bytes())?;
+    update(ctx, id, m)?;
+    let thread = ctx.kernel.current_thread;
+    if m.completed {
+        m.completion_waits.remove(&thread);
+        ctx.cpu.write_mem(p, &m.completion_code.to_le_bytes())?;
+    } else if !m.playing {
+        m.completion_waits.remove(&thread);
+        result = 0x80040227; // VFW_E_WRONG_STATE
+    } else {
+        let started = *m
+            .completion_waits
+            .entry(thread)
+            .or_insert_with(Instant::now);
+        if timeout != 0
+            && (timeout == u32::MAX
+                || started.elapsed() < Duration::from_millis(u64::from(timeout)))
+        {
+            // Re-enter with unchanged guest registers. Let the run loop
+            // present frames between slices instead of blocking the host.
+            return Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va));
+        }
+        m.completion_waits.remove(&thread);
+        result = 0x80004004;
+    }
+    Ok(DispatchOutcome::ReturnedR0(result))
+}
+
 pub(crate) struct SuspendedMovies {
     movies: HashMap<u32, Movie>,
     at: Instant,

@@ -14,6 +14,78 @@ pub(crate) fn float(v: Value) -> Option<f64> {
         _ => None,
     }
 }
+pub(super) fn unary(stack: &mut Vec<Value>, instruction: Instruction) -> Result<(), Fault> {
+    let input = stack.pop().ok_or(Fault::Stack)?;
+    match instruction {
+        Instruction::ConvertByte => {
+            let value = match input {
+                Value::Int(v) => v as u8,
+                Value::Float(v) => f32::from_bits(v) as u8,
+                Value::Double(v) => f64::from_bits(v) as u8,
+                _ => return Err(Fault::Stack),
+            };
+            stack.push(Value::Int(i32::from(value)));
+        }
+        Instruction::Negate => {
+            let value = match input {
+                Value::Int(value) => Value::Int(value.wrapping_neg()),
+                Value::Float(value) => Value::Float(value ^ (1 << 31)),
+                Value::Double(value) => Value::Double(value ^ (1 << 63)),
+                _ => return Err(Fault::Stack),
+            };
+            stack.push(value);
+        }
+        Instruction::ConvertUInt16 => {
+            let n = match input {
+                Value::Int(v) => v as u16,
+                Value::Long(v) => v as u16,
+                Value::Float(v) => f32::from_bits(v) as u16,
+                Value::Double(v) => f64::from_bits(v) as u16,
+                _ => return Err(Fault::Stack),
+            };
+            stack.push(Value::Int(i32::from(n)));
+        }
+        Instruction::ConvertUnsignedFloat => {
+            let n = match input {
+                Value::Int(v) => f64::from(v as u32),
+                Value::Long(v) => v as u64 as f64,
+                _ => return Err(Fault::Stack),
+            };
+            stack.push(Value::Double(n.to_bits()));
+        }
+        Instruction::ConvertDouble => {
+            let value = match input {
+                Value::Int(value) => f64::from(value).to_bits(),
+                Value::Float(value) => f64::from(f32::from_bits(value)).to_bits(),
+                Value::Double(value) => value,
+                _ => return Err(Fault::Stack),
+            };
+            stack.push(Value::Double(value));
+        }
+        Instruction::ConvertFloat => {
+            let value = match input {
+                Value::Int(value) => (value as f32).to_bits(),
+                Value::Float(value) => value,
+                Value::Double(value) => (f64::from_bits(value) as f32).to_bits(),
+                _ => return Err(Fault::Stack),
+            };
+            stack.push(Value::Float(value));
+        }
+        Instruction::ConvertLong => {
+            let n = match input {
+                Value::Int(x) => i64::from(x),
+                Value::Long(x) => x,
+                Value::Float(x) => f32::from_bits(x) as i64,
+                Value::Double(x) => f64::from_bits(x) as i64,
+                _ => return Err(Fault::Stack),
+            };
+            stack.push(Value::Long(n))
+        }
+        _ => return Err(Fault::Stack),
+    }
+    Ok(())
+}
+
 pub(super) fn compare(stack: &mut Vec<Value>, op: u8) -> Result<(), Fault> {
     let (left, right) = operands(stack)?;
     // Map ceq/cgt/cgt.un/clt/clt.un to their corresponding branch predicates.

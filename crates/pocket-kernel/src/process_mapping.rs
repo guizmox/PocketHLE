@@ -502,3 +502,39 @@ mod tests {
         assert!(dynamic_pool_size(0xffff_e000, 1).is_ok());
     }
 }
+
+pub(super) fn publish_entry_arguments(
+    cpu: &mut dyn Cpu,
+    heap: &mut Heap,
+) -> Result<(), KernelError> {
+    // Publish the Windows CE process entry arguments.
+    //
+    // Unlike desktop Win32 — where the loader jumps to a
+    // parameterless entry thunk and the CRT calls
+    // `GetCommandLine` itself — the Windows CE loader invokes the
+    // EXE entry point *with the four WinMain arguments already in
+    // r0-r3*:
+    //
+    //     WinMainCRTStartup(HINSTANCE hInstance, HINSTANCE hPrev,
+    //                       LPWSTR lpCmdLine, int nCmdShow)
+    //
+    // (see cegcc / mingw32ce `src/mingw/crt3.c`, the CE flavour of
+    // mingw's `crt1.c`). CE always hands over a valid pointer for
+    // `lpCmdLine` — an empty `L""` when the app was launched
+    // without arguments, never NULL.
+    //
+    // Leaving r0-r3 at zero makes every game whose entry point
+    // forwards its arguments straight into `WinMain` crash on the
+    // first `wcslen(lpCmdLine)` or `hInstance` resource lookup.
+    // Sonic Unleashed does exactly that twelve API calls into its
+    // startup, which is why its frame counter never left zero.
+    let cmd_line_va = heap.alloc(4).unwrap_or(0);
+    if cmd_line_va != 0 {
+        cpu.write_mem(cmd_line_va, &[0u8; 4])?;
+    }
+    cpu.write_reg(ArmReg::R0, PROCESS_INSTANCE_HANDLE)?;
+    cpu.write_reg(ArmReg::R1, 0)?;
+    cpu.write_reg(ArmReg::R2, cmd_line_va)?;
+    cpu.write_reg(ArmReg::R3, SW_SHOWNORMAL)?;
+    Ok(())
+}

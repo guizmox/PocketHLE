@@ -33,32 +33,62 @@ pub(super) fn notify(ctx: &mut CallCtx<'_>, m: &mut Movie) -> Result<u32, Kernel
     }
     Ok(0)
 }
-pub(super) fn receive(ctx: &mut CallCtx<'_>, m: &mut Movie) -> Result<bool, KernelError> {
-    let Some(event) = m.events.front().copied() else {
-        return Ok(false);
-    };
-    let out = [ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?];
-    for &p in &out {
-        if p == 0
+pub(super) fn get_event(
+    ctx: &mut CallCtx<'_>,
+    id: u32,
+    m: &mut Movie,
+) -> Result<DispatchOutcome, KernelError> {
+    let outputs = [ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?];
+    if outputs.iter().any(|&p| {
+        p == 0
             || ctx
                 .cpu
                 .check_guest_access(p, 4, pocket_cpu::Prot::WRITE)
                 .is_err()
-        {
-            return Err(KernelError::Dispatch(
-                "DirectShow GetEvent output is not writable".into(),
-            ));
+    }) {
+        return Ok(DispatchOutcome::ReturnedR0(0x80004003));
+    }
+    update(ctx, id, m)?;
+
+    let delivered = deliver(m, |values| {
+        for (p, value) in outputs.into_iter().zip(values) {
+            ctx.cpu.write_mem(p, &value.to_le_bytes())?;
         }
-    }
-    for (p, value) in out.into_iter().zip(event) {
-        ctx.cpu.write_mem(p, &value.to_le_bytes())?;
-    }
-    m.events.pop_front();
-    if matches!(event[0], 1..=3) {
+        Ok::<_, KernelError>(())
+    })?;
+    Ok(DispatchOutcome::ReturnedR0(if delivered {
+        0
+    } else {
+        0x80004004
+    }))
+}
+
+// Explicit notifications precede synthesized events. Consume exactly one,
+// and only after every guest write has succeeded.
+fn deliver<E>(m: &mut Movie, write: impl FnOnce([u32; 3]) -> Result<(), E>) -> Result<bool, E> {
+    if let Some(event) = m.events.front().copied() {
+        write(event)?;
+        m.events.pop_front();
+        if matches!(event[0], 1..=3) {
+            m.completed = false;
+        }
+    } else if m.frame_ready_pending {
+        write([0x49, 0, 0])?;
+        m.frame_ready_pending = false;
+    } else if m.completed {
+        let status = if m.completion_code == 3 {
+            0x80004005
+        } else {
+            0
+        };
+        write([m.completion_code, status, 0])?;
         m.completed = false;
+    } else {
+        return Ok(false);
     }
     Ok(true)
 }
+
 pub fn capture_snapshot_media_events() -> Result<MediaEventSnapshot, String> {
     MOVIES.with(|r| {
         let r = r.lock().map_err(|_| "DirectShow registry lock poisoned")?;
@@ -96,6 +126,40 @@ pub fn restore_snapshot_media_events(saved: MediaEventSnapshot) -> Result<(), St
 mod tests {
     use super::*;
     use pocket_cpu::regs::ArmReg;
+
+    #[test]
+    fn failed_writes_preserve_event_order_and_completion_status() {
+        let mut m = Movie::new();
+        m.events.push_back([0x21, 17, 0]);
+        m.frame_ready_pending = true;
+        m.completed = true;
+        m.completion_code = 3;
+        for expected in [[0x21, 17, 0], [0x49, 0, 0], [3, 0x80004005, 0]] {
+            assert_eq!(
+                deliver(&mut m, |event| {
+                    assert_eq!(event, expected);
+                    Err(())
+                }),
+                Err(())
+            );
+            assert_eq!(
+                deliver(&mut m, |event| {
+                    assert_eq!(event, expected);
+                    Ok::<_, ()>(())
+                }),
+                Ok(true)
+            );
+        }
+        assert_eq!(
+            deliver::<()>(&mut m, |_| panic!("duplicate event")),
+            Ok(false)
+        );
+        m.events.push_back([1, 0, 0]);
+        m.completed = true;
+        assert_eq!(deliver(&mut m, |_| Ok::<_, ()>(())), Ok(true));
+        assert!(!m.completed);
+    }
+
     #[test]
     fn notifications_are_fifo_bounded_and_checkpointed_without_changing_the_graph_schema() {
         let _gate = TEST_GRAPH_GATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -149,11 +213,17 @@ mod tests {
                 ctx.cpu.write_reg(ArmReg::R1, 0x1100).unwrap();
                 ctx.cpu.write_reg(ArmReg::R2, 0x1200).unwrap();
                 ctx.cpu.write_reg(ArmReg::R3, 0x1300).unwrap();
-                assert!(receive(&mut ctx, m).unwrap());
+                assert!(matches!(
+                    get_event(&mut ctx, 1, m).unwrap(),
+                    DispatchOutcome::ReturnedR0(0)
+                ));
                 assert_eq!(ctx.cpu.read_u32_le(0x1100).unwrap(), 0x21);
                 assert_eq!(ctx.cpu.read_u32_le(0x1200).unwrap(), i as u32);
             }
-            assert!(!receive(&mut ctx, m).unwrap());
+            assert!(matches!(
+                get_event(&mut ctx, 1, m).unwrap(),
+                DispatchOutcome::ReturnedR0(0x80004004)
+            ));
         });
         reset();
     }

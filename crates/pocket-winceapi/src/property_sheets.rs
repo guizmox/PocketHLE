@@ -845,154 +845,7 @@ fn procedure(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     let phase = f.phase(ctx)?;
     if !f.fresh {
-        return match phase {
-            10 => begin_active(ctx, &f, token),
-            11 => {
-                if notification_result(ctx, &f)? != 0 {
-                    finish_proc(ctx, f, 1)
-                } else {
-                    next_action(ctx, f, token)
-                }
-            }
-            12 => {
-                if ctx.cpu.read_reg(ArmReg::R0)? == 0 {
-                    // A veto must terminate the opening transaction rather than
-                    // strand an empty modal window and its disabled owner.
-                    return close(ctx, f, token, u32::MAX);
-                }
-                let id = f.get(ctx, 8)?;
-                create_dialog(ctx, &f, token, id)
-            }
-            13 => {
-                let page_hwnd = ctx.cpu.read_reg(ArmReg::R0)?;
-                if page_hwnd == 0 {
-                    return Err(KernelError::Dispatch(
-                        "Property page creation failed".into(),
-                    ));
-                }
-                let id = f.get(ctx, 8)?;
-                ctx.kernel
-                    .property_sheets
-                    .pages
-                    .get_mut(&id)
-                    .ok_or_else(|| {
-                        KernelError::Dispatch(
-                            "Property page destroyed during initialization".into(),
-                        )
-                    })?
-                    .hwnd = page_hwnd;
-                let root =
-                    ctx.kernel.controls.panel(hwnd).cloned().ok_or_else(|| {
-                        KernelError::Dispatch("Property sheet panel missing".into())
-                    })?;
-                ctx.kernel
-                    .window_styles
-                    .entry(page_hwnd)
-                    .and_modify(|s| s.0 = (s.0 & !0x80c00000) | 0x50000400);
-                let origin = if ctx.kernel.embedded_dialog_parent(page_hwnd).is_some() {
-                    root.client_origin()
-                } else {
-                    (0, 0)
-                };
-                let bounds = if let Some(p) = ctx.kernel.controls.panel_mut(page_hwnd) {
-                    p.caption = None;
-                    p.caption_height = Some(0);
-                    p.x = root.x.saturating_add(12).saturating_sub(origin.0);
-                    p.y = root.y.saturating_add(48).saturating_sub(origin.1);
-                    p.w = (root.w - 24).max(1);
-                    p.h = (root.h - 108).max(1);
-                    Some((p.x, p.y, p.w, p.h))
-                } else {
-                    None
-                };
-                if let Some(bounds) = bounds {
-                    ctx.kernel.window_rects.insert(page_hwnd, bounds);
-                }
-                show_active(ctx, token)?;
-                notify(ctx, &f, 14, id, PSN_SETACTIVE, 0)
-            }
-            14 => {
-                if notification_result(ctx, &f)? == u32::MAX {
-                    let old = f.get(ctx, 6)? as usize;
-                    let s = ctx.kernel.property_sheets.sheets.get_mut(&token).unwrap();
-                    if old < s.pages.len() {
-                        s.selected = old;
-                    }
-                    show_active(ctx, token)?;
-                }
-                finish_proc(ctx, f, 0)
-            }
-            20 => {
-                if notification_result(ctx, &f)? != 0 {
-                    finish_proc(ctx, f, 1)
-                } else {
-                    f.set(ctx, 3, 4)?;
-                    f.set(ctx, 5, 0)?;
-                    next_action(ctx, f, token)
-                }
-            }
-            21 => {
-                let result = notification_result(ctx, &f)?;
-                if f.get(ctx, 3)? != 4 && result != 0 {
-                    if result == 1 {
-                        let index = f.get(ctx, 5)?.saturating_sub(1) as usize;
-                        ctx.kernel
-                            .property_sheets
-                            .sheets
-                            .get_mut(&token)
-                            .unwrap()
-                            .selected = index;
-                        show_active(ctx, token)?;
-                    }
-                    finish_proc(ctx, f, 0)
-                } else {
-                    next_action(ctx, f, token)
-                }
-            }
-            22 => {
-                let value = notification_result(ctx, &f)?;
-                if value == u32::MAX {
-                    return finish_proc(ctx, f, 0);
-                }
-                if f.get(ctx, 3)? == 2 {
-                    if value != 0 {
-                        return finish_proc(ctx, f, 0);
-                    }
-                    return close(ctx, f, token, 1);
-                }
-                let s = ctx.kernel.property_sheets.sheets[&token].clone();
-                let target = if value == 0 {
-                    f.get(ctx, 4)? as usize
-                } else {
-                    s.pages
-                        .iter()
-                        .position(|id| ctx.kernel.property_sheets.pages[id].template == value)
-                        .unwrap_or(s.selected)
-                };
-                f.set(ctx, 3, 1)?;
-                f.set(ctx, 4, target as u32)?;
-                next_action(ctx, f, token)
-            }
-            29 => {
-                let result = ctx.kernel.property_sheets.sheets[&token]
-                    .result
-                    .unwrap_or(2);
-                f.call_service(ctx, 30, "EndDialog", &[hwnd, result])
-            }
-            30 => finish_proc(ctx, f, 0),
-            50 => {
-                let result = ctx.cpu.read_reg(ArmReg::R0)?;
-                finish_proc(ctx, f, result)
-            }
-            41 => {
-                let id = f.get(ctx, 8)?;
-                free_page(ctx, id)?;
-                release_next(ctx, f, token)
-            }
-            _ => Err(KernelError::Dispatch(
-                "Invalid property sheet continuation".into(),
-            )),
-        };
+        return resume_procedure(ctx, f, token, hwnd, phase);
     }
     f.set(
         ctx,
@@ -1000,42 +853,7 @@ fn procedure(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         ctx.kernel.property_sheets.sheets[&token].selected as u32,
     )?;
     if msg == 0x110 {
-        let callback = {
-            let s = ctx.kernel.property_sheets.sheets.get_mut(&token).unwrap();
-            s.hwnd = hwnd;
-            s.callback
-        };
-        let tab = ctx.kernel.controls.by_id(hwnd, TAB).map_or(0, |c| c.hwnd);
-        ctx.kernel
-            .property_sheets
-            .sheets
-            .get_mut(&token)
-            .unwrap()
-            .tab = tab;
-        let titles = ctx.kernel.property_sheets.sheets[&token]
-            .pages
-            .iter()
-            .map(|id| ctx.kernel.property_sheets.pages[id].title.clone())
-            .collect::<Vec<_>>();
-        if let Some(c) = ctx.kernel.controls.get_mut(tab) {
-            c.tab.items = titles
-                .into_iter()
-                .enumerate()
-                .map(|(i, title)| pocket_kernel::controls::TabItem {
-                    text: if title.is_empty() {
-                        format!("Page {}", i + 1)
-                    } else {
-                        title
-                    },
-                    image: -1,
-                    ..Default::default()
-                })
-                .collect();
-        }
-        if callback != 0 {
-            return f.call_args(ctx, 10, callback, &[hwnd, 1, 0]);
-        }
-        return begin_active(ctx, &f, token);
+        return initialize_sheet(ctx, f, token, hwnd);
     }
     if msg == 2 {
         ctx.kernel
@@ -1051,6 +869,252 @@ fn procedure(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if ctx.kernel.property_sheets.sheets[&token].result.is_some() && !matches!(msg, 0x474 | 0x476) {
         return f.finish(ctx, 0);
     }
+    sheet_message(ctx, f, token, hwnd, msg, wp, lp)
+}
+
+fn resume_procedure(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    token: u32,
+    hwnd: u32,
+    phase: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    match phase {
+        10 => begin_active(ctx, &f, token),
+        11 => {
+            if notification_result(ctx, &f)? != 0 {
+                finish_proc(ctx, f, 1)
+            } else {
+                next_action(ctx, f, token)
+            }
+        }
+        12 => {
+            if ctx.cpu.read_reg(ArmReg::R0)? == 0 {
+                // A veto must terminate the opening transaction rather than
+                // strand an empty modal window and its disabled owner.
+                return close(ctx, f, token, u32::MAX);
+            }
+            let id = f.get(ctx, 8)?;
+            create_dialog(ctx, &f, token, id)
+        }
+        13 => {
+            let page_hwnd = ctx.cpu.read_reg(ArmReg::R0)?;
+            if page_hwnd == 0 {
+                return Err(KernelError::Dispatch(
+                    "Property page creation failed".into(),
+                ));
+            }
+            let id = f.get(ctx, 8)?;
+            ctx.kernel
+                .property_sheets
+                .pages
+                .get_mut(&id)
+                .ok_or_else(|| {
+                    KernelError::Dispatch("Property page destroyed during initialization".into())
+                })?
+                .hwnd = page_hwnd;
+            let root = ctx
+                .kernel
+                .controls
+                .panel(hwnd)
+                .cloned()
+                .ok_or_else(|| KernelError::Dispatch("Property sheet panel missing".into()))?;
+            ctx.kernel
+                .window_styles
+                .entry(page_hwnd)
+                .and_modify(|s| s.0 = (s.0 & !0x80c00000) | 0x50000400);
+            let origin = if ctx.kernel.embedded_dialog_parent(page_hwnd).is_some() {
+                root.client_origin()
+            } else {
+                (0, 0)
+            };
+            let bounds = if let Some(p) = ctx.kernel.controls.panel_mut(page_hwnd) {
+                p.caption = None;
+                p.caption_height = Some(0);
+                p.x = root.x.saturating_add(12).saturating_sub(origin.0);
+                p.y = root.y.saturating_add(48).saturating_sub(origin.1);
+                p.w = (root.w - 24).max(1);
+                p.h = (root.h - 108).max(1);
+                Some((p.x, p.y, p.w, p.h))
+            } else {
+                None
+            };
+            if let Some(bounds) = bounds {
+                ctx.kernel.window_rects.insert(page_hwnd, bounds);
+            }
+            show_active(ctx, token)?;
+            notify(ctx, &f, 14, id, PSN_SETACTIVE, 0)
+        }
+        14 => {
+            if notification_result(ctx, &f)? == u32::MAX {
+                let old = f.get(ctx, 6)? as usize;
+                let s = ctx.kernel.property_sheets.sheets.get_mut(&token).unwrap();
+                if old < s.pages.len() {
+                    s.selected = old;
+                }
+                show_active(ctx, token)?;
+            }
+            finish_proc(ctx, f, 0)
+        }
+        20 => {
+            if notification_result(ctx, &f)? != 0 {
+                finish_proc(ctx, f, 1)
+            } else {
+                f.set(ctx, 3, 4)?;
+                f.set(ctx, 5, 0)?;
+                next_action(ctx, f, token)
+            }
+        }
+        21 => {
+            let result = notification_result(ctx, &f)?;
+            if f.get(ctx, 3)? != 4 && result != 0 {
+                if result == 1 {
+                    let index = f.get(ctx, 5)?.saturating_sub(1) as usize;
+                    ctx.kernel
+                        .property_sheets
+                        .sheets
+                        .get_mut(&token)
+                        .unwrap()
+                        .selected = index;
+                    show_active(ctx, token)?;
+                }
+                finish_proc(ctx, f, 0)
+            } else {
+                next_action(ctx, f, token)
+            }
+        }
+        22 => {
+            let value = notification_result(ctx, &f)?;
+            if value == u32::MAX {
+                return finish_proc(ctx, f, 0);
+            }
+            if f.get(ctx, 3)? == 2 {
+                if value != 0 {
+                    return finish_proc(ctx, f, 0);
+                }
+                return close(ctx, f, token, 1);
+            }
+            let s = ctx.kernel.property_sheets.sheets[&token].clone();
+            let target = if value == 0 {
+                f.get(ctx, 4)? as usize
+            } else {
+                s.pages
+                    .iter()
+                    .position(|id| ctx.kernel.property_sheets.pages[id].template == value)
+                    .unwrap_or(s.selected)
+            };
+            f.set(ctx, 3, 1)?;
+            f.set(ctx, 4, target as u32)?;
+            next_action(ctx, f, token)
+        }
+        29 => {
+            let result = ctx.kernel.property_sheets.sheets[&token]
+                .result
+                .unwrap_or(2);
+            f.call_service(ctx, 30, "EndDialog", &[hwnd, result])
+        }
+        30 => finish_proc(ctx, f, 0),
+        50 => {
+            let result = ctx.cpu.read_reg(ArmReg::R0)?;
+            finish_proc(ctx, f, result)
+        }
+        41 => {
+            let id = f.get(ctx, 8)?;
+            free_page(ctx, id)?;
+            release_next(ctx, f, token)
+        }
+        _ => Err(KernelError::Dispatch(
+            "Invalid property sheet continuation".into(),
+        )),
+    }
+}
+
+fn initialize_sheet(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    token: u32,
+    hwnd: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    let callback = {
+        let s = ctx.kernel.property_sheets.sheets.get_mut(&token).unwrap();
+        s.hwnd = hwnd;
+        s.callback
+    };
+    let tab = ctx.kernel.controls.by_id(hwnd, TAB).map_or(0, |c| c.hwnd);
+    ctx.kernel
+        .property_sheets
+        .sheets
+        .get_mut(&token)
+        .unwrap()
+        .tab = tab;
+    let titles = ctx.kernel.property_sheets.sheets[&token]
+        .pages
+        .iter()
+        .map(|id| ctx.kernel.property_sheets.pages[id].title.clone())
+        .collect::<Vec<_>>();
+    if let Some(c) = ctx.kernel.controls.get_mut(tab) {
+        c.tab.items = titles
+            .into_iter()
+            .enumerate()
+            .map(|(i, title)| pocket_kernel::controls::TabItem {
+                text: if title.is_empty() {
+                    format!("Page {}", i + 1)
+                } else {
+                    title
+                },
+                image: -1,
+                ..Default::default()
+            })
+            .collect();
+    }
+    if callback != 0 {
+        return f.call_args(ctx, 10, callback, &[hwnd, 1, 0]);
+    }
+    begin_active(ctx, &f, token)
+}
+
+// PSM_PRESSBUTTON uses zero-based button indices, WM_COMMAND uses IDs.
+fn sheet_command(msg: u32, wp: u32) -> u32 {
+    if msg == 0x471 {
+        match wp {
+            0 => BACK,
+            1 => NEXT,
+            2 => FINISH,
+            3 => 1,
+            4 => APPLY,
+            5 => 2,
+            6 => 9,
+            _ => 0,
+        }
+    } else {
+        wp & 0xffff
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    #[test]
+    fn command_ids_and_button_indices_use_distinct_encodings() {
+        for (i, id) in [BACK, NEXT, FINISH, 1, APPLY, 2, 9, 0]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(sheet_command(0x471, i as u32), id);
+            assert_eq!(sheet_command(0x111, 0xabcd_0000 | id), id);
+        }
+    }
+}
+
+fn sheet_message(
+    ctx: &mut CallCtx<'_>,
+    f: Frame,
+    token: u32,
+    hwnd: u32,
+    msg: u32,
+    wp: u32,
+    lp: u32,
+) -> Result<DispatchOutcome, KernelError> {
     let current = active(ctx, token).unwrap_or(0);
     let selected = ctx.kernel.property_sheets.sheets[&token].selected;
     let mut action = None;
@@ -1080,20 +1144,7 @@ fn procedure(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         }
     }
     if msg == 0x111 || msg == 0x471 {
-        let id = if msg == 0x471 {
-            match wp {
-                0 => BACK,
-                1 => NEXT,
-                2 => FINISH,
-                3 => 1,
-                4 => APPLY,
-                5 => 2,
-                6 => 9,
-                _ => 0,
-            }
-        } else {
-            wp & 0xffff
-        };
+        let id = sheet_command(msg, wp);
         match id {
             1 => action = Some((2, 0)),
             APPLY => action = Some((3, 0)),

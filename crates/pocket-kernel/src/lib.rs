@@ -62,6 +62,7 @@ pub mod fibers;
 pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
+mod initial_state;
 pub mod keyboard_hook;
 mod process_mapping;
 pub mod property_sheets;
@@ -5152,11 +5153,7 @@ impl Process {
         }
         cpu.map_region(HEAP_BASE, HEAP_SIZE, heap_prot)?;
         let mut heap = if let Some((_, _, heap_base)) = private_layout {
-            let heap_size = rom_data_start
-                .unwrap_or(0x0200_0000)
-                .checked_sub(heap_base)
-                .filter(|&size| size != 0 && size & 0xfff == 0)
-                .ok_or_else(|| KernelError::Loader("CE process stack overlaps ROM data".into()))?;
+            let heap_size = initial_state::private_heap_size(heap_base, rom_data_start)?;
             cpu.map_region(heap_base, heap_size, heap_prot)?;
             let mut heap = Heap::new(heap_base, heap_size);
             heap.add_region(HEAP_BASE, HEAP_SIZE);
@@ -5172,35 +5169,7 @@ impl Process {
         heap.retain_resident(stack_base - 0x2000, stack_size + 0x2000);
         heap.retain_resident(THUNK_REGION_BASE, thunk_size);
 
-        // 4b. Publish the Windows CE process entry arguments.
-        //
-        // Unlike desktop Win32 — where the loader jumps to a
-        // parameterless entry thunk and the CRT calls
-        // `GetCommandLine` itself — the Windows CE loader invokes the
-        // EXE entry point *with the four WinMain arguments already in
-        // r0-r3*:
-        //
-        //     WinMainCRTStartup(HINSTANCE hInstance, HINSTANCE hPrev,
-        //                       LPWSTR lpCmdLine, int nCmdShow)
-        //
-        // (see cegcc / mingw32ce `src/mingw/crt3.c`, the CE flavour of
-        // mingw's `crt1.c`). CE always hands over a valid pointer for
-        // `lpCmdLine` — an empty `L""` when the app was launched
-        // without arguments, never NULL.
-        //
-        // Leaving r0-r3 at zero makes every game whose entry point
-        // forwards its arguments straight into `WinMain` crash on the
-        // first `wcslen(lpCmdLine)` or `hInstance` resource lookup.
-        // Sonic Unleashed does exactly that twelve API calls into its
-        // startup, which is why its frame counter never left zero.
-        let cmd_line_va = heap.alloc(4).unwrap_or(0);
-        if cmd_line_va != 0 {
-            cpu.write_mem(cmd_line_va, &[0u8; 4])?;
-        }
-        cpu.write_reg(ArmReg::R0, PROCESS_INSTANCE_HANDLE)?;
-        cpu.write_reg(ArmReg::R1, 0)?;
-        cpu.write_reg(ArmReg::R2, cmd_line_va)?;
-        cpu.write_reg(ArmReg::R3, SW_SHOWNORMAL)?;
+        process_mapping::publish_entry_arguments(cpu, &mut heap)?;
 
         process_mapping::map_ce_pages(cpu)?;
 
@@ -5230,63 +5199,23 @@ impl Process {
             thunk_by_va,
             stack_top,
             stack_size,
-            state: KernelState {
-                com: Default::default(),
-                console: Default::default(),
-                device_settings: Default::default(),
-                system_sounds: Default::default(),
-                control_panel: None,
-                timed_send: Default::default(),
+            state: initial_state::InitialState {
                 fibers: fibers::State {
                     default_stack_size: stack_size,
                     ..Default::default()
                 },
-                ce_runtime: Default::default(),
-                ce_version: None,
-                shell_registration: Default::default(),
                 heap,
-                vfs: vfs::Vfs::new(),
-                internet: internet::State::default(),
-                module_path: DEFAULT_MODULE_PATH.to_string(),
-                process_launch_enabled: false,
-                pending_process_launch: None,
-                suspended_process_launch: None,
-                scheduled_process_launches: Default::default(),
-                command_line_cache: None,
-                command_line: None,
-                process_launch_results: HashMap::new(),
-                child_processes: HashMap::new(),
-                next_process_id: 1,
-                process_exit_code: None,
-                memory_division: None,
                 main_thread: MainThreadState {
                     stack_region: Some((stack_base - 0x2000, stack_size + 0x2000)),
                     ..MainThreadState::default()
                 },
-                object_handles: handles::HandleTable::default(),
-                crypto: Default::default(),
-                cedb: Default::default(),
                 mapped_views,
-                msxml: Default::default(),
-                random_seed: 0x1234_abcd,
-                framebuffer: framebuffer::deferred::DeferredFramebuffer::default(),
-                gdi: GdiState::new(),
                 resources,
                 image_base: img_base,
                 image_size: img_size,
                 image_entry: img_entry,
                 dynamic_exports,
                 image_imports,
-                gles_local_ordinals: HashMap::new(),
-                runtime_thunks: HashMap::new(),
-                module_attach_frames: Vec::new(),
-                static_module_roots: Vec::new(),
-                disabled_dll_thread_notifications: std::collections::BTreeSet::new(),
-                dll_notification_frame: None,
-                next_module_handle: 0x1000_0001,
-                modules: Vec::new(),
-                next_module_base: MODULE_REGION_BASE,
-                free_module_bases: Vec::new(),
                 image_metadata: image_metadata::State {
                     high_resolution_aware,
                     process_version: (u32::from(subsystem_version.0) << 16)
@@ -5298,172 +5227,9 @@ impl Process {
                     ..Default::default()
                 },
                 module_search_dirs,
-                fb_mapped: false,
-                guest_fb_pitch: 0,
-                direct_fb_frames: 0,
-                pending_gapi_copy: false,
-                gx_readback_scratch: Vec::new(),
-                gx_previous_readback: Vec::new(),
-                gx_layout_scratch: Vec::new(),
-                gapi_column_major: false,
-                mem_op_scratch: Vec::new(),
-                mem_op_scratch_b: Vec::new(),
-                bit_blt_src_scratch: Vec::new(),
-                dib_sync_scratch: Vec::new(),
-                dib_decode_scratch: Vec::new(),
-                gx_last_pushed_counter: 0,
-                local_document: None,
-                gx_suspended: false,
-                gx_input_open: false,
-                all_keys: false,
-                hardware_keyboard_disabled: false,
-                gx_draw_active: false,
-                gx_draw_thread: 0,
-                gx_explicit_present: false,
-                gx_guest_signature: None,
-                gles_strings: HashMap::new(),
-                synthetic_message_count: 0,
-                synthetic_message_budget: 240,
-                synthetic_peek_paint_yield: Default::default(),
-                peek_idle_observed: false,
-                wnd_proc: 0,
-                window_class_procs: HashMap::new(),
-                window_background: None,
-                window_background_erase_pending: false,
-                pending_create: None,
-                find_handles: HashMap::new(),
-                next_find_handle: 0,
-                pending_startup: std::collections::VecDeque::new(),
                 registry: crate::registry::Registry::with_device_defaults(),
-                window_procs: HashMap::new(),
-                previous_window_adapters: Default::default(),
-                window_userdata: HashMap::new(),
-                window_classes: HashMap::new(),
-                window_titles: HashMap::new(),
-                window_class_controls: HashMap::new(),
-                control_class_prototypes: HashMap::new(),
-                window_styles: HashMap::new(),
-                window_parents: HashMap::new(),
-                window_threads: HashMap::new(),
-                window_input_contexts: HashMap::new(),
-                input_contexts: std::collections::BTreeMap::new(),
-                paint_regions: HashMap::new(),
-                window_rects: HashMap::new(),
-                window_dcs: HashMap::new(),
-                window_visibility: HashMap::new(),
-                window_user_data: 0,
-                timers: HashMap::new(),
-                synthetic_paint_next_ms: 0,
-                synthetic_create_sent: false,
-                synthetic_size_sent: false,
-                create_frame: None,
-                create_frame_hwnd: 0,
-                create_frame_stack: Vec::new(),
-                window_create_scratch: HashMap::new(),
-                create_stage: CreateStage::Idle,
-                dialog_frame: None,
-                dialog_frame_hwnd: 0,
-                active_window: 0,
-                window_ids: HashMap::new(),
-                serial_ports: HashMap::new(),
-                scroll_info: HashMap::new(),
-                window_extra: HashMap::new(),
-                dialog_default_frames: Vec::new(),
-                dialog_frame_stack: Vec::new(),
-                parked_dialog_callbacks: HashMap::new(),
-                window_destroy_frames: Vec::new(),
-                control_notify_frames: Vec::new(),
-                gesture_frames: Vec::new(),
-                dialog_key_frames: Vec::new(),
-                accelerator_frames: Vec::new(),
-                shell_status: None,
-                message_frames: Default::default(),
-                notify_message_frames: Default::default(),
-                status_bar: None,
-                clipboard: clipboard::Clipboard::default(),
-                window_aux: window_aux::WindowAux::default(),
-                property_sheets: property_sheets::State::default(),
-                controls: Default::default(),
-                modal: None,
-                shell_keyboard: shell_keyboard::ShellKeyboard::default(),
-                message_box_spins: 0,
-                outbound_sms: None,
-                modal_dialog: None,
-                pending_input: VecDeque::new(),
-                stylus_stick: Default::default(),
-                touch_steering: Default::default(),
-                virtual_tilt_axes: None,
-                accelerometer_to_arrows: false,
-                gapi_keys_queried: false,
-                pocketpc_version: None,
-                pocketpc_processor: None,
-                gapi_action_key: gapi::VK_A,
-                pending_message: None,
-                threads: Vec::new(),
-                events: Default::default(),
-                semaphores: Default::default(),
-                mutexes: Default::default(),
-                current_thread: 0,
-                thread_last_errors: HashMap::new(),
-                thread_proc_permissions: HashMap::new(),
-                legacy_winsock: Default::default(),
-                ipv4: Default::default(),
-                local_streams: None,
-                dock_link: Default::default(),
-                notification_icons: HashMap::new(),
-                winsock_last_errors: HashMap::new(),
-                crt_new_handler: 0,
-                crt_new_mode: 0,
-                cpp_new_handler: 0,
-                worker_schedule_cursor: 0,
-                worker_round_seen: Vec::new(),
-                worker_preempt_after_ms: 0,
-                wait_deadlines: HashMap::new(),
-                wait_retry_delay: None,
-                guest_fpscr: std::collections::HashMap::new(),
-                guest_nonvolatile_vfp: Default::default(),
-                timer_period_requests: std::collections::BTreeMap::new(),
-                critical_sections: HashMap::new(),
-                pressed_keys: [false; 256],
-                async_keys: Default::default(),
-                held_keys: Vec::new(),
-                key_repeat_next_ms: None,
-                key_repeat_cursor: 0,
-                should_stop: false,
-                tls_slots_used: 0,
-                tls_owner: 0,
-                inline_kernel_ids: None,
-                thread_tls: HashMap::new(),
-                vector_iter_stack: Vec::new(),
-                qsort_frames: HashMap::new(),
-                strtok_pos: 0,
-                security_cookie: 0,
-                audio: AudioEngine::new(),
-                wave_out_format: GuestFormat::default(),
-                multimedia_timer_joins: Default::default(),
-                multimedia_timers: Default::default(),
-                wave_out: Default::default(),
-                hss: Default::default(),
-                gz_files: Default::default(),
-                zlib_streams: Default::default(),
-                crt_pushback: HashMap::new(),
-                crt_stream_errors: Default::default(),
-                crt_stream_eof: Default::default(),
-                sdl: Default::default(),
-                posted_messages: Default::default(),
-                msg_queues: HashMap::new(),
-                next_msg_queue_handle: 0xDEAD_E500,
-                registry_notifications: Default::default(),
-                power_notifications: Default::default(),
-                device_notification_queues: Default::default(),
-                next_device_notification: 0xda80_0000,
-                battery_alerts: Default::default(),
-                menus: HashMap::new(),
-                menu_items: HashMap::new(),
-                window_menus: HashMap::new(),
-                next_menu_handle: 0xDEAD_2000,
-                sub_menus: HashMap::new(),
-            },
+            }
+            .build(),
         };
         // Seed SH_CURTHREAD and SH_CURPROC through the same path used on
         // thread switches, including before the first guest instruction.

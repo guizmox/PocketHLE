@@ -1513,45 +1513,8 @@ pub(super) fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     {
         return list_view_context_menu(ctx);
     }
-    if ctx.kernel.supports_context_menus() {
-        if matches!(message, 0x205 | 0xa5)
-            && !ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .is_some_and(|c| c.class == ControlClass::ListView)
-        {
-            let point = ctx.arg_u32(3)?;
-            let screen = if message == 0xa5 {
-                point
-            } else {
-                mouse_screen_lparam(ctx.kernel, hwnd, point)
-            };
-            ctx.cpu.write_reg(ArmReg::R1, 0x7b)?;
-            ctx.cpu.write_reg(ArmReg::R2, hwnd)?;
-            ctx.cpu.write_reg(ArmReg::R3, screen)?;
-            return send_message_w(ctx);
-        }
-        if message == 0x7b {
-            let parent = ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .map(|c| c.parent)
-                .or_else(|| {
-                    ctx.kernel
-                        .window_styles
-                        .get(&hwnd)
-                        .filter(|s| s.0 & 0x40000000 != 0)
-                        .and_then(|_| ctx.kernel.window_parents.get(&hwnd).copied())
-                })
-                .filter(|h| *h != 0 && *h != hwnd);
-            if let Some(parent) = parent {
-                ctx.cpu.write_reg(ArmReg::R0, parent)?;
-                return send_message_w(ctx);
-            }
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
+    if let Some(outcome) = default_context_menu(ctx, hwnd, message)? {
+        return Ok(outcome);
     }
     if let Some(outcome) = classic_window::default_message(ctx, hwnd)? {
         return Ok(outcome);
@@ -1669,129 +1632,10 @@ pub(super) fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
         _ => {}
     }
     if ctx.arg_u32(1)? == WM_ERASEBKGND {
-        if ctx.kernel.controls.panel(hwnd).is_some() {
-            return control_color::paint(ctx, hwnd, true);
-        }
-        let requested_dc = ctx.arg_u32(2)?;
-        let dc = if requested_dc != 0 && ctx.kernel.gdi.dc(requested_dc).is_some() {
-            requested_dc
-        } else {
-            window_dc(ctx, hwnd)
-        };
-        let erased = if window_graphics::erase_scroll_region(ctx, hwnd, dc)? {
-            true
-        } else if dc == GDI_SCREEN_DC {
-            erase_window_background(ctx);
-            true
-        } else {
-            erase_child_background(ctx, hwnd, dc)?
-        };
-        return Ok(DispatchOutcome::ReturnedR0(u32::from(erased)));
+        return erase_background_message(ctx, hwnd);
     }
     if ctx.kernel.controls.get(hwnd).is_some() {
-        let message = ctx.arg_u32(1)?;
-        let wp = ctx.arg_u32(2)?;
-        let lp = ctx.arg_u32(3)?;
-        if message == WM_PAINT
-            && ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .is_some_and(|c| c.class == ControlClass::ListView)
-        {
-            return list_paint::paint(ctx, hwnd);
-        }
-        if message == WM_PAINT
-            && ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .is_some_and(|c| c.class == ControlClass::Button && c.style & 0xf == 0xb)
-        {
-            return paint_owner_draw(ctx, hwnd);
-        }
-        if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wp, lp, false)? {
-            return Ok(outcome);
-        }
-        if let Some(outcome) = updown::dispatch(ctx, hwnd, message, wp, lp, false)? {
-            return Ok(outcome);
-        }
-        let mutating = matches!(message, 0xc | 0x100 | 0x102 | 0xc2 | 0xc7 | 0x300..=0x304);
-        let before = mutating.then(|| ctx.kernel.controls.get(hwnd).unwrap().text.clone());
-        if message == WM_PAINT {
-            // A subclass forwarding WM_PAINT explicitly requests the
-            // standard toolbar renderer. Command-bar menu projections
-            // already own this control's presentation.
-            if is_toolbar && !ctx.kernel.gdi.shell_menus.bars.contains_key(&hwnd) {
-                let toolbar = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().toolbar;
-                if std::mem::take(&mut toolbar.native_paint) {
-                    ctx.kernel.framebuffer.mark_dirty();
-                }
-            }
-            return control_color::paint(ctx, hwnd, false);
-        }
-        if message == 0x1030
-            && ctx
-                .kernel
-                .controls
-                .get(hwnd)
-                .is_some_and(|c| c.class == ControlClass::ListView)
-        {
-            return list_sort::start(ctx, hwnd, wp, lp);
-        }
-        if let Some(outcome) = list_edit::dispatch(ctx, hwnd, message, wp)? {
-            return Ok(outcome);
-        }
-        if let Some(outcome) = list_paint::query_item(ctx, hwnd, message, wp, lp)? {
-            return Ok(outcome);
-        }
-        let result = control_message(ctx, hwnd, message, wp, lp)?;
-        if mutating || message == 0x14e {
-            choice_controls::sync_edit(ctx.kernel, hwnd);
-        }
-        if let Some(control) = ctx
-            .kernel
-            .controls
-            .get(hwnd)
-            .filter(|c| c.class == ControlClass::Edit || c.has_combo_edit())
-        {
-            if before
-                .as_ref()
-                .is_some_and(|before| control.text != *before)
-                || matches!(message, 0xb1 | 0x30)
-            {
-                let face = pocket_kernel::text::selected(&ctx.kernel.gdi, control.font);
-                ctx.kernel
-                    .controls
-                    .get_mut(hwnd)
-                    .unwrap()
-                    .edit_scroll_caret(face.as_ref());
-            }
-        }
-        let control = ctx.kernel.controls.get(hwnd).unwrap();
-        let notify = (control.class == ControlClass::Edit || control.has_combo_edit())
-            && ((message == 0xc && control.style & 4 == 0)
-                || before
-                    .as_ref()
-                    .is_some_and(|before| control.text != *before));
-        if notify {
-            let state = pocket_kernel::ControlNotifyFrame {
-                thread: ctx.kernel.current_thread,
-                thunk: ctx.thunk.thunk_va,
-                frame: GuestCallFrame {
-                    args: [hwnd, message, wp, lp],
-                    sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-                    lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-                },
-                parent: control.parent,
-                hwnd,
-                id: control.id,
-                result,
-                stage: 0,
-            };
-            return advance_control_notify(ctx, state);
-        }
-        return Ok(DispatchOutcome::ReturnedR0(result));
+        return default_control_message(ctx, hwnd, is_toolbar);
     }
     let _hwnd = ctx.arg_u32(0)?;
     let message = ctx.arg_u32(1)?;
@@ -1807,6 +1651,199 @@ pub(super) fn def_window_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
         }
         _ => Ok(DispatchOutcome::ReturnedR0(0)),
     }
+}
+
+fn default_context_menu(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    message: u32,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    if ctx.kernel.supports_context_menus() {
+        if matches!(message, 0x205 | 0xa5)
+            && !ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .is_some_and(|c| c.class == ControlClass::ListView)
+        {
+            let point = ctx.arg_u32(3)?;
+            let screen = if message == 0xa5 {
+                point
+            } else {
+                mouse_screen_lparam(ctx.kernel, hwnd, point)
+            };
+            ctx.cpu.write_reg(ArmReg::R1, 0x7b)?;
+            ctx.cpu.write_reg(ArmReg::R2, hwnd)?;
+            ctx.cpu.write_reg(ArmReg::R3, screen)?;
+            return send_message_w(ctx).map(Some);
+        }
+        if message == 0x7b {
+            let parent = ctx
+                .kernel
+                .controls
+                .get(hwnd)
+                .map(|c| c.parent)
+                .or_else(|| {
+                    ctx.kernel
+                        .window_styles
+                        .get(&hwnd)
+                        .filter(|s| s.0 & 0x40000000 != 0)
+                        .and_then(|_| ctx.kernel.window_parents.get(&hwnd).copied())
+                })
+                .filter(|h| *h != 0 && *h != hwnd);
+            if let Some(parent) = parent {
+                ctx.cpu.write_reg(ArmReg::R0, parent)?;
+                return send_message_w(ctx).map(Some);
+            }
+            return Ok(Some(DispatchOutcome::ReturnedR0(0)));
+        }
+    }
+
+    Ok(None)
+}
+fn erase_background_message(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    if ctx.kernel.controls.panel(hwnd).is_some() {
+        return control_color::paint(ctx, hwnd, true);
+    }
+    let requested_dc = ctx.arg_u32(2)?;
+    let dc = if requested_dc != 0 && ctx.kernel.gdi.dc(requested_dc).is_some() {
+        requested_dc
+    } else {
+        window_dc(ctx, hwnd)
+    };
+    let erased = if window_graphics::erase_scroll_region(ctx, hwnd, dc)? {
+        true
+    } else if dc == GDI_SCREEN_DC {
+        erase_window_background(ctx);
+        true
+    } else {
+        erase_child_background(ctx, hwnd, dc)?
+    };
+    Ok(DispatchOutcome::ReturnedR0(u32::from(erased)))
+}
+// A single-line WM_SETTEXT also notifies when the text is unchanged.
+// Selection and font changes only reposition the caret.
+fn edit_notification(message: u32, style: u32, changed: bool) -> bool {
+    changed || (message == 0xc && style & 4 == 0)
+}
+
+#[cfg(test)]
+mod edit_notification_tests {
+    use super::edit_notification;
+    #[test]
+    fn unchanged_text_only_notifies_on_single_line_settext() {
+        assert!(edit_notification(0xc, 0, false));
+        assert!(!edit_notification(0xc, 4, false));
+        assert!(edit_notification(0xc, 4, true));
+        assert!(!edit_notification(0xb1, 0, false));
+        assert!(!edit_notification(0x30, 0, false));
+        assert!(edit_notification(0x102, 0, true));
+    }
+}
+
+fn default_control_message(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    is_toolbar: bool,
+) -> Result<DispatchOutcome, KernelError> {
+    let message = ctx.arg_u32(1)?;
+    let wp = ctx.arg_u32(2)?;
+    let lp = ctx.arg_u32(3)?;
+    if message == WM_PAINT
+        && ctx
+            .kernel
+            .controls
+            .get(hwnd)
+            .is_some_and(|c| c.class == ControlClass::ListView)
+    {
+        return list_paint::paint(ctx, hwnd);
+    }
+    if message == WM_PAINT
+        && ctx
+            .kernel
+            .controls
+            .get(hwnd)
+            .is_some_and(|c| c.class == ControlClass::Button && c.style & 0xf == 0xb)
+    {
+        return paint_owner_draw(ctx, hwnd);
+    }
+    if let Some(outcome) = common_controls::dispatch(ctx, hwnd, message, wp, lp, false)? {
+        return Ok(outcome);
+    }
+    if let Some(outcome) = updown::dispatch(ctx, hwnd, message, wp, lp, false)? {
+        return Ok(outcome);
+    }
+    let mutating = matches!(message, 0xc | 0x100 | 0x102 | 0xc2 | 0xc7 | 0x300..=0x304);
+    let before = mutating.then(|| ctx.kernel.controls.get(hwnd).unwrap().text.clone());
+    if message == WM_PAINT {
+        // A subclass forwarding WM_PAINT explicitly requests the
+        // standard toolbar renderer. Command-bar menu projections
+        // already own this control's presentation.
+        if is_toolbar && !ctx.kernel.gdi.shell_menus.bars.contains_key(&hwnd) {
+            let toolbar = &mut ctx.kernel.controls.get_mut(hwnd).unwrap().toolbar;
+            if std::mem::take(&mut toolbar.native_paint) {
+                ctx.kernel.framebuffer.mark_dirty();
+            }
+        }
+        return control_color::paint(ctx, hwnd, false);
+    }
+    if message == 0x1030
+        && ctx
+            .kernel
+            .controls
+            .get(hwnd)
+            .is_some_and(|c| c.class == ControlClass::ListView)
+    {
+        return list_sort::start(ctx, hwnd, wp, lp);
+    }
+    if let Some(outcome) = list_edit::dispatch(ctx, hwnd, message, wp)? {
+        return Ok(outcome);
+    }
+    if let Some(outcome) = list_paint::query_item(ctx, hwnd, message, wp, lp)? {
+        return Ok(outcome);
+    }
+    let result = control_message(ctx, hwnd, message, wp, lp)?;
+    if mutating || message == 0x14e {
+        choice_controls::sync_edit(ctx.kernel, hwnd);
+    }
+
+    let control = ctx.kernel.controls.get(hwnd).unwrap();
+    let editable = control.class == ControlClass::Edit || control.has_combo_edit();
+    let changed = editable
+        && before
+            .as_ref()
+            .is_some_and(|before| control.text != *before);
+    let notify = editable && edit_notification(message, control.style, changed);
+    if editable && (changed || matches!(message, 0xb1 | 0x30)) {
+        let face = pocket_kernel::text::selected(&ctx.kernel.gdi, control.font);
+        ctx.kernel
+            .controls
+            .get_mut(hwnd)
+            .unwrap()
+            .edit_scroll_caret(face.as_ref());
+    }
+    if notify {
+        let control = ctx.kernel.controls.get(hwnd).unwrap();
+        let state = pocket_kernel::ControlNotifyFrame {
+            thread: ctx.kernel.current_thread,
+            thunk: ctx.thunk.thunk_va,
+            frame: GuestCallFrame {
+                args: [hwnd, message, wp, lp],
+                sp: ctx.cpu.read_reg(ArmReg::Sp)?,
+                lr: ctx.cpu.read_reg(ArmReg::Lr)?,
+            },
+            parent: control.parent,
+            hwnd,
+            id: control.id,
+            result,
+            stage: 0,
+        };
+        return advance_control_notify(ctx, state);
+    }
+    Ok(DispatchOutcome::ReturnedR0(result))
 }
 
 /// `DefDlgProcW(hwnd, msg, wParam, lParam)` default processing.
@@ -2370,17 +2407,69 @@ pub(super) fn message_window_proc(kernel: &KernelState, hwnd: u32) -> u32 {
         })
 }
 
+fn default_proc_export(kernel: &KernelState) -> u32 {
+    kernel
+        .dynamic_exports
+        .values()
+        .find_map(|exports| exports.get("DefWindowProcW").copied())
+        .unwrap_or(0)
+}
+
 pub(super) fn builtin_window_proc(kernel: &KernelState, hwnd: u32) -> Option<u32> {
     kernel.controls.get(hwnd)?;
     // Use a real mapped HLE entry point: MFC saves this value as its
     // superclass procedure and later invokes it via CallWindowProcW.
-    Some(
-        kernel
-            .dynamic_exports
-            .values()
-            .find_map(|exports| exports.get("DefWindowProcW").copied())
-            .unwrap_or(0),
-    )
+    Some(default_proc_export(kernel))
+}
+
+// SetWindowLongW must return exactly the procedure or user data that
+// GetWindowLongW would have read before the change, including explicit zero.
+fn window_long_proc(kernel: &KernelState, hwnd: u32) -> u32 {
+    kernel
+        .window_procs
+        .get(&hwnd)
+        .copied()
+        .or_else(|| {
+            kernel
+                .window_classes
+                .get(&hwnd)
+                .and_then(|class| window_class_info(kernel, class).map(|(procedure, _)| procedure))
+        })
+        .or_else(|| builtin_window_proc(kernel, hwnd))
+        .unwrap_or(kernel.wnd_proc)
+}
+fn window_long_userdata(kernel: &KernelState, hwnd: u32) -> u32 {
+    kernel
+        .window_userdata
+        .get(&hwnd)
+        .copied()
+        .unwrap_or(if hwnd == FAKE_HWND {
+            kernel.window_user_data
+        } else {
+            0
+        })
+}
+
+#[cfg(test)]
+mod window_long_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_zero_overrides_class_and_legacy_window_defaults() {
+        let mut k = pocket_kernel::test_support::fresh_kernel();
+        k.wnd_proc = 10;
+        k.window_user_data = 20;
+        assert_eq!(window_long_proc(&k, FAKE_HWND), 10);
+        assert_eq!(window_long_userdata(&k, FAKE_HWND), 20);
+        assert_eq!(window_long_userdata(&k, 42), 0);
+        k.window_classes.insert(FAKE_HWND, "Example".into());
+        k.window_class_procs.insert("EXAMPLE".into(), 30);
+        assert_eq!(window_long_proc(&k, FAKE_HWND), 30);
+        k.window_procs.insert(FAKE_HWND, 0);
+        k.window_userdata.insert(FAKE_HWND, 0);
+        assert_eq!(window_long_proc(&k, FAKE_HWND), 0);
+        assert_eq!(window_long_userdata(&k, FAKE_HWND), 0);
+    }
 }
 
 /// SetWindowLongW returns the previous value and retains per-HWND procedures,
@@ -2405,18 +2494,7 @@ pub(super) fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
             ctx.kernel.window_ids.insert(hwnd, new_long).unwrap_or(0)
         }
     } else if n_index == -4 {
-        let previous = ctx
-            .kernel
-            .window_procs
-            .get(&hwnd)
-            .copied()
-            .or_else(|| {
-                ctx.kernel.window_classes.get(&hwnd).and_then(|class| {
-                    window_class_info(ctx.kernel, class).map(|(procedure, _)| procedure)
-                })
-            })
-            .or_else(|| builtin_window_proc(ctx.kernel, hwnd))
-            .unwrap_or(ctx.kernel.wnd_proc);
+        let previous = window_long_proc(ctx.kernel, hwnd);
         log::debug!("SetWindowLongW(GWL_WNDPROC) hwnd=0x{hwnd:08x} WndProc=0x{new_long:08x} (previous=0x{previous:08x})");
         if hwnd == FAKE_HWND {
             ctx.kernel.wnd_proc = new_long;
@@ -2437,16 +2515,7 @@ pub(super) fn set_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
         }
         previous
     } else if n_index == -21 {
-        let previous =
-            ctx.kernel
-                .window_userdata
-                .get(&hwnd)
-                .copied()
-                .unwrap_or(if hwnd == FAKE_HWND {
-                    ctx.kernel.window_user_data
-                } else {
-                    0
-                });
+        let previous = window_long_userdata(ctx.kernel, hwnd);
         if hwnd == FAKE_HWND {
             ctx.kernel.window_user_data = new_long;
         }
@@ -2527,27 +2596,9 @@ pub(super) fn get_window_long_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
             .or_else(|| ctx.kernel.window_ids.get(&hwnd).copied())
             .unwrap_or(0)
     } else if n_index == -4 {
-        ctx.kernel
-            .window_procs
-            .get(&hwnd)
-            .copied()
-            .or_else(|| {
-                ctx.kernel.window_classes.get(&hwnd).and_then(|class| {
-                    window_class_info(ctx.kernel, class).map(|(procedure, _)| procedure)
-                })
-            })
-            .or_else(|| builtin_window_proc(ctx.kernel, hwnd))
-            .unwrap_or(ctx.kernel.wnd_proc)
+        window_long_proc(ctx.kernel, hwnd)
     } else if n_index == -21 {
-        ctx.kernel
-            .window_userdata
-            .get(&hwnd)
-            .copied()
-            .unwrap_or(if hwnd == FAKE_HWND {
-                ctx.kernel.window_user_data
-            } else {
-                0
-            })
+        window_long_userdata(ctx.kernel, hwnd)
     } else if n_index == -16 || n_index == -20 {
         if n_index == -16 {
             ctx.kernel
@@ -3061,11 +3112,7 @@ pub(crate) fn window_class_info(
             .iter()
             .find_map(|(name, control)| name.eq_ignore_ascii_case(class_name).then_some(*control))
     });
-    let builtin_proc = kernel
-        .dynamic_exports
-        .values()
-        .find_map(|exports| exports.get("DefWindowProcW").copied())
-        .unwrap_or(0);
+    let builtin_proc = default_proc_export(kernel);
     Some((wnd_proc.or_else(|| control.map(|_| builtin_proc))?, control))
 }
 

@@ -3507,19 +3507,109 @@ impl PocketLauncher {
         let Some((id, mut draft, mut display)) = self.game_settings_draft.take() else {
             return;
         };
-        let display_name = self
-            .library
-            .get(&id)
+        let game = self.library.get(&id);
+        let display_name = game
             .map(|g| g.display_name.clone())
             .unwrap_or_else(|| id.clone());
-        let is_gizmondo = self
-            .library
-            .get(&id)
-            .is_some_and(|game| is_gizmondo_game(game, self.library.root()));
-        let is_windows_ce = self.library.get(&id).is_some_and(GameEntry::is_windows_ce);
+        let is_gizmondo = game.is_some_and(|game| is_gizmondo_game(game, self.library.root()));
+        let is_windows_ce = game.is_some_and(GameEntry::is_windows_ce);
         let mut save_clicked = false;
         let mut cancel_clicked = false;
         ui.heading(format!("Settings: {display_name}"));
+
+        self.game_controls_grid(ui, &mut draft, is_gizmondo, is_windows_ce);
+        self.game_graphics_grid(
+            ui,
+            &id,
+            &mut draft,
+            &mut display,
+            is_gizmondo,
+            is_windows_ce,
+        );
+        ui.add_space(10.0);
+        ui.separator();
+
+        if !is_gizmondo {
+            Self::game_identity_grid(ui, &mut draft, is_windows_ce);
+        }
+
+        // Satellite libraries are not a setting — they are a fact about
+        // what got imported. Showing them here is how a user confirms
+        // that picking `solitare.exe` also brought `pegcards.dll` in,
+        // without having to go digging in the library directory.
+        let companions: Vec<String> = self
+            .library
+            .get(&id)
+            .map(pocket_library::analysis::support_libraries)
+            .unwrap_or_default();
+        if !companions.is_empty() {
+            ui.add_space(8.0);
+            ui.label(format!("Support libraries: {}", companions.join(", ")));
+        }
+
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if crate::controller_ui::button(ui, "Save").clicked() {
+                save_clicked = true;
+            }
+            if crate::controller_ui::button(ui, "Cancel").clicked() {
+                cancel_clicked = true;
+            }
+        });
+        if self.grid_launch_confirmation {
+            let mut open = true;
+            let mut start = false;
+            egui::Window::new("Configure Grid").open(&mut open).collapsible(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ui.ctx(), |ui| {
+                    crate::controller_ui::page_scope(ui, "grid_launch", |ui| {
+                        ui.label("L1 + R1 cycles grid sizes. L2 + R2 toggles editing. L3 + R3 clears the selected assignment. You can also use the controls below the game screen.");
+                        if crate::controller_ui::button(ui, "Start the game and configure the touch grid").clicked() {
+                            start = true;
+                        }
+                        if crate::controller_ui::button(ui, "Cancel").clicked() {
+                            self.grid_launch_confirmation = false;
+                        }
+                    });
+                });
+            self.grid_launch_confirmation &= open;
+            if start {
+                self.grid_launch_confirmation = false;
+                match self.library.update_settings(&id, draft.clone()) {
+                    Ok(()) => {
+                        if let Some(game) = self.library.get(&id).cloned() {
+                            self.live_grid_launch_id = Some(game.id.clone());
+                            self.spawn_run(&game);
+                        }
+                    }
+                    Err(error) => {
+                        self.status = format!("Could not save application settings: {error}");
+                        self.game_settings_draft = Some((id, draft, display));
+                    }
+                }
+                return;
+            }
+        }
+        if save_clicked {
+            self.save_game_options(id, draft, display);
+        } else if cancel_clicked {
+            self.stylus_editor = None;
+            self.screen = if self.running_game.is_some() {
+                Screen::Run
+            } else {
+                Screen::Library
+            };
+        } else {
+            self.game_settings_draft = Some((id, draft, display));
+        }
+    }
+
+    fn game_controls_grid(
+        &mut self,
+        ui: &mut egui::Ui,
+        draft: &mut GameSettings,
+        is_gizmondo: bool,
+        is_windows_ce: bool,
+    ) {
         ui.add_space(8.0);
         ui.separator();
         ui.heading("Controls");
@@ -3663,6 +3753,16 @@ impl PocketLauncher {
                     }
                 }
             });
+    }
+    fn game_graphics_grid(
+        &self,
+        ui: &mut egui::Ui,
+        id: &str,
+        draft: &mut GameSettings,
+        display: &mut Option<DisplayChoices>,
+        is_gizmondo: bool,
+        is_windows_ce: bool,
+    ) {
         ui.add_space(10.0);
         ui.separator();
         ui.heading("Graphics");
@@ -3682,7 +3782,7 @@ impl PocketLauncher {
                     }
                     ui.end_row();
                 } else {
-                    if let Some(game) = self.library.get(&id).filter(|_| !is_windows_ce) {
+                    if let Some(game) = self.library.get(id).filter(|_| !is_windows_ce) {
                         let choices = display.get_or_insert_with(|| DisplayChoices::for_game(game, self.library.root()));
                         compatibility_display(ui, *choices, &mut draft.screen);
                         ui.end_row();
@@ -3716,7 +3816,7 @@ impl PocketLauncher {
                         .on_hover_text("Caps completed GDI, GAPI, DirectDraw and OpenGL ES presentations, not video recording FPS. Intermediate updates may be coalesced. A cap does not speed up a slow game.");
                 });
                 ui.end_row();
-                let graphics = display.map(|choices| choices.graphics).unwrap_or_default();
+                let graphics = display.as_ref().map(|choices| choices.graphics).unwrap_or_default();
                 let show_gles = !is_gizmondo && (is_windows_ce || graphics.gles);
                 if show_gles {
                     ui.label("GPU compatibility profile");
@@ -3765,13 +3865,17 @@ impl PocketLauncher {
                     ui.end_row();
                 }
             });
+    }
+    fn game_identity_grid(ui: &mut egui::Ui, draft: &mut GameSettings, is_windows_ce: bool) {
+        fn row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+            ui.label(label);
+            crate::controller_ui::text_edit(ui, value, hint);
+            ui.end_row();
+        }
         ui.add_space(10.0);
         ui.separator();
-        if !is_gizmondo {
-            ui.add_space(10.0);
-            ui.separator();
-            ui.heading("Device Identity");
-            egui::Grid::new("game_settings_identity")
+        ui.heading("Device Identity");
+        egui::Grid::new("game_settings_identity")
                 .num_columns(2)
                 .spacing(Vec2::new(12.0, 8.0))
                 .show(ui, |ui| {
@@ -3803,101 +3907,17 @@ impl PocketLauncher {
                             .response.on_hover_text("Automatic uses the launch EXE and retained CAB minimum. Unknown targets use WM 6.x. Restart to apply.");
                     }
                     ui.end_row();
-                    ui.label("OEM model (readable text)");
-                    crate::controller_ui::text_edit(ui, &mut draft.pocketpc_oem_info, "Default device identity");
-                    ui.end_row();
-                    ui.label("Platform type (readable text)");
-                    crate::controller_ui::text_edit(ui, &mut draft.pocketpc_platform_type, "PocketPC");
-                    ui.end_row();
-                    ui.label("Random seed override (compatibility)");
-                    crate::controller_ui::text_edit(ui, &mut draft.pocketpc_random_seed, "Empty = normal randomness");
-                    ui.end_row();
+                    row(ui, "OEM model (readable text)", &mut draft.pocketpc_oem_info, "Default device identity");
+                    row(ui, "Platform type (readable text)", &mut draft.pocketpc_platform_type, "PocketPC");
+                    row(ui, "Random seed override (compatibility)", &mut draft.pocketpc_random_seed, "Empty = normal randomness");
                     ui.label("");
                     ui.add(egui::Label::new("Use to reproduce a legacy registration request. Decimal value; overrides every srand seed for this game. Not a hardware identity field. Leave empty for normal randomness.").wrap(true));
                     ui.end_row();
-                    ui.label("Owner name (PocketPC)");
-                    crate::controller_ui::text_edit(ui, &mut draft.pocketpc_owner_name, "Device default");
-                    ui.end_row();
-                    ui.label("Device name (Preset ID — ASCII)");
-                    crate::controller_ui::text_edit(ui, &mut draft.pocketpc_device_name, "Device default");
-                    ui.end_row();
-                    ui.label("Preset ID override (hexadecimal)");
-                    crate::controller_ui::text_edit(ui, &mut draft.pocketpc_preset_id, "Empty = use device name/default");
-                    ui.end_row();
-                    ui.label("PocketPC ID (Platform ID — hexadecimal)");
-                    crate::controller_ui::text_edit(ui, &mut draft.pocketpc_device_id, "Device default");
-                    ui.end_row();
+                    row(ui, "Owner name (PocketPC)", &mut draft.pocketpc_owner_name, "Device default");
+                    row(ui, "Device name (Preset ID — ASCII)", &mut draft.pocketpc_device_name, "Device default");
+                    row(ui, "Preset ID override (hexadecimal)", &mut draft.pocketpc_preset_id, "Empty = use device name/default");
+                    row(ui, "PocketPC ID (Platform ID — hexadecimal)", &mut draft.pocketpc_device_id, "Device default");
                 });
-        }
-
-        // Satellite libraries are not a setting — they are a fact about
-        // what got imported. Showing them here is how a user confirms
-        // that picking `solitare.exe` also brought `pegcards.dll` in,
-        // without having to go digging in the library directory.
-        let companions: Vec<String> = self
-            .library
-            .get(&id)
-            .map(pocket_library::analysis::support_libraries)
-            .unwrap_or_default();
-        if !companions.is_empty() {
-            ui.add_space(8.0);
-            ui.label(format!("Support libraries: {}", companions.join(", ")));
-        }
-
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if crate::controller_ui::button(ui, "Save").clicked() {
-                save_clicked = true;
-            }
-            if crate::controller_ui::button(ui, "Cancel").clicked() {
-                cancel_clicked = true;
-            }
-        });
-        if self.grid_launch_confirmation {
-            let mut open = true;
-            let mut start = false;
-            egui::Window::new("Configure Grid").open(&mut open).collapsible(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ui.ctx(), |ui| {
-                    crate::controller_ui::page_scope(ui, "grid_launch", |ui| {
-                        ui.label("L1 + R1 cycles grid sizes. L2 + R2 toggles editing. L3 + R3 clears the selected assignment. You can also use the controls below the game screen.");
-                        if crate::controller_ui::button(ui, "Start the game and configure the touch grid").clicked() {
-                            start = true;
-                        }
-                        if crate::controller_ui::button(ui, "Cancel").clicked() {
-                            self.grid_launch_confirmation = false;
-                        }
-                    });
-                });
-            self.grid_launch_confirmation &= open;
-            if start {
-                self.grid_launch_confirmation = false;
-                match self.library.update_settings(&id, draft.clone()) {
-                    Ok(()) => {
-                        if let Some(game) = self.library.get(&id).cloned() {
-                            self.live_grid_launch_id = Some(game.id.clone());
-                            self.spawn_run(&game);
-                        }
-                    }
-                    Err(error) => {
-                        self.status = format!("Could not save application settings: {error}");
-                        self.game_settings_draft = Some((id, draft, display));
-                    }
-                }
-                return;
-            }
-        }
-        if save_clicked {
-            self.save_game_options(id, draft, display);
-        } else if cancel_clicked {
-            self.stylus_editor = None;
-            self.screen = if self.running_game.is_some() {
-                Screen::Run
-            } else {
-                Screen::Library
-            };
-        } else {
-            self.game_settings_draft = Some((id, draft, display));
-        }
     }
 
     fn save_game_options(
@@ -6489,6 +6509,27 @@ fn compatibility_display(ui: &mut egui::Ui, display: DisplayChoices, screen: &mu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_identity_options_preserves_both_device_profiles() {
+        let ctx = egui::Context::default();
+        let original = GameSettings {
+            pocketpc_owner_name: "Test owner".into(),
+            pocketpc_random_seed: "123".into(),
+            pocketpc_preset_id: "00112233".into(),
+            ..Default::default()
+        };
+        let mut draft = original.clone();
+        for ce in [false, true, false] {
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                crate::controller_ui::begin_frame(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    PocketLauncher::game_identity_grid(ui, &mut draft, ce);
+                });
+            });
+            assert_eq!(draft, original);
+        }
+    }
 
     #[test]
     fn toolbar_targets_selection_after_worker_finishes() {

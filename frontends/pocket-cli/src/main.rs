@@ -657,27 +657,7 @@ fn cmd_run(
         println!("Tracing API calls to {} (JSON lines)", p.display());
     }
 
-    let ce_image = ce
-        .ce_root
-        .as_ref()
-        .map(|root| {
-            anyhow::ensure!(
-                rom_dir.is_none() && module_path.is_none(),
-                "CE images use their own filesystem and module path; --rom-dir/--module-path cannot override it"
-            );
-            let version = ce.ce_version.context("Choose --ce-version")?.version();
-            let image = std::sync::Arc::new(pocket_core::ce_image::WindowsCeImage::load(
-                root, version,
-            )?);
-            let executable = path.canonicalize()?;
-            anyhow::ensure!(
-                pocket_core::cab::plain_path_below(&image.filesystem, &executable, false),
-                "CE executable must be inside the selected filesystem"
-            );
-            emu.set_windows_ce_image(image.clone())?;
-            Ok::<_, anyhow::Error>(image)
-        })
-        .transpose()?;
+    let ce_launch = run_support::CeLaunch::prepare(&mut emu, ce, path, rom_dir, module_path)?;
 
     // Resolve `path` into the actual PE to load. For `.cab` / `.zip`
     // archives this auto-extracts into a temp dir held alive by
@@ -721,7 +701,7 @@ fn cmd_run(
     }
     emu.load_pe(&_launcher.exe)?;
     emu.set_programmable_gles(adreno200);
-    let gizmondo = ce_image.is_none()
+    let gizmondo = ce_launch.is_none()
         && (_launcher.native_screen.is_some()
             || image
                 .imports
@@ -740,7 +720,7 @@ fn cmd_run(
     if let Some((w, h)) = screen
         .or(_launcher.native_screen)
         .or_else(|| gizmondo.then_some(archive::GIZMONDO_SCREEN))
-        .or(ce_image.as_ref().map(|_| (640, 480)))
+        .or(ce_launch.as_ref().map(|_| (640, 480)))
     {
         emu.set_screen_size(w, h);
         println!("Emulated display set to {w}x{h}");
@@ -750,58 +730,11 @@ fn cmd_run(
             .with_context(|| format!("opening audio capture {}", path.display()))?;
         println!("Recording guest audio to {}", path.display());
     }
-    let message_budget = if let Some(image) = &ce_image {
-        let data = ce.ce_data.as_deref().context("Choose --ce-data")?;
-        image.configure_device(
-            &mut emu.process_mut().context("CE process missing")?.state,
-            data,
-        )?;
-        let executable = path.canonicalize()?;
-        let relative = executable.strip_prefix(&image.filesystem)?;
-        let guest = format!("\\{}", relative.to_string_lossy().replace('/', "\\"));
-        emu.set_module_path(&guest);
-        let directory = guest
-            .rsplit_once('\\')
-            .map(|(d, _)| format!("{d}\\"))
-            .unwrap_or_else(|| "\\".into());
-        emu.set_default_dir(&directory);
-        emu.set_startup_command_line(ce.app_args.as_deref().unwrap_or(""))?;
+    let message_budget = if let Some(launch) = &ce_launch {
+        launch.configure(&mut emu, ce)?;
         resolve_message_budget(message_budget)
     } else {
-        if let Some(dir) = rom_dir {
-            emu.mount_dir(rom_prefix, dir);
-            println!(
-                "Mounted host directory {} at guest prefix {:?}",
-                dir.display(),
-                rom_prefix
-            );
-        } else if let Some(dir) = _launcher.mount_dir.as_deref() {
-            emu.mount_dir(rom_prefix, dir);
-            println!(
-                "Auto-mounted extracted dir {} at guest prefix {:?}",
-                dir.display(),
-                rom_prefix
-            );
-        }
-        for (prefix, dir) in &_launcher.extra_mounts {
-            emu.mount_dir(prefix, dir);
-            println!(
-                "Auto-mounted extracted dir {} at guest prefix {:?}",
-                dir.display(),
-                prefix
-            );
-        }
-        if let Some(save_prefix) = &_launcher.save_prefix {
-            let save_dir = pocket_library::save_data::save_dir_for(
-                &pocket_library::default_library_root(),
-                &archive::save_id(path),
-            );
-            emu.mount_save_dir(save_prefix, &save_dir);
-            println!(
-                "Persistent save data: {} -> {save_prefix:?}",
-                save_dir.display()
-            );
-        }
+        run_support::mount_game(&mut emu, &_launcher, path, rom_dir, rom_prefix);
         let effective_module_path = module_path.or(_launcher.guest_exe_path.as_deref());
         let message_budget = resolve_message_budget(message_budget);
         println!("Synthetic message budget: {message_budget} (0 = unlimited)");
@@ -821,35 +754,7 @@ fn cmd_run(
         if let Some(args) = ce.app_args.as_deref() {
             emu.set_startup_command_line(args)?;
         }
-        // Replay the installer without overwriting an existing save location.
-        for entry in &_launcher.registry {
-            if entry.name.eq_ignore_ascii_case("SaveDir")
-                && emu
-                    .process()
-                    .is_some_and(|p| p.state.registry.value(&entry.key, &entry.name).is_some())
-            {
-                continue;
-            }
-            let value = if let Some(text) = entry.string.as_deref() {
-                pocket_core::kernel::registry::RegistryValue::Sz(text.to_string())
-            } else if let Some(number) = entry.dword {
-                pocket_core::kernel::registry::RegistryValue::Dword(number)
-            } else {
-                continue;
-            };
-            println!(
-                "Installed registry value {}\\{} from the cabinet's install script",
-                entry.key, entry.name
-            );
-            emu.set_registry_value(&entry.key, &entry.name, value);
-        }
-        if let Some((key, dir)) =
-            pocket_library::cab_defaults::missing_save_dir(&_launcher.registry)
-        {
-            if let Some(process) = emu.process_mut() {
-                process.state.registry.apply_cab_save_default(key, dir);
-            }
-        }
+        run_support::apply_registry(&mut emu, &_launcher);
         message_budget
     };
     emu.set_synthetic_message_budget(message_budget);
@@ -860,121 +765,15 @@ fn cmd_run(
             pocket_core::kernel::FB_WIDTH,
             pocket_core::kernel::FB_HEIGHT,
         ));
-    let mut scheduled: Vec<(u64, pocket_core::kernel::InputEvent)> = Vec::new();
-    for tap in taps {
-        let (at_frame, body) = split_frame_prefix(tap);
-        let (x, y) = body
-            .split_once(',')
-            .with_context(|| format!("invalid --tap {tap:?}; expected [FRAME:]X,Y"))?;
-        let x = x
-            .trim()
-            .parse::<u16>()
-            .with_context(|| format!("invalid tap x in {tap:?}"))?;
-        let y = y
-            .trim()
-            .parse::<u16>()
-            .with_context(|| format!("invalid tap y in {tap:?}"))?;
-        if x >= fb_w as u16 || y >= fb_h as u16 {
-            anyhow::bail!("tap {tap:?} is outside the {fb_w}x{fb_h} framebuffer");
-        }
-        let down = pocket_core::kernel::InputEvent::PointerDown { x, y };
-        let move_while_pressed = pocket_core::kernel::InputEvent::PointerMove { x, y };
-        let up = pocket_core::kernel::InputEvent::PointerUp { x, y };
-        match at_frame {
-            Some(f) => {
-                scheduled.push((f, down));
-                scheduled.push((f, move_while_pressed));
-                scheduled.push((f + hold_frames, up));
-                println!("Scheduled synthetic tap at ({x},{y}) for frame {f}");
-            }
-            None => {
-                if let Some(process) = emu.process_mut() {
-                    process.state.pending_input.push_back(down);
-                    process.state.pending_input.push_back(move_while_pressed);
-                    process.state.pending_input.push_back(up);
-                }
-                println!("Queued synthetic tap at ({x},{y})");
-            }
-        }
-    }
-    for key in keys {
-        let (at_frame, body) = split_frame_prefix(key);
-        let vk = parse_virtual_key(body)
-            .with_context(|| format!("invalid --key {key:?}; use enter, arrows, a/b/c, or 0xNN"))?;
-        let down = pocket_core::kernel::InputEvent::KeyDown { vk };
-        let up = pocket_core::kernel::InputEvent::KeyUp { vk };
-        match at_frame {
-            Some(f) => {
-                scheduled.push((f, down));
-                scheduled.push((f + hold_frames, up));
-                println!("Scheduled synthetic key {body} (VK 0x{vk:02x}) for frame {f}");
-            }
-            None => {
-                if let Some(process) = emu.process_mut() {
-                    process.state.pending_input.push_back(down);
-                    // Real hardware always follows a press with a
-                    // release; a game that latches on WM_KEYUP never
-                    // sees the input otherwise.
-                    process.state.pending_input.push_back(up);
-                }
-                println!("Queued synthetic key {body} (VK 0x{vk:02x})");
-            }
-        }
-    }
-    scheduled.sort_by_key(|(f, _)| *f);
-    if let Ok(position) = std::env::var("POCKETHLE_GPS_POSITION") {
-        let (lat, lon) = position
-            .split_once(',')
-            .context("POCKETHLE_GPS_POSITION expects latitude,longitude")?;
-        let service = emu
-            .process()
-            .context("loaded process")?
-            .state
-            .vfs
-            .gps_service();
-        service
-            .set_fixed_position(Some((lat.parse()?, lon.parse()?)))
-            .map_err(|e| anyhow::anyhow!("GPS position error {e}"))?;
-        service.set_allowed(true);
-    }
-    for spec in patches {
-        let (addr_str, hex_str) = spec
-            .split_once('=')
-            .with_context(|| format!("invalid --patch spec {spec:?}; expected ADDR=HEX"))?;
-        let addr_str = addr_str.trim_start_matches("0x");
-        let addr = u32::from_str_radix(addr_str, 16)
-            .with_context(|| format!("invalid hex address in --patch {spec:?}"))?;
-        let hex_str = hex_str.trim_start_matches("0x");
-        if hex_str.len() % 2 != 0 {
-            anyhow::bail!("invalid --patch hex bytes (odd length) in {spec:?}");
-        }
-        let mut bytes = Vec::with_capacity(hex_str.len() / 2);
-        for chunk in hex_str.as_bytes().chunks(2) {
-            let s = std::str::from_utf8(chunk).unwrap();
-            bytes.push(
-                u8::from_str_radix(s, 16)
-                    .with_context(|| format!("invalid hex byte {s:?} in --patch {spec:?}"))?,
-            );
-        }
-        emu.write_guest_memory(addr, &bytes)
-            .with_context(|| format!("applying --patch {spec:?}"))?;
-        println!("Patched {} bytes at guest VA 0x{:08x}", bytes.len(), addr);
-    }
-    install_register_traces(&mut emu)?;
-    for spec in watches {
-        let s = spec.trim_start_matches("0x");
-        let va = u32::from_str_radix(s, 16)
-            .with_context(|| format!("invalid hex VA in --watch {spec:?}"))?;
-        emu.add_code_hook(va)
-            .with_context(|| format!("installing --watch breakpoint at 0x{va:08x}"))?;
-        println!("Installed watch breakpoint at guest VA 0x{:08x}", va);
-    }
+    let scheduled = run_support::schedule(&mut emu, (fb_w, fb_h), taps, keys, hold_frames)?;
+    run_support::configure_diagnostics(&mut emu, patches, watches)?;
     println!(
         "Registered API handlers: {}",
         emu.dispatcher().registered_count()
     );
 
-    if let Some(image) = ce_image {
+    if let Some(launch) = ce_launch {
+        let image = launch.image;
         return session::run(
             emu,
             session::Config {
@@ -995,110 +794,18 @@ fn cmd_run(
         );
     }
 
-    let mut hooks: Vec<Box<dyn pocket_core::kernel::FrameHook>> = Vec::new();
-    if let Some(path) = std::env::var_os("POCKETHLE_INPUT_FILE") {
-        hooks.push(Box::new(LiveInputHook {
-            source: live_input::CommandFile::new(PathBuf::from(path)),
-            scheduled: ScheduledInputHook::new(Vec::new()),
-        }));
-    }
-    if !scheduled.is_empty() {
-        // Ahead of the frame dumper so an input scheduled for frame N
-        // is queued before the guest renders past it.
-        hooks.push(Box::new(ScheduledInputHook::new(scheduled)));
-    }
-    if max_frames > 0 && dump_frames_to.is_none() {
-        // `--max-frames` used to be honoured only by the frame dumper,
-        // so capping a run meant also paying for a PPM write per
-        // frame — 2.6 ms of it at 800x480, which is most of a frame
-        // budget and makes the cap useless for measuring anything.
-        hooks.push(Box::new(FrameLimitHook::new(max_frames)));
-    }
-    if let Some(dir) = dump_frames_to {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("creating frame dump dir {}", dir.display()))?;
-        let dir = dir.to_path_buf();
-        hooks.push(Box::new(DumpFrameHook::new(
-            dir,
-            max_frames,
-            dump_frame_stride,
-        )));
-        println!(
-            "Dumping framebuffer snapshots to {}",
-            dump_frames_to.unwrap().display()
-        );
-    }
-    if display {
-        #[cfg(feature = "display")]
-        {
-            hooks.push(Box::new(display_window::DisplayHook::new(fb_w, fb_h)?));
-            println!("Display window opened (close it to exit emulator).");
-        }
-        #[cfg(not(feature = "display"))]
-        {
-            anyhow::bail!(
-                "--display requires building pockethle with `--features display` (minifb)."
-            );
-        }
-    }
-
-    emu.start_audio();
-    let run_result = if hooks.is_empty() {
-        emu.run()
-    } else {
-        let mut combined = MultiHook { hooks };
-        emu.run_with_hook(&mut combined)
-    };
-    emu.stop_audio();
-
-    if let Ok(spec) = std::env::var("POCKETHLE_DUMP_MEMORY") {
-        let mut parts = spec.splitn(3, ':');
-        let address = parts.next().unwrap_or("").trim_start_matches("0x");
-        let size = parts.next().unwrap_or("").trim_start_matches("0x");
-        let path = parts.next().unwrap_or("");
-        match (
-            u32::from_str_radix(address, 16),
-            u32::from_str_radix(size, 16),
-        ) {
-            (Ok(address), Ok(size)) if !path.is_empty() && size <= 16 * 1024 * 1024 => {
-                match emu.read_guest_memory(address, size) {
-                    Ok(bytes) => {
-                        std::fs::write(path, bytes).with_context(|| {
-                            format!("writing diagnostic memory snapshot {path:?}")
-                        })?;
-                    }
-                    Err(e) => eprintln!("warn: diagnostic memory snapshot failed: {e}"),
-                }
-            }
-            _ => eprintln!(
-                "warn: POCKETHLE_DUMP_MEMORY expects HEX_VA:HEX_SIZE:PATH (at most 16 MiB)"
-            ),
-        }
-    }
-
-    if let Some(p) = emu.process_mut() {
-        let ppm = p
-            .state
-            .presentation_framebuffer()
-            .map_err(anyhow::Error::msg)?
-            .snapshot_presentation_ppm();
-        let final_path = std::env::temp_dir().join("pockethle-final.ppm");
-        if let Err(e) = std::fs::write(&final_path, &ppm) {
-            eprintln!("warn: could not write {} ({e})", final_path.display());
-        } else {
-            println!(
-                "Final framebuffer snapshot written to {} ({} bytes, frame_counter={})",
-                final_path.display(),
-                ppm.len(),
-                p.state.framebuffer.frame_counter,
-            );
-        }
-    }
-
-    run_result?;
-    println!("Emulator exited cleanly.");
-    Ok(())
+    run_support::run_native(
+        emu,
+        scheduled,
+        display,
+        (fb_w, fb_h),
+        max_frames,
+        dump_frames_to,
+        dump_frame_stride,
+    )
 }
+
+mod run_support;
 
 /// Default for `--hold-frames`: how many rendered frames a scheduled
 /// press is held before the matching release is delivered. A press and

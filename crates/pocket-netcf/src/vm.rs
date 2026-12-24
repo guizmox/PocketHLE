@@ -3,7 +3,9 @@
 mod arrays;
 mod builder;
 mod fields;
+mod flow;
 pub(crate) mod numeric;
+mod operands;
 pub(crate) use arrays::ArrayOperation;
 mod collections;
 mod exceptions;
@@ -867,15 +869,13 @@ impl Machine {
             }
             match instruction {
                 Instruction::Nop => {}
-                Instruction::ConvertByte => {
-                    let value = match stack.pop() {
-                        Some(Value::Int(v)) => v as u8,
-                        Some(Value::Float(v)) => f32::from_bits(v) as u8,
-                        Some(Value::Double(v)) => f64::from_bits(v) as u8,
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(Value::Int(i32::from(value)));
-                }
+                Instruction::Negate
+                | Instruction::ConvertByte
+                | Instruction::ConvertUInt16
+                | Instruction::ConvertUnsignedFloat
+                | Instruction::ConvertDouble
+                | Instruction::ConvertFloat
+                | Instruction::ConvertLong => numeric::unary(&mut stack, instruction)?,
                 Instruction::LoadLocal(index) => stack.push(self.locals[frame][usize::from(index)]),
                 Instruction::StoreLocal(index) => {
                     self.locals[frame][usize::from(index)] = stack.pop().ok_or(Fault::Stack)?;
@@ -883,21 +883,13 @@ impl Machine {
                 Instruction::LocalAddress(index) => stack.push(Value::LocalAddress(frame, index)),
                 Instruction::Leave(delta) => {
                     stack.clear();
-                    let destination = offset
-                        .checked_add_signed(delta as isize)
-                        .ok_or(Fault::InvalidBranch)?;
-                    let finally = clauses.iter().find(|clause| {
-                        clause.flags == 2
-                            && instruction_offset >= clause.try_start
-                            && instruction_offset < clause.try_end
-                            && !(clause.try_start..clause.try_end).contains(&destination)
-                    });
-                    if let Some(clause) = finally {
-                        finally_resume = Some(destination);
-                        offset = clause.handler_start;
-                    } else {
-                        offset = destination;
-                    }
+                    offset = flow::leave(
+                        &clauses,
+                        instruction_offset,
+                        offset,
+                        delta,
+                        &mut finally_resume,
+                    )?;
                 }
                 Instruction::EndFinally => {
                     offset = finally_resume.take().ok_or(Fault::InvalidBranch)?;
@@ -918,98 +910,33 @@ impl Machine {
                     Some(Value::Reference(_) | Value::Image(_) | Value::Null) => {}
                     _ => return Err(Fault::ManagedException),
                 },
-                Instruction::Branch(delta) => {
-                    offset = offset
-                        .checked_add_signed(delta as isize)
-                        .ok_or(Fault::InvalidBranch)?;
-                }
+                Instruction::Branch(delta) => offset = flow::target(offset, delta)?,
                 Instruction::Switch { table, count } => {
-                    let Value::Int(index) = stack.pop().ok_or(Fault::Stack)? else {
-                        return Err(Fault::Stack);
-                    };
-                    if (index as usize) < count {
-                        let entry = table + index as usize * 4;
-                        let delta = i32::from_le_bytes(body[entry..entry + 4].try_into().unwrap());
-                        offset = offset
-                            .checked_add_signed(delta as isize)
-                            .ok_or(Fault::InvalidBranch)?;
-                    }
+                    offset = flow::switch(body, table, count, offset, &mut stack)?
                 }
                 Instruction::BranchIf(delta, expected) => {
-                    let value = stack.pop().ok_or(Fault::Stack)?;
-                    let truth = match value {
-                        Value::Int(value) => value != 0,
-                        Value::Long(value) => value != 0,
-                        Value::Null => false,
-                        Value::Reference(_)
-                        | Value::ArrayAddress(..)
-                        | Value::Sensor
-                        | Value::HostString(_)
-                        | Value::StringToken(_) => true,
-                        _ => return Err(Fault::Stack),
-                    };
-                    if truth == expected {
-                        offset = offset
-                            .checked_add_signed(delta as isize)
-                            .ok_or(Fault::InvalidBranch)?;
+                    if flow::truth(stack.pop().ok_or(Fault::Stack)?)? == expected {
+                        offset = flow::target(offset, delta)?;
                     }
                 }
                 Instruction::Compare(op) => numeric::compare(&mut stack, op)?,
                 Instruction::BranchCompare(delta, operation) => {
                     if numeric::branch(&mut stack, operation)? {
-                        offset = offset
-                            .checked_add_signed(delta as isize)
-                            .ok_or(Fault::InvalidBranch)?;
+                        offset = flow::target(offset, delta)?;
                     }
                 }
-                Instruction::ArrayLength => {
-                    let array = stack.pop().ok_or(Fault::Stack)?;
-                    let length = self.array_len(array).ok_or(Fault::Reference)?;
-                    stack.push(Value::Int(
-                        i32::try_from(length).map_err(|_| Fault::ArrayLength)?,
-                    ));
+                Instruction::ArrayLength => self.push_array_length(&mut stack)?,
+                Instruction::LoadElement | Instruction::LoadElementAddress => self
+                    .load_array_element(
+                        &mut stack,
+                        instruction == Instruction::LoadElementAddress,
+                    )?,
+                Instruction::LoadIndirectRef | Instruction::LoadObject => {
+                    self.load_indirect(&mut stack, instruction == Instruction::LoadIndirectRef)?
                 }
-                Instruction::LoadElement => {
-                    let Some(Value::Int(index)) = stack.pop() else {
-                        return Err(Fault::Stack);
-                    };
-                    let array = stack.pop().ok_or(Fault::Stack)?;
-                    stack.push(
-                        self.element(array, index as usize)
-                            .ok_or(Fault::ArrayLength)?,
-                    );
-                }
-                Instruction::LoadElementAddress => {
-                    let Some(Value::Int(index)) = stack.pop() else {
-                        return Err(Fault::Stack);
-                    };
-                    let Some(Value::Reference(array)) = stack.pop() else {
-                        return Err(Fault::Reference);
-                    };
-                    self.element(Value::Reference(array), index as usize)
-                        .ok_or(Fault::ArrayLength)?;
-                    stack.push(Value::ArrayAddress(array, index as usize));
-                }
-                Instruction::LoadIndirectRef => {
-                    let address = stack.pop().ok_or(Fault::Stack)?;
-                    let value = self.read_address(address).ok_or(Fault::Reference)?;
-                    if !value.is_reference() {
-                        return Err(Fault::Stack);
-                    }
-                    stack.push(value);
-                }
-                Instruction::StoreIndirectRef => {
-                    let value = stack.pop().ok_or(Fault::Stack)?;
-                    if !value.is_reference() {
-                        return Err(Fault::Stack);
-                    }
-                    let address = stack.pop().ok_or(Fault::Stack)?;
-                    self.write_address(address, value)?;
-                }
-                Instruction::LoadObject => {
-                    let addr = stack.pop().ok_or(Fault::Stack)?;
-                    stack.push(self.read_address(addr).ok_or(Fault::Reference)?);
-                }
+                Instruction::StoreIndirectRef
+                | Instruction::StoreIndirectFloat
+                | Instruction::StoreObject => self.store_indirect(&mut stack, instruction)?,
                 Instruction::Throw => {
                     let fault = self.thrown(stack.pop().ok_or(Fault::Stack)?);
                     offset =
@@ -1026,72 +953,7 @@ impl Machine {
                         .ok_or(Fault::UnsupportedValueType(ty))?;
                     self.write_address(address, value)?;
                 }
-                Instruction::StoreIndirectFloat | Instruction::StoreObject => {
-                    let value = stack.pop().ok_or(Fault::Stack)?;
-                    let address = stack.pop().ok_or(Fault::Stack)?;
-                    if instruction == Instruction::StoreIndirectFloat
-                        && !matches!(value, Value::Float(_))
-                    {
-                        return Err(Fault::Stack);
-                    }
-                    self.write_address(address, value)?;
-                }
-                Instruction::Negate => {
-                    let value = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::Int(value) => Value::Int(value.wrapping_neg()),
-                        Value::Float(value) => Value::Float(value ^ (1 << 31)),
-                        Value::Double(value) => Value::Double(value ^ (1 << 63)),
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(value);
-                }
-                Instruction::ConvertUInt16 => {
-                    let n = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::Int(v) => v as u16,
-                        Value::Long(v) => v as u16,
-                        Value::Float(v) => f32::from_bits(v) as u16,
-                        Value::Double(v) => f64::from_bits(v) as u16,
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(Value::Int(i32::from(n)));
-                }
-                Instruction::ConvertUnsignedFloat => {
-                    let n = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::Int(v) => f64::from(v as u32),
-                        Value::Long(v) => v as u64 as f64,
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(Value::Double(n.to_bits()));
-                }
-                Instruction::ConvertDouble => {
-                    let value = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::Int(value) => f64::from(value).to_bits(),
-                        Value::Float(value) => f64::from(f32::from_bits(value)).to_bits(),
-                        Value::Double(value) => value,
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(Value::Double(value));
-                }
-                Instruction::ConvertFloat => {
-                    let value = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::Int(value) => (value as f32).to_bits(),
-                        Value::Float(value) => value,
-                        Value::Double(value) => (f64::from_bits(value) as f32).to_bits(),
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(Value::Float(value));
-                }
                 Instruction::Arithmetic(operation) => numeric::arithmetic(&mut stack, operation)?,
-                Instruction::ConvertLong => {
-                    let n = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::Int(x) => i64::from(x),
-                        Value::Long(x) => x,
-                        Value::Float(x) => f32::from_bits(x) as i64,
-                        Value::Double(x) => f64::from_bits(x) as i64,
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(Value::Long(n))
-                }
                 Instruction::ConvertShort | Instruction::ConvertInt => {
                     numeric::convert_integer(&mut stack, instruction)?
                 }
@@ -1156,28 +1018,9 @@ impl Machine {
                 Instruction::Pop => {
                     stack.pop().ok_or(Fault::Stack)?;
                 }
-                Instruction::StoreElement => {
-                    let value = stack.pop().ok_or(Fault::Stack)?;
-                    let Some(Value::Int(index)) = stack.pop() else {
-                        return Err(Fault::Stack);
-                    };
-                    let Some(Value::Reference(array)) = stack.pop() else {
-                        return Err(Fault::Reference);
-                    };
-                    self.store_element(Value::Reference(array), index as usize, value)?;
-                }
+                Instruction::StoreElement => self.store_array_element(&mut stack)?,
                 Instruction::NewArray(element_type) => {
-                    let Some(Value::Int(length)) = stack.pop() else {
-                        return Err(Fault::Stack);
-                    };
-                    let length = usize::try_from(length).map_err(|_| Fault::ArrayLength)?;
-                    let ty = environment.resolve_type(token, element_type);
-                    let array = if environment.byte_element(ty) {
-                        self.new_bytes(length, environment.packed_uploads())?
-                    } else {
-                        self.service_array(length, environment.array_element_default(ty))?
-                    };
-                    stack.push(array);
+                    self.allocate_array(environment, token, element_type, &mut stack)?
                 }
                 Instruction::Call(target)
                 | Instruction::CallVirtual(target)
