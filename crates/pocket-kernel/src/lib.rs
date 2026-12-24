@@ -1004,6 +1004,32 @@ impl GuestCallFrame {
         })
     }
 
+    fn restore_arguments(&self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
+        for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
+            .into_iter()
+            .zip(self.args)
+        {
+            cpu.write_reg(reg, value)?;
+        }
+        Ok(())
+    }
+
+    /// Restore a complete interrupted call, including its original stack.
+    pub fn restore(&self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
+        self.restore_arguments(cpu)?;
+        cpu.write_reg(ArmReg::Sp, self.sp)?;
+        cpu.write_reg(ArmReg::Lr, self.lr)?;
+        Ok(())
+    }
+
+    /// Resume on the current stack. Some continuations own their stack
+    /// adjustment and must restore LR before touching SP.
+    pub fn restore_on_current_stack(&self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
+        self.restore_arguments(cpu)?;
+        cpu.write_reg(ArmReg::Lr, self.lr)?;
+        Ok(())
+    }
+
     /// The interrupted API still needs the callback result in R0.
     /// Full message dispatch has its own nonvolatile register contract.
     pub fn restore_preserving_r0(&self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {

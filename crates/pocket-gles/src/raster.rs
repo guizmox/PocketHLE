@@ -883,16 +883,15 @@ fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
     }
 }
 
-fn raster_clipped(
-    target: &mut RenderTarget,
+/// Project, cull and choose the visible face before computing coverage.
+fn project_triangle(
+    target: &RenderTarget,
     state: &PipelineState,
-    sample: SampleFn<'_>,
-    stages: &[TextureStage],
-    tri: [Vertex; 3],
-) -> usize {
+    tri: &[Vertex; 3],
+) -> Option<([ScreenVertex; 3], f32)> {
     let (vx, vy, vw, vh) = state.viewport;
     if vw <= 0 || vh <= 0 {
-        return 0;
+        return None;
     }
     let (dn, df) = state.depth_range;
 
@@ -911,12 +910,12 @@ fn raster_clipped(
     for (i, v) in tri.iter().enumerate() {
         let w = v.pos[3];
         if w.abs() < 1e-9 || !w.is_finite() {
-            return 0;
+            return None;
         }
         let inv_w = 1.0 / w;
         let ndc = [v.pos[0] * inv_w, v.pos[1] * inv_w, v.pos[2] * inv_w];
         if !ndc[0].is_finite() || !ndc[1].is_finite() || !ndc[2].is_finite() {
-            return 0;
+            return None;
         }
         sv[i] = ScreenVertex {
             x: vx as f32 + (ndc[0] * 0.5 + 0.5) * vw as f32,
@@ -934,7 +933,7 @@ fn raster_clipped(
     let area =
         (sv[1].x - sv[0].x) * (sv[2].y - sv[0].y) - (sv[2].x - sv[0].x) * (sv[1].y - sv[0].y);
     if area == 0.0 || !area.is_finite() {
-        return 0;
+        return None;
     }
     let is_front = match state.front_face {
         FrontFace::Ccw => area < 0.0,
@@ -947,7 +946,7 @@ fn raster_clipped(
             CullMode::Back => !is_front,
         };
         if discard {
-            return 0;
+            return None;
         }
     }
 
@@ -956,24 +955,47 @@ fn raster_clipped(
             sv[i].color = tri[i].back_color;
         }
     }
-
-    // Bounding box, clipped to the target and the scissor box.
-    let Some((cx0, cy0, cx1, cy1)) = target.scissor_bounds(state.scissor) else {
-        return 0;
-    };
-    let min_x = sv.iter().fold(f32::INFINITY, |m, v| m.min(v.x)).floor() as i32;
-    let max_x = sv.iter().fold(f32::NEG_INFINITY, |m, v| m.max(v.x)).ceil() as i32;
-    let min_y = sv.iter().fold(f32::INFINITY, |m, v| m.min(v.y)).floor() as i32;
-    let max_y = sv.iter().fold(f32::NEG_INFINITY, |m, v| m.max(v.y)).ceil() as i32;
-    let x0 = min_x.max(cx0);
-    let x1 = (max_x + 1).min(cx1);
-    let y0 = min_y.max(cy0);
-    let y1 = (max_y + 1).min(cy1);
-    if x0 >= x1 || y0 >= y1 {
-        return 0;
+    Some((sv, area))
+}
+struct Gradients {
+    q: [[f32; 2]; MAX_TEXTURE_STAGES],
+    uv: [[f32; 4]; MAX_TEXTURE_STAGES],
+}
+fn texture_gradients(sv: &[ScreenVertex; 3], inv_area: f32, coordinates: u8) -> Gradients {
+    let dx = [
+        -(sv[2].y - sv[1].y) * inv_area,
+        -(sv[0].y - sv[2].y) * inv_area,
+        (sv[0].y - sv[1].y) * inv_area,
+    ];
+    let dy = [
+        (sv[2].x - sv[1].x) * inv_area,
+        (sv[0].x - sv[2].x) * inv_area,
+        (sv[1].x - sv[0].x) * inv_area,
+    ];
+    let mut q_grad = [[0.; 2]; MAX_TEXTURE_STAGES];
+    let mut uv_grad = [[0.; 4]; MAX_TEXTURE_STAGES];
+    for unit in 0..MAX_TEXTURE_STAGES {
+        if coordinates & (1 << unit) == 0 {
+            continue;
+        }
+        for (axis, weights) in [dx, dy].iter().enumerate() {
+            q_grad[unit][axis] = (0..3)
+                .map(|i| weights[i] * sv[i].inv_w * sv[i].texcoord[unit][3])
+                .sum();
+            for c in 0..2 {
+                uv_grad[unit][axis * 2 + c] = (0..3)
+                    .map(|i| weights[i] * sv[i].inv_w * sv[i].texcoord[unit][c])
+                    .sum();
+            }
+        }
     }
-
-    let offset = if state.polygon_offset {
+    Gradients {
+        q: q_grad,
+        uv: uv_grad,
+    }
+}
+fn polygon_depth_offset(state: &PipelineState, sv: &[ScreenVertex; 3], area: f32) -> f32 {
+    if state.polygon_offset {
         let dx = ((sv[1].z - sv[0].z) * (sv[2].y - sv[0].y)
             - (sv[2].z - sv[0].z) * (sv[1].y - sv[0].y))
             / area;
@@ -985,48 +1007,61 @@ fn raster_clipped(
         factor * dx.abs().max(dy.abs()) + units / resolution
     } else {
         0.
-    };
-    let inv_area = 1.0 / area;
-    let gradients = sample.needs_gradients();
-    let coordinates = coordinate_units(sample, stages);
-    let projective_units = (0..MAX_TEXTURE_STAGES).fold(0u8, |mask, unit| {
+    }
+}
+fn triangle_bounds(
+    target: &RenderTarget,
+    state: &PipelineState,
+    sv: &[ScreenVertex; 3],
+) -> Option<(i32, i32, i32, i32)> {
+    let (cx0, cy0, cx1, cy1) = target.scissor_bounds(state.scissor)?;
+    let min_x = sv.iter().fold(f32::INFINITY, |m, v| m.min(v.x)).floor() as i32;
+    let max_x = sv.iter().fold(f32::NEG_INFINITY, |m, v| m.max(v.x)).ceil() as i32;
+    let min_y = sv.iter().fold(f32::INFINITY, |m, v| m.min(v.y)).floor() as i32;
+    let max_y = sv.iter().fold(f32::NEG_INFINITY, |m, v| m.max(v.y)).ceil() as i32;
+    let x0 = min_x.max(cx0);
+    let x1 = max_x.saturating_add(1).min(cx1);
+    let y0 = min_y.max(cy0);
+    let y1 = max_y.saturating_add(1).min(cy1);
+    (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+}
+fn projective_mask(sv: &[ScreenVertex; 3], coordinates: u8) -> u8 {
+    (0..MAX_TEXTURE_STAGES).fold(0u8, |mask, unit| {
         if coordinates & (1 << unit) != 0 && sv.iter().any(|v| v.texcoord[unit][3] != 1.) {
             mask | (1 << unit)
         } else {
             mask
         }
-    });
-    let (q_grad, uv_grad) = if gradients {
-        let dx = [
-            -(sv[2].y - sv[1].y) * inv_area,
-            -(sv[0].y - sv[2].y) * inv_area,
-            (sv[0].y - sv[1].y) * inv_area,
-        ];
-        let dy = [
-            (sv[2].x - sv[1].x) * inv_area,
-            (sv[0].x - sv[2].x) * inv_area,
-            (sv[1].x - sv[0].x) * inv_area,
-        ];
-        let mut q_grad = [[0.; 2]; MAX_TEXTURE_STAGES];
-        let mut uv_grad = [[0.; 4]; MAX_TEXTURE_STAGES];
-        for unit in 0..MAX_TEXTURE_STAGES {
-            if coordinates & (1 << unit) == 0 {
-                continue;
-            }
-            for (axis, weights) in [dx, dy].iter().enumerate() {
-                q_grad[unit][axis] = (0..3)
-                    .map(|i| weights[i] * sv[i].inv_w * sv[i].texcoord[unit][3])
-                    .sum();
-                for c in 0..2 {
-                    uv_grad[unit][axis * 2 + c] = (0..3)
-                        .map(|i| weights[i] * sv[i].inv_w * sv[i].texcoord[unit][c])
-                        .sum();
-                }
-            }
-        }
-        (q_grad, uv_grad)
+    })
+}
+fn raster_clipped(
+    target: &mut RenderTarget,
+    state: &PipelineState,
+    sample: SampleFn<'_>,
+    stages: &[TextureStage],
+    tri: [Vertex; 3],
+) -> usize {
+    let Some((sv, area)) = project_triangle(target, state, &tri) else {
+        return 0;
+    };
+    let Some((x0, y0, x1, y1)) = triangle_bounds(target, state, &sv) else {
+        return 0;
+    };
+    let offset = polygon_depth_offset(state, &sv, area);
+    let inv_area = 1.0 / area;
+    let gradients = sample.needs_gradients();
+    let coordinates = coordinate_units(sample, stages);
+    let projective_units = projective_mask(&sv, coordinates);
+    let Gradients {
+        q: q_grad,
+        uv: uv_grad,
+    } = if gradients {
+        texture_gradients(&sv, inv_area, coordinates)
     } else {
-        ([[0.; 2]; MAX_TEXTURE_STAGES], [[0.; 4]; MAX_TEXTURE_STAGES])
+        Gradients {
+            q: [[0.; 2]; MAX_TEXTURE_STAGES],
+            uv: [[0.; 4]; MAX_TEXTURE_STAGES],
+        }
     };
     // Flat shading takes the provoking vertex, which for a triangle is
     // the last one.

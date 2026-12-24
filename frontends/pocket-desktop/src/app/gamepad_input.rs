@@ -429,10 +429,8 @@ impl PocketLauncher {
             return true;
         }
         if let Some(pending) = self.pending_import.as_ref() {
-            let confirming_update = pending.cabinet_choices().is_empty()
-                && pending.platform_choices().is_empty()
-                && pending.executable_choices().is_empty()
-                && !pending.updates().is_empty();
+            let confirming_update =
+                matches!(pending.next_review(), pocket_library::ImportReview::Update);
             if !down {
                 self.controller_ui.release(control);
             } else if control == "East" || (control == "South" && confirming_update) {

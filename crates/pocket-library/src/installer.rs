@@ -118,69 +118,7 @@ fn layer(
         return Err("InstallShield CAB detected: this archive format is not supported yet".into());
     }
     if b.starts_with(b"MSCF") {
-        let size = u32_at(b, 8).ok_or("Truncated cabinet")?;
-        if size < 36 || size > b.len() || u32_at(b, 16).is_none_or(|p| p >= size) {
-            return Err("Invalid cabinet bounds".into());
-        }
-        // Some desktop launchers wrap the CE cabinet in another Microsoft
-        // cabinet containing Setup.exe/Setup.ini. Decode the container rather
-        // than mistaking its desktop files for the installed PocketPC game.
-        let mut archive = cab::Cabinet::new(Cursor::new(&b[..size])).map_err(|e| e.to_string())?;
-        let names: Vec<_> = archive
-            .folder_entries()
-            .flat_map(|f| f.file_entries())
-            .map(|f| f.name().to_owned())
-            .collect();
-        if names.len() > 4096 {
-            return Err("Too many cabinet entries".into());
-        }
-        let is_ce = names.iter().any(|n| {
-            n.eq_ignore_ascii_case("_setup.xml") || n.to_ascii_lowercase().ends_with(".000")
-        });
-        if !is_ce {
-            let previous = out.len();
-            let mut entries = Vec::new();
-            for child in names.iter().filter(|n| {
-                let name = n.replace('\\', "/").to_ascii_lowercase();
-                name.ends_with(".cab")
-                    || name.ends_with(".hdr")
-                    || name
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|n| n == "files.dat" || n == "parts.dat")
-            }) {
-                let mut data = Vec::new();
-                archive
-                    .read_file(child)
-                    .map_err(|e| e.to_string())?
-                    .take(*budget as u64 + 1)
-                    .read_to_end(&mut data)
-                    .map_err(|e| e.to_string())?;
-                charge(data.len(), budget)?;
-                entries.push((child.clone(), data));
-            }
-            if let Some(rebuilt) = sharedparts::extract(&entries, budget)? {
-                for cabinet in rebuilt {
-                    layer(&cabinet.bytes, &cabinet.name, depth + 1, budget, out)?;
-                }
-            } else {
-                archive_layers(entries, depth, budget, out)?;
-            }
-            if out.len() > previous {
-                return Ok(true);
-            }
-        }
-        if !out.iter().any(|c| c.bytes == b[..size]) {
-            if out.len() >= 32 {
-                return Err("Too many embedded cabinets".into());
-            }
-            charge(size, budget)?;
-            out.push(Cabinet {
-                name: name.to_owned(),
-                bytes: b[..size].to_vec(),
-            });
-        }
-        return Ok(true);
+        return cabinet_layer(b, name, depth, budget, out);
     }
     // ZIP supports self-extracting executables; its central directory supplies
     // offsets and sizes. Never extract archive paths onto the host filesystem.
@@ -217,6 +155,89 @@ fn layer(
         archive_layers(entries, depth, budget, out)?;
         return Ok(true);
     }
+    if nsis_layer(b, name, depth, budget, out)? {
+        return Ok(true);
+    }
+    pe_layer(b, name, depth, budget, out)
+}
+fn cabinet_layer(
+    b: &[u8],
+    name: &str,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<Cabinet>,
+) -> Result<bool> {
+    let size = u32_at(b, 8).ok_or("Truncated cabinet")?;
+    if size < 36 || size > b.len() || u32_at(b, 16).is_none_or(|p| p >= size) {
+        return Err("Invalid cabinet bounds".into());
+    }
+    // Some desktop launchers wrap the CE cabinet in another Microsoft
+    // cabinet containing Setup.exe/Setup.ini. Decode the container rather
+    // than mistaking its desktop files for the installed PocketPC game.
+    let mut archive = cab::Cabinet::new(Cursor::new(&b[..size])).map_err(|e| e.to_string())?;
+    let names: Vec<_> = archive
+        .folder_entries()
+        .flat_map(|f| f.file_entries())
+        .map(|f| f.name().to_owned())
+        .collect();
+    if names.len() > 4096 {
+        return Err("Too many cabinet entries".into());
+    }
+    let is_ce = names
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case("_setup.xml") || n.to_ascii_lowercase().ends_with(".000"));
+    if !is_ce {
+        let previous = out.len();
+        let mut entries = Vec::new();
+        for child in names.iter().filter(|n| {
+            let name = n.replace('\\', "/").to_ascii_lowercase();
+            name.ends_with(".cab")
+                || name.ends_with(".hdr")
+                || name
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|n| n == "files.dat" || n == "parts.dat")
+        }) {
+            let mut data = Vec::new();
+            archive
+                .read_file(child)
+                .map_err(|e| e.to_string())?
+                .take(*budget as u64 + 1)
+                .read_to_end(&mut data)
+                .map_err(|e| e.to_string())?;
+            charge(data.len(), budget)?;
+            entries.push((child.clone(), data));
+        }
+        if let Some(rebuilt) = sharedparts::extract(&entries, budget)? {
+            for cabinet in rebuilt {
+                layer(&cabinet.bytes, &cabinet.name, depth + 1, budget, out)?;
+            }
+        } else {
+            archive_layers(entries, depth, budget, out)?;
+        }
+        if out.len() > previous {
+            return Ok(true);
+        }
+    }
+    if !out.iter().any(|c| c.bytes == b[..size]) {
+        if out.len() >= 32 {
+            return Err("Too many embedded cabinets".into());
+        }
+        charge(size, budget)?;
+        out.push(Cabinet {
+            name: name.to_owned(),
+            bytes: b[..size].to_vec(),
+        });
+    }
+    Ok(true)
+}
+fn nsis_layer(
+    b: &[u8],
+    name: &str,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<Cabinet>,
+) -> Result<bool> {
     // Legacy NSIS non-solid Deflate. The complete first-header signature
     // distinguishes it from instruction constants in the executable stub.
     let sig = b"\xef\xbe\xad\xdeNullsoftInst";
@@ -260,6 +281,15 @@ fn layer(
         }
         return Ok(true);
     }
+    Ok(false)
+}
+fn pe_layer(
+    b: &[u8],
+    name: &str,
+    depth: usize,
+    budget: &mut usize,
+    out: &mut Vec<Cabinet>,
+) -> Result<bool> {
     if !b.starts_with(b"MZ") {
         return Ok(false);
     }
@@ -298,19 +328,15 @@ fn layer(
             return layer(&cabinet, name, depth + 1, budget, out);
         }
     }
-    if let Some(cabinets) = pocketsetup::extract(b, budget)? {
-        for cabinet in cabinets {
-            layer(&cabinet.bytes, &cabinet.name, depth + 1, budget, out)?;
-        }
-        return Ok(true);
-    }
-    if let Some(cabinets) = vise::extract(b, overlay, budget)? {
-        for cabinet in cabinets {
-            layer(&cabinet.bytes, &cabinet.name, depth + 1, budget, out)?;
-        }
-        return Ok(true);
-    }
-    if let Some(cabinets) = wise::extract(b, overlay, budget)? {
+    // Probe in order. Only the matching extractor may consume the remaining budget.
+    let cabinets = if let Some(found) = pocketsetup::extract(b, budget)? {
+        Some(found)
+    } else if let Some(found) = vise::extract(b, overlay, budget)? {
+        Some(found)
+    } else {
+        wise::extract(b, overlay, budget)?
+    };
+    if let Some(cabinets) = cabinets {
         for cabinet in cabinets {
             layer(&cabinet.bytes, &cabinet.name, depth + 1, budget, out)?;
         }

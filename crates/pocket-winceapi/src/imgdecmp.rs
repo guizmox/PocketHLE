@@ -260,14 +260,14 @@ pub(crate) fn decompress(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     {
         state = ctx.kernel.gdi.image_decode_frames.pop().unwrap();
         if let Some((result, renderer)) = state.completion {
-            restore(ctx, &state.frame)?;
+            state.frame.restore_on_current_stack(ctx.cpu)?;
             release_renderer(ctx, renderer);
             return Ok(DispatchOutcome::ReturnedR0(result));
         }
         // Callback results use the CPU ABI return register (MIPS v0),
         // which is distinct from the first argument register (MIPS a0).
         let count = ctx.cpu.read_return()?;
-        restore(ctx, &state.frame)?;
+        state.frame.restore_on_current_stack(ctx.cpu)?;
         if count > state.info[2] {
             return Ok(DispatchOutcome::ReturnedR0(INVALID));
         }
@@ -393,16 +393,6 @@ pub(crate) fn decompress(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
         return Ok(DispatchOutcome::JumpTo(info[13]));
     }
     Ok(decoded)
-}
-fn restore(ctx: &mut CallCtx<'_>, frame: &GuestCallFrame) -> Result<(), KernelError> {
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(frame.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-    Ok(())
 }
 fn request_data(
     ctx: &mut CallCtx<'_>,

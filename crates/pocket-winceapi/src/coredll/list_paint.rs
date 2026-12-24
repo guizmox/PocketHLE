@@ -66,14 +66,7 @@ fn finish_frame(
     result: u32,
 ) -> Result<DispatchOutcome, KernelError> {
     do_free(ctx, f.scratch);
-    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(f.frame.args)
-    {
-        ctx.cpu.write_reg(reg, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, f.frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, f.frame.lr)?;
+    f.frame.restore(ctx.cpu)?;
     if f.stage != DISPLAY_QUERY {
         ctx.kernel.framebuffer.mark_dirty();
     }

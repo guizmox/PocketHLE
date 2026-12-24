@@ -8,6 +8,7 @@ mod frame_view;
 mod gamepad_input;
 mod gamepad_navigation;
 mod held_buttons;
+mod import_review;
 mod input_routing;
 mod keyboard_input;
 mod library_events;
@@ -369,7 +370,6 @@ pub struct PocketLauncher {
     sync_dialog_profile: Option<String>,
     #[cfg(feature = "unicorn")]
     sync_source: Option<std::path::PathBuf>,
-    #[cfg(feature = "unicorn")]
     file_dialog: Option<crate::file_dialog::FileDialog>,
     pending_run: Option<(GameEntry, bool)>,
     snapshot_result: Option<PendingReply<String, u64>>,
@@ -875,6 +875,17 @@ pub struct ImportedGames {
 }
 
 impl ImportedGames {
+    /// Take the before-image exactly once for both automatic and reviewed imports.
+    fn apply(
+        lib: &mut Library,
+        pending: PreparedImport,
+        allow_updates: bool,
+    ) -> Result<Self, pocket_library::LibraryError> {
+        let before = pocket_library::import_setup::Presence::read(lib.games(), lib.root());
+        let existing_ids: Vec<_> = lib.games().iter().map(|game| game.id.clone()).collect();
+        let entries = lib.apply_prepared_import(pending, allow_updates)?;
+        Ok(Self::analyze(entries, lib, &existing_ids, before))
+    }
     fn analyze(
         entries: Vec<GameEntry>,
         library: &Library,
@@ -1070,7 +1081,6 @@ impl PocketLauncher {
             sync_dialog_profile: None,
             #[cfg(feature = "unicorn")]
             sync_source: None,
-            #[cfg(feature = "unicorn")]
             file_dialog: None,
             pending_run: None,
             snapshot_result: None,
@@ -2377,266 +2387,6 @@ impl PocketLauncher {
         }
     }
 
-    fn ui_import_update(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.pending_import.as_ref() else {
-            return;
-        };
-        let actions = std::mem::take(&mut self.deck_library_actions);
-        if actions.iter().any(|action| action == "East") {
-            self.pending_import = None;
-            self.library_busy = false;
-            self.status = "Import cancelled.".into();
-            return;
-        }
-        if !pending.cabinet_choices().is_empty() {
-            let choices = pending.cabinet_choices().to_vec();
-            let mut selected = None;
-            let mut cancel = false;
-            egui::Window::new("Choose installer cabinet")
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    crate::controller_ui::page_scope(ui, "import_cabinet", |ui| {
-                        ui.label(
-                            "This installer contains several CABs. Which one should be imported?",
-                        );
-                        for choice in &choices {
-                            if crate::controller_ui::button(
-                                ui,
-                                format!("{} — {}", choice.name, choice.architecture),
-                            )
-                            .clicked()
-                            {
-                                selected = Some(choice.index);
-                            }
-                        }
-                        cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
-                    });
-                });
-            if cancel {
-                self.pending_import = None;
-                self.library_busy = false;
-                self.status = "Import cancelled.".into();
-            } else if let Some(index) = selected {
-                let mut pending = self.pending_import.take().unwrap();
-                let tx = self.events_tx.clone();
-                self.status = "Preparing selected cabinet...".into();
-                std::thread::spawn(move || match pending.choose_cabinet(index) {
-                    Ok(()) => {
-                        let _ = tx.send(UiEvent::ImportPrepared(pending));
-                    }
-                    Err(error) => {
-                        let _ = tx.send(UiEvent::ImportFinished(Err(error.to_string())));
-                    }
-                });
-            }
-            return;
-        }
-        if let Some((id, name)) = pending.platform_choices().first().cloned() {
-            let mut choice = None;
-            let mut cancel = false;
-            egui::Window::new("Choose application platform")
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    crate::controller_ui::page_scope(ui, "import_platform", |ui| {
-                        ui.label(format!("Which platform is \"{name}\" for?"));
-                        ui.horizontal(|ui| {
-                            if crate::controller_ui::button(ui, "Gizmondo").clicked() {
-                                choice = Some(pocket_library::GamePlatform::Gizmondo);
-                            }
-                            if crate::controller_ui::button(ui, "Pocket PC").clicked() {
-                                choice = Some(pocket_library::GamePlatform::PocketPc);
-                            }
-                            if crate::controller_ui::button(ui, "Windows CE").clicked() {
-                                choice = Some(pocket_library::GamePlatform::WindowsCe);
-                            }
-                            cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
-                        });
-                    });
-                });
-            if cancel {
-                self.pending_import = None;
-                self.library_busy = false;
-                self.status = "Import cancelled.".into();
-            } else if let Some(platform) = choice {
-                if !self
-                    .pending_import
-                    .as_mut()
-                    .unwrap()
-                    .choose_platform(&id, platform)
-                {
-                    self.pending_import = None;
-                    self.library_busy = false;
-                    self.status = "Windows CE import requires an extracted ARM filesystem containing Windows/coredll.dll.".into();
-                }
-            }
-            return;
-        }
-        if let Some((id, name)) = pending.ce_profile_choices().first().cloned() {
-            let mut selected = None;
-            let mut cancel = false;
-            egui::Window::new("Choose Windows CE profile")
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    crate::controller_ui::page_scope(ui, "import_ce_profile", |ui| {
-                        ui.label(format!("Select the system version for {name}."));
-                        for profile in pocket_library::windows_ce::Profile::ALL {
-                            if crate::controller_ui::button(ui, profile.label()).clicked() {
-                                selected = Some(profile);
-                            }
-                        }
-                        cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
-                    });
-                });
-            if cancel {
-                self.pending_import = None;
-                self.library_busy = false;
-                self.status = "Import cancelled.".into();
-            } else if let Some(profile) = selected {
-                self.pending_import
-                    .as_mut()
-                    .unwrap()
-                    .choose_ce_profile(&id, profile);
-            }
-            return;
-        }
-        if let Some(game) = pending.executable_choices().first() {
-            let mut selected = None;
-            let mut cancel = false;
-            egui::Window::new("Choose launch executable")
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .collapsible(false)
-                .show(ctx, |ui| {
-                    crate::controller_ui::page_scope(ui, "import_executable", |ui| {
-                        ui.label(format!("Which executable should PocketHLE-Reborn launch for {}?", game.display_name));
-                        ui.label("You can change this later in the game’s ⋯ menu → Switch Launch Executable.");
-                        let windows_ce = pending
-                            .entries()
-                            .iter()
-                            .any(|entry| entry.id == game.id && entry.is_windows_ce());
-                        let recommended = if windows_ce {
-                            game.executables.iter().position(|path| {
-                                path.to_string_lossy()
-                                    .replace('\\', "/")
-                                    .eq_ignore_ascii_case("extracted/Windows/explorer.exe")
-                            })
-                        } else {
-                            None
-                        };
-                        selected = self.executable_picker.show(
-                            ui, &game.executables, recommended, None,
-                        );
-                        cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
-                    });
-                });
-            if cancel {
-                self.pending_import = None;
-                self.library_busy = false;
-                self.status = "Import cancelled.".into();
-            } else if let Some(index) = selected {
-                let id = game.id.clone();
-                if let Some(pending) = self.pending_import.as_mut() {
-                    pending.choose_executable(&id, index);
-                    self.executable_picker.reset();
-                }
-            }
-            return;
-        }
-        if pending.updates().is_empty() {
-            let pending = self.pending_import.take().unwrap();
-            let profile = self.library.profile();
-            let root = self.library.root().to_path_buf();
-            let tx = self.events_tx.clone();
-            self.status = if pending.entries().iter().any(GameEntry::is_gizmondo_shell) {
-                "Importing a Gizmondo GTShell profile..."
-            } else {
-                "Importing..."
-            }
-            .into();
-            std::thread::spawn(move || {
-                let result = Library::open_with_profile(root, profile)
-                    .and_then(|mut lib| {
-                        let before =
-                            pocket_library::import_setup::Presence::read(lib.games(), lib.root());
-                        let existing_ids: Vec<_> =
-                            lib.games().iter().map(|game| game.id.clone()).collect();
-                        let entries = lib.apply_prepared_import(pending, false)?;
-                        Ok(ImportedGames::analyze(entries, &lib, &existing_ids, before))
-                    })
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(UiEvent::ImportFinished(result));
-            });
-            return;
-        }
-        let names: Vec<_> = pending
-            .updates()
-            .iter()
-            .map(|game| game.display_name.clone())
-            .collect();
-        let count = pending.entries().len();
-        let mut update = actions.iter().any(|action| action == "South");
-        let mut cancel = false;
-        egui::Window::new("Update existing applications?")
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                crate::controller_ui::page_scope(ui, "import_update", |ui| {
-                    ui.label("These applications are already installed:");
-                    ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                        for name in &names {
-                            ui.label(name);
-                        }
-                    });
-                    ui.label("Replace their files and keep saves, names and settings?");
-                    if count > names.len() {
-                        ui.label(format!(
-                            "Additional applications to import: {}.",
-                            count - names.len()
-                        ));
-                    }
-                    ui.weak(crate::controller_labels::text(
-                        ctx,
-                        "{South}: update · {East}: cancel",
-                    ));
-                    ui.horizontal(|ui| {
-                        cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
-                        update |= crate::controller_ui::button(ui, "Update applications").clicked();
-                    });
-                });
-            });
-        if cancel {
-            self.pending_import = None;
-            self.library_busy = false;
-            self.status = "Import cancelled.".into();
-        } else if update {
-            let pending = self.pending_import.take().unwrap();
-            let profile = self.library.profile();
-            let root = self.library.root().to_path_buf();
-            let tx = self.events_tx.clone();
-            self.updating_import = true;
-            self.status = "Updating game files...".into();
-            std::thread::spawn(move || {
-                let result = Library::open_with_profile(root, profile)
-                    .and_then(|mut lib| {
-                        let existing_ids: Vec<_> =
-                            lib.games().iter().map(|game| game.id.clone()).collect();
-                        let before =
-                            pocket_library::import_setup::Presence::read(lib.games(), lib.root());
-                        let entries = lib.apply_prepared_import(pending, true)?;
-                        Ok(ImportedGames::analyze(entries, &lib, &existing_ids, before))
-                    })
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(UiEvent::ImportFinished(result));
-            });
-        }
-    }
-
     fn queue_executable_compatibility(&mut self, id: &str) -> bool {
         if let Some(advice) = self.library.get(id).and_then(|game| {
             pocket_library::gpu_profile::ImportAdvice::for_game(game, self.library.root())
@@ -3060,6 +2810,192 @@ impl PocketLauncher {
         ui.label("Requires Unicorn.");
     }
 
+    fn ui_graphics_settings(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
+        ui.add_space(10.0);
+        ui.separator();
+        ui.heading("Graphics");
+        egui::Grid::new("emulator_graphics").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
+                ui.label("GPU rendering");
+                crate::controller_ui::checkbox(ui, &mut draft.gpu_renderer, "").on_hover_text("Host OpenGL for OpenGL ES 1.x. Takes effect the next time a game launches.");
+                ui.end_row();
+                #[cfg(windows)]
+                if !crate::gamepad_host::is_wine() {
+                    ui.label("Graphics adapter");
+                    ui.vertical(|ui| {
+                        for name in crate::host_gpu::adapters() { ui.label(name); }
+                        if crate::controller_ui::button(ui, "Choose GPU in Windows…").clicked() {
+                            crate::host_gpu::open_settings();
+                        }
+                        ui.add(egui::Label::new("Select this PocketHLE-Reborn executable in Windows Graphics settings, choose a GPU, then restart PocketHLE-Reborn. By default, PocketHLE-Reborn lets the system choose the GPU.").wrap(true));
+                    });
+                    ui.end_row();
+                }
+                let (mut scale, mut all_resolutions) = draft.gles_resolution_selection();
+                ui.label("OpenGL ES internal resolution (host OpenGL)");
+                ui.vertical(|ui| {
+                    let scales = [(1, "Native"), (2, "2×"), (3, "3×"), (4, "4×")];
+                    let selected = scales[usize::from(scale) - 1].1;
+                    crate::controller_ui::ComboBox::from_id_source("gles_internal_resolution")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            for (value, label) in scales {
+                                crate::controller_ui::selectable_value(ui, &mut scale, value, label);
+                            }
+                        });
+                    crate::controller_ui::add_enabled(
+                        ui,
+                        scale > 1,
+                        egui::Checkbox::new(&mut all_resolutions, "Apply to all resolutions, including sizes other than 320×240"),
+                    ).on_hover_text("When unchecked, only 320×240 and 240×320 are scaled. Applies the next time a game launches.");
+                });
+                ui.end_row();
+                draft.set_gles_resolution_selection(scale, all_resolutions);
+                ui.label("VSync (PC / Steam Deck)");
+                crate::controller_ui::checkbox(ui, &mut draft.desktop_vsync, "Synchronize with the display");
+                ui.end_row();
+                ui.label("");
+                ui.add(egui::Label::new("Limits window presentation to the display refresh rate and prevents tearing. Restart PocketHLE-Reborn after changing this setting.").wrap(true));
+                ui.end_row();
+                ui.label("Frame rate limit");
+                draft.frame_rate_limit = frame_rate_slider(ui, Some(draft.frame_rate_limit), None).unwrap_or_default();
+                ui.end_row();
+                ui.label("");
+                ui.add(egui::Label::new("Default maximum game FPS. Games can inherit this limit or choose another value, including Unlimited. Applies next launch.").wrap(true));
+                ui.end_row();
+
+
+
+
+
+        });
+    }
+    fn ui_recording_settings(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
+        ui.add_space(10.0);
+        ui.separator();
+        ui.heading("Video Recording");
+        egui::Grid::new("emulator_recording")
+            .num_columns(2)
+            .spacing(Vec2::new(12.0, 8.0))
+            .show(ui, |ui| {
+                ui.label("Recording format");
+                crate::controller_ui::ComboBox::from_id_source("recording_format")
+                    .selected_text(if draft.recording_format == "avi" {
+                        "AVI (MJPEG + PCM)"
+                    } else {
+                        "MP4 (H.264 + AAC)"
+                    })
+                    .show_ui(ui, |ui| {
+                        crate::controller_ui::selectable_value(
+                            ui,
+                            &mut draft.recording_format,
+                            "avi".into(),
+                            "AVI (MJPEG + PCM)",
+                        );
+                        ui.add_enabled_ui(
+                            pocket_core::winceapi::recording_encoder::available(),
+                            |ui| {
+                                crate::controller_ui::selectable_value(
+                                    ui,
+                                    &mut draft.recording_format,
+                                    "mp4".into(),
+                                    "MP4 (H.264 + AAC)",
+                                );
+                            },
+                        );
+                    });
+                if !pocket_core::winceapi::recording_encoder::available() {
+                    ui.label(format!(
+                        "MP4 unavailable: {}",
+                        pocket_core::winceapi::recording_encoder::unavailable_reason()
+                    ));
+                }
+                ui.end_row();
+                ui.label("Recording quality / frame rate");
+                let selected = crate::recording::PRESETS
+                    .iter()
+                    .find(|(value, _)| *value == draft.recording_quality.as_str())
+                    .map(|(_, label)| *label)
+                    .unwrap_or("Medium — 30 FPS");
+                crate::controller_ui::ComboBox::from_id_source("recording_quality")
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        for (value, label) in crate::recording::PRESETS {
+                            crate::controller_ui::selectable_value(
+                                ui,
+                                &mut draft.recording_quality,
+                                value.into(),
+                                label,
+                            );
+                        }
+                    });
+                ui.end_row();
+            });
+    }
+    fn ui_misc_settings(&mut self, ui: &mut egui::Ui, draft: &mut LauncherConfig) {
+        let library_root = self.library.root().display().to_string();
+        ui.add_space(10.0);
+        ui.separator();
+        ui.heading("Misc");
+        egui::Grid::new("emulator_misc").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
+                ui.label("Show FPS on game screen").on_hover_text("Shows a small counter of rendered frames on the game screen. Applies on the next launch.");
+                crate::controller_ui::checkbox(ui, &mut draft.show_fps, "");
+                ui.end_row();
+                ui.label("Show IPS on game screen")
+                    .on_hover_text("Shows changed images per second at the top right. Applies on next launch. Uses CPU pixel readback for OpenGL ES.");
+                crate::controller_ui::checkbox(ui, &mut draft.show_ips, "");
+                ui.end_row();
+                ui.label("Show CPU/GPU/RAM usage")
+                    .on_hover_text("Shows PocketHLE-Reborn CPU and resident RAM usage plus system GPU load at the top left. GPU shows N/A when unavailable. Applies on next launch.");
+                crate::controller_ui::checkbox(ui, &mut draft.show_cpu_gpu, "");
+                ui.end_row();
+                ui.label("Experimental VFP fast mode")
+                    .on_hover_text("Applies on next launch. Can produce incorrect ARM floating-point results or flags.");
+                crate::controller_ui::checkbox(ui, &mut draft.experimental_vfp, "");
+                ui.end_row();
+                ui.label("Library root");
+                const SHOW_CAB_CLEANUP: bool = false;
+                let cleanup_available = !self.library_busy
+                    && self.running_game.is_none()
+                    && self.pending_run.is_none();
+                let cleanup_clicked = ui.vertical(|ui| {
+                    ui.label(library_root);
+                    SHOW_CAB_CLEANUP && ui.add_enabled_ui(cleanup_available, |ui| {
+                        crate::controller_ui::button(ui, "Clean up CAB install files")
+                            .on_hover_text("Move verified duplicate CAB files to a backup folder in the library.")
+                            .clicked()
+                    }).inner
+                }).inner;
+                if cleanup_clicked {
+                    self.library_busy = true;
+                    self.status = "Checking CAB install files…".into();
+                    let root = self.library.root().to_path_buf();
+                    let tx = self.events_tx.clone();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let result = pocket_library::cab_cleanup::run(&root)
+                            .map_err(|error| error.to_string());
+                        let _ = tx.send(UiEvent::CabCleanupFinished(result));
+                        ctx.request_repaint();
+                    });
+                }
+                ui.end_row();
+        });
+    }
+    fn ui_diagnostics_settings(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
+        ui.add_space(10.0);
+        ui.separator();
+        ui.heading("Diagnostics");
+        egui::Grid::new("emulator_diagnostics")
+            .num_columns(2)
+            .spacing(Vec2::new(12.0, 8.0))
+            .show(ui, |ui| {
+                ui.label("Verbosity (0..3)");
+                let slider = ui.add(egui::Slider::new(&mut draft.verbosity, 0..=3));
+                crate::controller_ui::track_focus(ui, &slider);
+                ui.end_row();
+            });
+        ui.add_space(12.0);
+    }
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
         let Some(mut draft) = self.config_draft.take() else {
             return;
@@ -3157,146 +3093,10 @@ impl PocketLauncher {
                 ui.end_row();
         });
         } else {
-        let library_root = self.library.root().display().to_string();
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Graphics");
-        egui::Grid::new("emulator_graphics").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label("GPU rendering");
-                crate::controller_ui::checkbox(ui, &mut draft.gpu_renderer, "").on_hover_text("Host OpenGL for OpenGL ES 1.x. Takes effect the next time a game launches.");
-                ui.end_row();
-                #[cfg(windows)]
-                if !crate::gamepad_host::is_wine() {
-                    ui.label("Graphics adapter");
-                    ui.vertical(|ui| {
-                        for name in crate::host_gpu::adapters() { ui.label(name); }
-                        if crate::controller_ui::button(ui, "Choose GPU in Windows…").clicked() {
-                            crate::host_gpu::open_settings();
-                        }
-                        ui.add(egui::Label::new("Select this PocketHLE-Reborn executable in Windows Graphics settings, choose a GPU, then restart PocketHLE-Reborn. By default, PocketHLE-Reborn lets the system choose the GPU.").wrap(true));
-                    });
-                    ui.end_row();
-                }
-                let (mut scale, mut all_resolutions) = draft.gles_resolution_selection();
-                ui.label("OpenGL ES internal resolution (host OpenGL)");
-                ui.vertical(|ui| {
-                    let scales = [(1, "Native"), (2, "2×"), (3, "3×"), (4, "4×")];
-                    let selected = scales[usize::from(scale) - 1].1;
-                    crate::controller_ui::ComboBox::from_id_source("gles_internal_resolution")
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            for (value, label) in scales {
-                                crate::controller_ui::selectable_value(ui, &mut scale, value, label);
-                            }
-                        });
-                    crate::controller_ui::add_enabled(
-                        ui,
-                        scale > 1,
-                        egui::Checkbox::new(&mut all_resolutions, "Apply to all resolutions, including sizes other than 320×240"),
-                    ).on_hover_text("When unchecked, only 320×240 and 240×320 are scaled. Applies the next time a game launches.");
-                });
-                ui.end_row();
-                draft.set_gles_resolution_selection(scale, all_resolutions);
-                ui.label("VSync (PC / Steam Deck)");
-                crate::controller_ui::checkbox(ui, &mut draft.desktop_vsync, "Synchronize with the display");
-                ui.end_row();
-                ui.label("");
-                ui.add(egui::Label::new("Limits window presentation to the display refresh rate and prevents tearing. Restart PocketHLE-Reborn after changing this setting.").wrap(true));
-                ui.end_row();
-                ui.label("Frame rate limit");
-                draft.frame_rate_limit = frame_rate_slider(ui, Some(draft.frame_rate_limit), None).unwrap_or_default();
-                ui.end_row();
-                ui.label("");
-                ui.add(egui::Label::new("Default maximum game FPS. Games can inherit this limit or choose another value, including Unlimited. Applies next launch.").wrap(true));
-                ui.end_row();
-
-
-
-
-
-        });
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Video Recording");
-        egui::Grid::new("emulator_recording").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label("Recording format");
-                crate::controller_ui::ComboBox::from_id_source("recording_format").selected_text(if draft.recording_format=="avi"{"AVI (MJPEG + PCM)"}else{"MP4 (H.264 + AAC)"}).show_ui(ui,|ui|{
-                    crate::controller_ui::selectable_value(ui, &mut draft.recording_format,"avi".into(),"AVI (MJPEG + PCM)");
-                    ui.add_enabled_ui(pocket_core::winceapi::recording_encoder::available(),|ui|{crate::controller_ui::selectable_value(ui, &mut draft.recording_format,"mp4".into(),"MP4 (H.264 + AAC)");});
-                });
-                if !pocket_core::winceapi::recording_encoder::available(){ui.label(format!("MP4 unavailable: {}", pocket_core::winceapi::recording_encoder::unavailable_reason()));}
-                ui.end_row();
-                ui.label("Recording quality / frame rate");
-                let selected = crate::recording::PRESETS.iter()
-                    .find(|(value, _)| *value == draft.recording_quality.as_str())
-                    .map(|(_, label)| *label).unwrap_or("Medium — 30 FPS");
-                crate::controller_ui::ComboBox::from_id_source("recording_quality").selected_text(selected).show_ui(ui, |ui| {
-                    for (value, label) in crate::recording::PRESETS {
-                        crate::controller_ui::selectable_value(ui, &mut draft.recording_quality, value.into(), label);
-                    }
-                });
-                ui.end_row();
-
-        });
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Misc");
-        egui::Grid::new("emulator_misc").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label("Show FPS on game screen").on_hover_text("Shows a small counter of rendered frames on the game screen. Applies on the next launch.");
-                crate::controller_ui::checkbox(ui, &mut draft.show_fps, "");
-                ui.end_row();
-                ui.label("Show IPS on game screen")
-                    .on_hover_text("Shows changed images per second at the top right. Applies on next launch. Uses CPU pixel readback for OpenGL ES.");
-                crate::controller_ui::checkbox(ui, &mut draft.show_ips, "");
-                ui.end_row();
-                ui.label("Show CPU/GPU/RAM usage")
-                    .on_hover_text("Shows PocketHLE-Reborn CPU and resident RAM usage plus system GPU load at the top left. GPU shows N/A when unavailable. Applies on next launch.");
-                crate::controller_ui::checkbox(ui, &mut draft.show_cpu_gpu, "");
-                ui.end_row();
-                ui.label("Experimental VFP fast mode")
-                    .on_hover_text("Applies on next launch. Can produce incorrect ARM floating-point results or flags.");
-                crate::controller_ui::checkbox(ui, &mut draft.experimental_vfp, "");
-                ui.end_row();
-                ui.label("Library root");
-                const SHOW_CAB_CLEANUP: bool = false;
-                let cleanup_available = !self.library_busy
-                    && self.running_game.is_none()
-                    && self.pending_run.is_none();
-                let cleanup_clicked = ui.vertical(|ui| {
-                    ui.label(library_root);
-                    SHOW_CAB_CLEANUP && ui.add_enabled_ui(cleanup_available, |ui| {
-                        crate::controller_ui::button(ui, "Clean up CAB install files")
-                            .on_hover_text("Move verified duplicate CAB files to a backup folder in the library.")
-                            .clicked()
-                    }).inner
-                }).inner;
-                if cleanup_clicked {
-                    self.library_busy = true;
-                    self.status = "Checking CAB install files…".into();
-                    let root = self.library.root().to_path_buf();
-                    let tx = self.events_tx.clone();
-                    let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || {
-                        let result = pocket_library::cab_cleanup::run(&root)
-                            .map_err(|error| error.to_string());
-                        let _ = tx.send(UiEvent::CabCleanupFinished(result));
-                        ctx.request_repaint();
-                    });
-                }
-                ui.end_row();
-        });
-
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Diagnostics");
-        egui::Grid::new("emulator_diagnostics").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label("Verbosity (0..3)");
-                let slider = ui.add(egui::Slider::new(&mut draft.verbosity, 0..=3));
-                crate::controller_ui::track_focus(ui, &slider);
-                ui.end_row();
-
-        });
-        ui.add_space(12.0);
+Self::ui_graphics_settings(ui,&mut draft);
+Self::ui_recording_settings(ui,&mut draft);
+self.ui_misc_settings(ui,&mut draft);
+Self::ui_diagnostics_settings(ui,&mut draft);
         }
 
         if Self::SHOW_GLOBAL_DEVICE_IDENTITY && self.screen.is_platform() {
@@ -5719,27 +5519,16 @@ impl PocketLauncher {
                 lib.config_mut().last_import_dir = Some(parent);
                 lib.save_config().map_err(|e| e.to_string())?;
                 let pending = lib.prepare_import(&path).map_err(|e| e.to_string())?;
-                if !pending.updates().is_empty()
+                if !matches!(pending.next_review(), pocket_library::ImportReview::Ready)
                     || pending.entries().iter().any(GameEntry::is_gizmondo_shell)
-                    || !pending.platform_choices().is_empty()
-                    || !pending.cabinet_choices().is_empty()
-                    || !pending.executable_choices().is_empty()
                 {
                     tx.send(UiEvent::ImportPrepared(pending))
                         .map_err(|e| e.to_string())?;
                     return Ok(None);
                 }
-                let before = pocket_library::import_setup::Presence::read(lib.games(), lib.root());
-                let existing_ids: Vec<_> = lib.games().iter().map(|game| game.id.clone()).collect();
-                let entries = lib
-                    .apply_prepared_import(pending, false)
-                    .map_err(|e| e.to_string())?;
-                Ok(Some(ImportedGames::analyze(
-                    entries,
-                    &lib,
-                    &existing_ids,
-                    before,
-                )))
+                ImportedGames::apply(&mut lib, pending, false)
+                    .map(Some)
+                    .map_err(|e| e.to_string())
             })();
             if let Some(result) = result.transpose() {
                 let _ = tx.send(UiEvent::ImportFinished(result));

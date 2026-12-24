@@ -229,6 +229,18 @@ repository, documentation attachment or public artifact.
 
 ## Validation
 
+For a host-only regression pass without SDL, GTK or a native CPU backend,
+run the following from the workspace root.
+
+```sh
+cargo test --locked --workspace --exclude pocket-desktop --no-default-features --lib --bins --tests --no-fail-fast -- --test-threads=1
+```
+
+With the Desktop prerequisites installed, remove `--exclude pocket-desktop`.
+This covers the JNI crate on the build host. Android ABI checks and actual
+device launches require the Android toolchain. Use the full build below
+when changing native code, audio devices or CPU execution.
+
 After source changes, run the appropriate checks with the pinned toolchain:
 
 ```sh

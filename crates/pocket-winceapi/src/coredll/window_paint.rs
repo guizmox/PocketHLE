@@ -293,13 +293,7 @@ pub(super) fn begin_paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         let saved = ctx.kernel.gdi.paint_erase_frames.remove(index);
         resumed_update = saved.update_rect;
         let f = saved.frame;
-        for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-            .into_iter()
-            .zip(f.args)
-        {
-            ctx.cpu.write_reg(reg, value)?;
-        }
-        ctx.cpu.write_reg(ArmReg::Lr, f.lr)?;
+        f.restore_on_current_stack(ctx.cpu)?;
     }
 
     // BeginPaint(hwnd, lpPaint) -> HDC. Apply and report any pending

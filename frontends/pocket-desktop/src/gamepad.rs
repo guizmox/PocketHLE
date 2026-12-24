@@ -387,76 +387,33 @@ fn list(devices: &BTreeMap<u32, Device>, ctx: &egui::Context) -> Event {
             .collect(),
     )
 }
-fn worker(
-    ctx: &egui::Context,
-    tx: &Sender<Event>,
-    alive: &AtomicBool,
-    profile: &AtomicU8,
-    selected: &AtomicUsize,
-    enabled: &AtomicBool,
-    accelerometer_enabled: &AtomicBool,
-    commands: &Receiver<crate::rumble::Command>,
-    steam_deck: bool,
-) -> Result<(), String> {
-    // egui's window is not an SDL window. SDL must receive reports even with
-    // no SDL keyboard focus; guest input is still gated by egui's real focus.
-    sdl3::hint::set("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
-    sdl3::hint::set("SDL_JOYSTICK_HIDAPI", "1");
-    sdl3::hint::set("SDL_JOYSTICK_HIDAPI_SWITCH", "1");
-    if steam_deck && crate::gamepad_host::is_wine() {
-        // Apply after normal defaults and before opening any SDL device.
-        // Explicit environment overrides remain available for advanced setups.
-        for (name, value) in crate::gamepad_host::PROTON_HINTS {
-            sdl3::hint::set(name, value);
-        }
-        log::info!("Controller profile: Wine/Proton XInput");
-    }
-    let sdl = sdl3::init().map_err(|e| e.to_string())?;
-    let controllers = sdl.gamepad().map_err(|e| e.to_string())?;
-    let joysticks = sdl.joystick().map_err(|e| e.to_string())?;
-    let mut events = sdl.event_pump().map_err(|e| e.to_string())?;
-    let mut devices = BTreeMap::new();
-    let mut state = Transitions::default();
-    scan(&controllers, &joysticks, &mut devices)?;
-    publish(
-        tx,
-        ctx,
-        list(&devices, ctx),
-        enabled.load(Ordering::Relaxed),
-    )?;
-    let mut motors = BTreeMap::<u64, Option<crate::rumble::Pattern>>::new();
-    let mut playing: Option<u32> = None;
-    let mut rumble_on = false;
-    let mut last_rumble = Instant::now() - Duration::from_secs(1);
-    let mut next_scan = Instant::now() + Duration::from_secs(1);
-    let sensors = sdl.sensor().ok();
-    let mut physical_sensor = accelerometer_enabled.load(Ordering::Relaxed);
-    let mut host_accelerometer = sensors
-        .as_ref()
-        .filter(|_| physical_sensor)
-        .and_then(open_host_accelerometer);
-    let mut next_acceleration = Instant::now();
-    let mut acceleration_controller = None;
-    let publish_acceleration = pocket_core::kernel::accelerometer::publish;
-    struct ClearAcceleration;
-    impl Drop for ClearAcceleration {
-        fn drop(&mut self) {
-            pocket_core::kernel::accelerometer::publish(false, None);
+struct RumbleState {
+    motors: BTreeMap<u64, Option<crate::rumble::Pattern>>,
+    playing: Option<u32>,
+    rumble_on: bool,
+    last_rumble: Instant,
+}
+impl RumbleState {
+    fn new() -> Self {
+        Self {
+            motors: BTreeMap::new(),
+            playing: None,
+            rumble_on: false,
+            last_rumble: Instant::now() - Duration::from_secs(1),
         }
     }
-    let _clear_acceleration = ClearAcceleration;
-    while alive.load(Ordering::Relaxed) {
-        state.deadzone = match profile.load(Ordering::Relaxed) {
-            0 => pocket_library::DpadDeadzone::Small,
-            1 => pocket_library::DpadDeadzone::Medium,
-            _ => pocket_library::DpadDeadzone::Large,
-        };
-        let selected = selected.load(Ordering::Relaxed);
+    fn update(
+        &mut self,
+        commands: &Receiver<crate::rumble::Command>,
+        devices: &mut BTreeMap<u32, Device>,
+        selected: usize,
+        enabled: &AtomicBool,
+    ) {
         while let Ok(command) = commands.try_recv() {
             use crate::rumble::Command;
             match command {
                 Command::Open(id, reply) => {
-                    let result = if motors.len() >= 64 {
+                    let result = if self.motors.len() >= 64 {
                         Err(8)
                     } else if devices
                         .get(&(selected as u32))
@@ -467,13 +424,13 @@ fn worker(
                         Err(50)
                     };
                     if reply.send(result).is_ok() && result.is_ok() {
-                        motors.insert(id, None);
+                        self.motors.insert(id, None);
                     }
                 }
                 Command::Apply(id, timings, submitted, reply) => {
                     let result = if submitted.elapsed() >= Duration::from_secs(1) {
                         Err(21)
-                    } else if !motors.contains_key(&id) {
+                    } else if !self.motors.contains_key(&id) {
                         Err(6)
                     } else if timings.is_empty() {
                         Ok(())
@@ -496,7 +453,7 @@ fn worker(
                         Err(21)
                     };
                     if result.is_ok() {
-                        motors.insert(
+                        self.motors.insert(
                             id,
                             if timings.is_empty() {
                                 None
@@ -508,12 +465,12 @@ fn worker(
                             },
                         );
                         // Force the owner loop to apply/stop immediately below.
-                        last_rumble = Instant::now() - Duration::from_secs(1);
+                        self.last_rumble = Instant::now() - Duration::from_secs(1);
                     }
                     let _ = reply.send(result);
                 }
                 Command::Close(id) => {
-                    motors.remove(&id);
+                    self.motors.remove(&id);
                 }
             }
         }
@@ -521,127 +478,138 @@ fn worker(
             .get(&(selected as u32))
             .filter(|d| d.has_rumble())
             .map(|_| selected as u32);
-        let on = enabled.load(Ordering::Relaxed) && motors.values().flatten().any(|p| p.active());
-        if target != playing {
-            if let Some(id) = playing {
+        let on =
+            enabled.load(Ordering::Relaxed) && self.motors.values().flatten().any(|p| p.active());
+        if target != self.playing {
+            if let Some(id) = self.playing {
                 if let Some(d) = devices.get_mut(&id) {
                     let _ = d.rumble(false);
                 }
             }
-            playing = target;
-            rumble_on = !on; // force the new device into the current state
+            self.playing = target;
+            self.rumble_on = !on; // force the new device into the current state
         }
-        if on != rumble_on || (on && last_rumble.elapsed() >= Duration::from_millis(40)) {
-            if let Some(id) = playing {
+        if on != self.rumble_on || (on && self.last_rumble.elapsed() >= Duration::from_millis(40)) {
+            if let Some(id) = self.playing {
                 if let Some(d) = devices.get_mut(&id) {
                     let _ = d.rumble(on);
                 }
             }
-            rumble_on = on;
-            last_rumble = Instant::now();
+            self.rumble_on = on;
+            self.last_rumble = Instant::now();
         }
-        joysticks.update();
-        for event in events.poll_iter() {
-            let mut changes = Vec::new();
-            match event {
-                SdlEvent::JoyDeviceAdded { .. } | SdlEvent::GamepadAdded { .. } => {
-                    if scan(&controllers, &joysticks, &mut devices)? {
-                        publish(
-                            tx,
-                            ctx,
-                            list(&devices, ctx),
-                            enabled.load(Ordering::Relaxed),
-                        )?;
-                    }
+    }
+}
+
+/// SDL handles stay on the worker thread. Both polling paths must feed
+/// the same transition history and apply the same guest input gate.
+struct InputPump<'a> {
+    controllers: &'a sdl3::GamepadSubsystem,
+    joysticks: &'a sdl3::JoystickSubsystem,
+    tx: &'a Sender<Event>,
+    ctx: &'a egui::Context,
+    enabled: &'a AtomicBool,
+}
+impl InputPump<'_> {
+    fn publish_change(&self, change: Event) -> Result<(), String> {
+        publish(
+            self.tx,
+            self.ctx,
+            change,
+            self.enabled.load(Ordering::Relaxed),
+        )
+    }
+    fn publish_devices(&self, devices: &BTreeMap<u32, Device>) -> Result<(), String> {
+        self.publish_change(list(devices, self.ctx))
+    }
+    fn event(
+        &self,
+        event: SdlEvent,
+        devices: &mut BTreeMap<u32, Device>,
+        state: &mut Transitions,
+    ) -> Result<(), String> {
+        let mut changes = Vec::new();
+        match event {
+            SdlEvent::JoyDeviceAdded { .. } | SdlEvent::GamepadAdded { .. } => {
+                if scan(self.controllers, self.joysticks, devices)? {
+                    self.publish_devices(devices)?;
                 }
-                SdlEvent::JoyDeviceRemoved { which, .. }
-                | SdlEvent::GamepadRemoved { which, .. } => {
-                    if devices.remove(&which.raw()).is_some() {
-                        changes = state.disconnect(which.raw() as usize);
-                        publish(
-                            tx,
-                            ctx,
-                            list(&devices, ctx),
-                            enabled.load(Ordering::Relaxed),
-                        )?;
-                    }
-                }
-                SdlEvent::GamepadRemapped { .. } => {
-                    publish(
-                        tx,
-                        ctx,
-                        list(&devices, ctx),
-                        enabled.load(Ordering::Relaxed),
-                    )?;
-                }
-                SdlEvent::GamepadButtonDown { which, button, .. } => {
-                    changes.extend(state.change(which.raw() as usize, button_name(button), true));
-                }
-                SdlEvent::GamepadButtonUp { which, button, .. } => {
-                    changes.extend(state.change(which.raw() as usize, button_name(button), false));
-                }
-                SdlEvent::GamepadAxisMotion {
-                    which, axis, value, ..
-                } => {
-                    changes = state.controller_axis(which.raw() as usize, axis, value);
-                    changes.extend(state.steering_axis(which.raw() as usize, axis, value));
-                    if matches!(axis, Axis::RightX | Axis::RightY) {
-                        changes.push(Event::AimAxis {
-                            device: which.raw() as usize,
-                            horizontal: axis == Axis::RightX,
-                            value: (value as f32 / 32767.0).clamp(-1.0, 1.0),
-                        });
-                    }
-                }
-                SdlEvent::JoyButtonDown {
-                    which, button_idx, ..
-                }
-                | SdlEvent::JoyButtonUp {
-                    which, button_idx, ..
-                } if devices.get(&which.raw()).is_some_and(Device::raw) => {
-                    changes.extend(state.change(
-                        which.raw() as usize,
-                        format!("SdlRawButton:{button_idx}"),
-                        matches!(event, SdlEvent::JoyButtonDown { .. }),
-                    ));
-                }
-                SdlEvent::JoyAxisMotion {
-                    which,
-                    axis_idx,
-                    value,
-                    ..
-                } if devices.get(&which.raw()).is_some_and(Device::raw) => {
-                    changes = state.axis(
-                        which.raw() as usize,
-                        &format!("SdlRawAxis:{axis_idx}-"),
-                        &format!("SdlRawAxis:{axis_idx}+"),
-                        value as f32 / 32767.0,
-                    );
-                }
-                SdlEvent::JoyHatMotion {
-                    which,
-                    hat_idx,
-                    state: hat,
-                    ..
-                } if devices.get(&which.raw()).is_some_and(Device::raw) => {
-                    changes = state.hat(which.raw() as usize, hat_idx, hat);
-                }
-                _ => {}
             }
-            for change in changes {
-                publish(tx, ctx, change, enabled.load(Ordering::Relaxed))?;
+            SdlEvent::JoyDeviceRemoved { which, .. } | SdlEvent::GamepadRemoved { which, .. } => {
+                if devices.remove(&which.raw()).is_some() {
+                    changes = state.disconnect(which.raw() as usize);
+                    self.publish_devices(devices)?;
+                }
             }
+            SdlEvent::GamepadRemapped { .. } => {
+                self.publish_devices(devices)?;
+            }
+            SdlEvent::GamepadButtonDown { which, button, .. } => {
+                changes.extend(state.change(which.raw() as usize, button_name(button), true));
+            }
+            SdlEvent::GamepadButtonUp { which, button, .. } => {
+                changes.extend(state.change(which.raw() as usize, button_name(button), false));
+            }
+            SdlEvent::GamepadAxisMotion {
+                which, axis, value, ..
+            } => {
+                changes = state.controller_axis(which.raw() as usize, axis, value);
+                changes.extend(state.steering_axis(which.raw() as usize, axis, value));
+                if matches!(axis, Axis::RightX | Axis::RightY) {
+                    changes.push(Event::AimAxis {
+                        device: which.raw() as usize,
+                        horizontal: axis == Axis::RightX,
+                        value: (value as f32 / 32767.0).clamp(-1.0, 1.0),
+                    });
+                }
+            }
+            SdlEvent::JoyButtonDown {
+                which, button_idx, ..
+            }
+            | SdlEvent::JoyButtonUp {
+                which, button_idx, ..
+            } if devices.get(&which.raw()).is_some_and(Device::raw) => {
+                changes.extend(state.change(
+                    which.raw() as usize,
+                    format!("SdlRawButton:{button_idx}"),
+                    matches!(event, SdlEvent::JoyButtonDown { .. }),
+                ));
+            }
+            SdlEvent::JoyAxisMotion {
+                which,
+                axis_idx,
+                value,
+                ..
+            } if devices.get(&which.raw()).is_some_and(Device::raw) => {
+                changes = state.axis(
+                    which.raw() as usize,
+                    &format!("SdlRawAxis:{axis_idx}-"),
+                    &format!("SdlRawAxis:{axis_idx}+"),
+                    value as f32 / 32767.0,
+                );
+            }
+            SdlEvent::JoyHatMotion {
+                which,
+                hat_idx,
+                state: hat,
+                ..
+            } if devices.get(&which.raw()).is_some_and(Device::raw) => {
+                changes = state.hat(which.raw() as usize, hat_idx, hat);
+            }
+            _ => {}
         }
-        // Explicit refresh also works when SDL's automatic event update is
-        // disabled. Drain queued transitions first so a short down/up pair is
-        // never replaced by its final snapshot. Transitions deduplicates both
-        // paths, including releases, and egui still owns the focus policy.
+        for change in changes {
+            self.publish_change(change)?;
+        }
+        Ok(())
+    }
+    fn poll(&self, devices: &BTreeMap<u32, Device>, state: &mut Transitions) -> Result<(), String> {
         for device in devices.values() {
             if !device.attached() {
                 continue;
             }
             let changes = match device {
-                Device::Controller(controller) => poll_controller(controller, &mut state),
+                Device::Controller(controller) => poll_controller(controller, state),
                 Device::Raw(joystick) => {
                     let id = joystick.id().raw() as usize;
                     let mut changes = Vec::new();
@@ -673,9 +641,133 @@ fn worker(
                 }
             };
             for change in changes {
-                publish(tx, ctx, change, enabled.load(Ordering::Relaxed))?;
+                self.publish_change(change)?;
             }
         }
+        Ok(())
+    }
+    fn rescan(
+        &self,
+        devices: &mut BTreeMap<u32, Device>,
+        state: &mut Transitions,
+    ) -> Result<(), String> {
+        let gone: Vec<_> = devices
+            .iter()
+            .filter(|(_, d)| !d.attached())
+            .map(|(id, _)| *id)
+            .collect();
+        let mut changed = false;
+        for id in gone {
+            devices.remove(&id);
+            for change in state.disconnect(id as usize) {
+                self.publish_change(change)?;
+            }
+            changed = true;
+        }
+        changed |= scan(self.controllers, self.joysticks, devices)?;
+        if changed {
+            self.publish_devices(devices)?;
+        }
+        Ok(())
+    }
+}
+
+/// Shared switches only. SDL resources belong exclusively to the worker.
+struct WorkerControls {
+    alive: AtomicBool,
+    profile: AtomicU8,
+    selected: AtomicUsize,
+    enabled: AtomicBool,
+    accelerometer_enabled: AtomicBool,
+}
+impl Default for WorkerControls {
+    fn default() -> Self {
+        Self {
+            alive: AtomicBool::new(true),
+            profile: AtomicU8::new(1),
+            selected: AtomicUsize::new(usize::MAX),
+            enabled: AtomicBool::new(false),
+            accelerometer_enabled: AtomicBool::new(true),
+        }
+    }
+}
+fn worker(
+    ctx: &egui::Context,
+    tx: &Sender<Event>,
+    controls: &WorkerControls,
+    commands: &Receiver<crate::rumble::Command>,
+    steam_deck: bool,
+) -> Result<(), String> {
+    let WorkerControls {
+        alive,
+        profile,
+        selected,
+        enabled,
+        accelerometer_enabled,
+    } = controls;
+    // egui's window is not an SDL window. SDL must receive reports even with
+    // no SDL keyboard focus; guest input is still gated by egui's real focus.
+    sdl3::hint::set("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+    sdl3::hint::set("SDL_JOYSTICK_HIDAPI", "1");
+    sdl3::hint::set("SDL_JOYSTICK_HIDAPI_SWITCH", "1");
+    if steam_deck && crate::gamepad_host::is_wine() {
+        // Apply after normal defaults and before opening any SDL device.
+        // Explicit environment overrides remain available for advanced setups.
+        for (name, value) in crate::gamepad_host::PROTON_HINTS {
+            sdl3::hint::set(name, value);
+        }
+        log::info!("Controller profile: Wine/Proton XInput");
+    }
+    let sdl = sdl3::init().map_err(|e| e.to_string())?;
+    let controllers = sdl.gamepad().map_err(|e| e.to_string())?;
+    let joysticks = sdl.joystick().map_err(|e| e.to_string())?;
+    let mut events = sdl.event_pump().map_err(|e| e.to_string())?;
+    let mut devices = BTreeMap::new();
+    let mut state = Transitions::default();
+    scan(&controllers, &joysticks, &mut devices)?;
+    let pump = InputPump {
+        controllers: &controllers,
+        joysticks: &joysticks,
+        tx,
+        ctx,
+        enabled,
+    };
+    pump.publish_devices(&devices)?;
+    let mut rumble = RumbleState::new();
+    let mut next_scan = Instant::now() + Duration::from_secs(1);
+    let sensors = sdl.sensor().ok();
+    let mut physical_sensor = accelerometer_enabled.load(Ordering::Relaxed);
+    let mut host_accelerometer = sensors
+        .as_ref()
+        .filter(|_| physical_sensor)
+        .and_then(open_host_accelerometer);
+    let mut next_acceleration = Instant::now();
+    let mut acceleration_controller = None;
+    let publish_acceleration = pocket_core::kernel::accelerometer::publish;
+    struct ClearAcceleration;
+    impl Drop for ClearAcceleration {
+        fn drop(&mut self) {
+            pocket_core::kernel::accelerometer::publish(false, None);
+        }
+    }
+    let _clear_acceleration = ClearAcceleration;
+    while alive.load(Ordering::Relaxed) {
+        state.deadzone = match profile.load(Ordering::Relaxed) {
+            0 => pocket_library::DpadDeadzone::Small,
+            1 => pocket_library::DpadDeadzone::Medium,
+            _ => pocket_library::DpadDeadzone::Large,
+        };
+        let selected = selected.load(Ordering::Relaxed);
+        rumble.update(commands, &mut devices, selected, enabled);
+        joysticks.update();
+        for event in events.poll_iter() {
+            pump.event(event, &mut devices, &mut state)?;
+        }
+        // Explicit refresh also works when SDL's automatic event update is
+        // disabled. Drain queued transitions first so a short down/up pair is
+        // never replaced by its final snapshot. Transitions deduplicates both
+        // paths, including releases, and egui still owns the focus policy.
+        pump.poll(&devices, &mut state)?;
         if Instant::now() >= next_acceleration {
             let requested = accelerometer_enabled.load(Ordering::Relaxed);
             if requested != physical_sensor {
@@ -723,28 +815,7 @@ fn worker(
             if accelerometer_enabled.load(Ordering::Relaxed) && host_accelerometer.is_none() {
                 host_accelerometer = sensors.as_ref().and_then(open_host_accelerometer);
             }
-            let gone: Vec<_> = devices
-                .iter()
-                .filter(|(_, d)| !d.attached())
-                .map(|(id, _)| *id)
-                .collect();
-            let mut changed = false;
-            for id in gone {
-                devices.remove(&id);
-                for change in state.disconnect(id as usize) {
-                    publish(tx, ctx, change, enabled.load(Ordering::Relaxed))?;
-                }
-                changed = true;
-            }
-            changed |= scan(&controllers, &joysticks, &mut devices)?;
-            if changed {
-                publish(
-                    tx,
-                    ctx,
-                    list(&devices, ctx),
-                    enabled.load(Ordering::Relaxed),
-                )?;
-            }
+            pump.rescan(&mut devices, &mut state)?;
             next_scan = Instant::now() + Duration::from_secs(1);
         }
         std::thread::sleep(Duration::from_millis(4));
@@ -758,17 +829,13 @@ fn worker(
 }
 pub struct Monitor {
     pub rx: Receiver<Event>,
-    alive: Arc<AtomicBool>,
-    profile: Arc<AtomicU8>,
-    selected: Arc<AtomicUsize>,
-    enabled: Arc<AtomicBool>,
-    accelerometer_enabled: Arc<AtomicBool>,
+    controls: Arc<WorkerControls>,
     thread: Option<JoinHandle<()>>,
     _commands: SyncSender<crate::rumble::Command>,
 }
 impl Monitor {
     pub fn set_deadzone(&self, value: pocket_library::DpadDeadzone) {
-        self.profile.store(
+        self.controls.profile.store(
             match value {
                 pocket_library::DpadDeadzone::Small => 0,
                 pocket_library::DpadDeadzone::Medium => 1,
@@ -778,18 +845,21 @@ impl Monitor {
         );
     }
     pub fn set_accelerometer_enabled(&self, enabled: bool) {
-        self.accelerometer_enabled.store(enabled, Ordering::Relaxed);
+        self.controls
+            .accelerometer_enabled
+            .store(enabled, Ordering::Relaxed);
     }
 
     pub fn set_output(&self, device: Option<usize>, enabled: bool) {
-        self.selected
+        self.controls
+            .selected
             .store(device.unwrap_or(usize::MAX), Ordering::Relaxed);
-        self.enabled.store(enabled, Ordering::Relaxed);
+        self.controls.enabled.store(enabled, Ordering::Relaxed);
     }
 }
 impl Drop for Monitor {
     fn drop(&mut self) {
-        self.alive.store(false, Ordering::Relaxed);
+        self.controls.alive.store(false, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -797,16 +867,8 @@ impl Drop for Monitor {
 }
 pub fn start(ctx: egui::Context, steam_deck: bool) -> Monitor {
     let (tx, rx) = mpsc::channel();
-    let alive = Arc::new(AtomicBool::new(true));
-    let worker_alive = alive.clone();
-    let profile = Arc::new(AtomicU8::new(1));
-    let worker_profile = profile.clone();
-    let selected = Arc::new(AtomicUsize::new(usize::MAX));
-    let worker_selected = selected.clone();
-    let enabled = Arc::new(AtomicBool::new(false));
-    let worker_enabled = enabled.clone();
-    let accelerometer_enabled = Arc::new(AtomicBool::new(true));
-    let worker_accelerometer_enabled = accelerometer_enabled.clone();
+    let controls = Arc::new(WorkerControls::default());
+    let worker_controls = Arc::clone(&controls);
     let (command_tx, command_rx) = mpsc::sync_channel(32);
     pocket_core::kernel::vibration::install_host(Arc::new(crate::rumble::Bridge::new(
         command_tx.clone(),
@@ -814,28 +876,14 @@ pub fn start(ctx: egui::Context, steam_deck: bool) -> Monitor {
     let thread = std::thread::Builder::new()
         .name("gamepad-input".into())
         .spawn(move || {
-            if let Err(error) = worker(
-                &ctx,
-                &tx,
-                &worker_alive,
-                &worker_profile,
-                &worker_selected,
-                &worker_enabled,
-                &worker_accelerometer_enabled,
-                &command_rx,
-                steam_deck,
-            ) {
+            if let Err(error) = worker(&ctx, &tx, &worker_controls, &command_rx, steam_deck) {
                 let _ = publish(&tx, &ctx, Event::Error(error), false);
             }
         })
         .expect("spawn controller worker");
     Monitor {
         rx,
-        alive,
-        profile,
-        selected,
-        enabled,
-        accelerometer_enabled,
+        controls,
         thread: Some(thread),
         _commands: command_tx,
     }
@@ -844,6 +892,58 @@ pub fn start(ctx: egui::Context, steam_deck: bool) -> Monitor {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn monitor_updates_the_worker_and_signals_shutdown_on_drop() {
+        let controls = Arc::new(WorkerControls::default());
+        let (_, rx) = mpsc::channel();
+        let (commands, _) = mpsc::sync_channel(1);
+        let monitor = Monitor {
+            rx,
+            controls: Arc::clone(&controls),
+            thread: None,
+            _commands: commands,
+        };
+        assert!(controls.alive.load(Ordering::Relaxed));
+        assert_eq!(controls.selected.load(Ordering::Relaxed), usize::MAX);
+        monitor.set_output(Some(42), true);
+        monitor.set_deadzone(pocket_library::DpadDeadzone::Large);
+        monitor.set_accelerometer_enabled(false);
+        assert_eq!(controls.selected.load(Ordering::Relaxed), 42);
+        assert!(controls.enabled.load(Ordering::Relaxed));
+        assert_eq!(controls.profile.load(Ordering::Relaxed), 2);
+        assert!(!controls.accelerometer_enabled.load(Ordering::Relaxed));
+        drop(monitor);
+        assert!(!controls.alive.load(Ordering::Relaxed));
+    }
+    #[test]
+    fn rumble_rejects_stale_requests_and_releases_closed_motors() {
+        use crate::rumble::Command;
+        use std::sync::mpsc::channel;
+        let (tx, rx) = channel();
+        let (reply, answers) = channel();
+        let mut state = RumbleState::new();
+        state.motors.insert(7, None);
+        tx.send(Command::Apply(
+            7,
+            vec![10],
+            Instant::now() - Duration::from_secs(2),
+            reply.clone(),
+        ))
+        .unwrap();
+        tx.send(Command::Apply(7, vec![], Instant::now(), reply.clone()))
+            .unwrap();
+        tx.send(Command::Close(7)).unwrap();
+        tx.send(Command::Apply(7, vec![], Instant::now(), reply.clone()))
+            .unwrap();
+        tx.send(Command::Open(8, reply)).unwrap();
+        state.update(&rx, &mut BTreeMap::new(), 0, &AtomicBool::new(true));
+        assert_eq!(
+            answers.try_iter().collect::<Vec<_>>(),
+            [Err(21), Ok(()), Err(6), Err(50)]
+        );
+        assert!(state.motors.is_empty());
+    }
     fn context(native: bool) -> (egui::Context, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         let c = egui::Context::default();
         let normal = Arc::new(AtomicUsize::new(0));

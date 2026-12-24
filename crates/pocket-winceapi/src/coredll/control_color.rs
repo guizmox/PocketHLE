@@ -49,13 +49,7 @@ pub(super) fn resume(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, K
         }
     }
     ctx.kernel.gdi.delete(f.dc);
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(f.frame.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Lr, f.frame.lr)?;
+    f.frame.restore_on_current_stack(ctx.cpu)?;
     ctx.cpu.write_reg(ArmReg::Sp, f.frame.sp)?;
     ctx.kernel.framebuffer.mark_dirty();
     Ok(Some(DispatchOutcome::ReturnedR0(u32::from(

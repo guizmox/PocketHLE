@@ -60,14 +60,7 @@ fn allocate(ctx: &mut CallCtx<'_>, f: &mut UpDownFrame) -> Result<bool, KernelEr
     Ok(p != 0)
 }
 fn restore(ctx: &mut CallCtx<'_>, f: &UpDownFrame) -> Result<(), KernelError> {
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(f.frame.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, f.frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, f.frame.lr)?;
+    f.frame.restore(ctx.cpu)?;
     Ok(())
 }
 fn finish(ctx: &mut CallCtx<'_>, f: UpDownFrame) -> Result<DispatchOutcome, KernelError> {

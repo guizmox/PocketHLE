@@ -269,6 +269,114 @@ fn dispose_object(ctx: &mut CallCtx<'_>, this: u32) {
     }
 }
 
+/// Read and CopyTo share a bounded view of the backing. Moving the source
+/// cursor is deferred until the destination has accepted the data.
+fn readable_bytes(length: u32, position: u64, count: u64) -> u32 {
+    u64::from(length).saturating_sub(position).min(count) as u32
+}
+fn peek(
+    ctx: &mut CallCtx<'_>,
+    stream: Stream,
+    storage: Backing,
+    count: u64,
+) -> Result<Vec<u8>, KernelError> {
+    let amount = readable_bytes(storage.length, stream.position, count);
+    if amount == 0 {
+        return Ok(Vec::new());
+    }
+    Ok(ctx
+        .cpu
+        .read_mem(storage.handle + stream.position as u32, amount)?)
+}
+fn advance(ctx: &mut CallCtx<'_>, this: u32, amount: u32) {
+    ctx.kernel
+        .com
+        .streams
+        .objects
+        .get_mut(&this)
+        .unwrap()
+        .position += amount as u64;
+}
+fn transfer(
+    ctx: &mut CallCtx<'_>,
+    this: u32,
+    stream: Stream,
+    storage: Backing,
+) -> Result<DispatchOutcome, KernelError> {
+    let buf = ctx.arg_u32(1)?;
+    let count = ctx.arg_u32(2)?;
+    let out = ctx.arg_u32(3)?;
+    if !count_output(ctx, out, 4)? {
+        return ret(POINTER);
+    }
+    let reading = crate::import_name(ctx.thunk) == "stream_read";
+    if count != 0
+        && !access(
+            ctx,
+            buf,
+            count,
+            if reading { Prot::WRITE } else { Prot::READ },
+        )?
+    {
+        return ret(POINTER);
+    }
+    let amount = if reading {
+        let bytes = peek(ctx, stream, storage, u64::from(count))?;
+        let amount = bytes.len() as u32;
+        if amount != 0 {
+            ctx.cpu.write_mem(buf, &bytes)?;
+            advance(ctx, this, amount);
+        }
+        amount
+    } else {
+        let bytes = if count == 0 {
+            Vec::new()
+        } else {
+            ctx.cpu.read_mem(buf, count)?
+        };
+        let Some(amount) = write(ctx, this, &bytes)? else {
+            return ret(FULL);
+        };
+        amount
+    };
+    if out != 0 {
+        ctx.cpu.write_mem(out, &amount.to_le_bytes())?;
+    }
+    ret(u32::from(reading && amount < count))
+}
+
+fn copy_to(
+    ctx: &mut CallCtx<'_>,
+    this: u32,
+    stream: Stream,
+    storage: Backing,
+) -> Result<DispatchOutcome, KernelError> {
+    let destination = ctx.arg_u32(1)?;
+    let count = ctx.arg_u32(2)? as u64 | ((ctx.arg_u32(3)? as u64) << 32);
+    let read_out = ctx.arg_u32(4)?;
+    let written_out = ctx.arg_u32(5)?;
+    if !count_output(ctx, read_out, 8)? || !count_output(ctx, written_out, 8)? {
+        return ret(POINTER);
+    }
+    if !ctx.kernel.com.streams.objects.contains_key(&destination) {
+        return ret(0x8000_4001);
+    }
+    if destination == this {
+        return ret(INVALID);
+    }
+    let bytes = peek(ctx, stream, storage, count)?;
+    let amount = bytes.len() as u32;
+    let Some(written) = write(ctx, destination, &bytes)? else {
+        return ret(FULL);
+    };
+    advance(ctx, this, amount);
+    for (out, value) in [(read_out, amount), (written_out, written)] {
+        if out != 0 {
+            ctx.cpu.write_mem(out, &(value as u64).to_le_bytes())?;
+        }
+    }
+    ret(u32::from((amount as u64) < count))
+}
 fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let this = ctx.arg_u32(0)?;
     let Some(stream) = ctx.kernel.com.streams.objects.get(&this).copied() else {
@@ -315,58 +423,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
             dispose_object(ctx, this);
             ret(0)
         }
-        "stream_read" | "stream_write" => {
-            let buf = ctx.arg_u32(1)?;
-            let count = ctx.arg_u32(2)?;
-            let out = ctx.arg_u32(3)?;
-            if !count_output(ctx, out, 4)? {
-                return ret(POINTER);
-            }
-            let reading = crate::import_name(ctx.thunk) == "stream_read";
-            if count != 0
-                && !access(
-                    ctx,
-                    buf,
-                    count,
-                    if reading { Prot::WRITE } else { Prot::READ },
-                )?
-            {
-                return ret(POINTER);
-            }
-            let amount = if reading {
-                let amount = (storage.length as u64)
-                    .saturating_sub(stream.position)
-                    .min(count as u64) as u32;
-                if amount != 0 {
-                    let bytes = ctx
-                        .cpu
-                        .read_mem(storage.handle + stream.position as u32, amount)?;
-                    ctx.cpu.write_mem(buf, &bytes)?;
-                    ctx.kernel
-                        .com
-                        .streams
-                        .objects
-                        .get_mut(&this)
-                        .unwrap()
-                        .position += amount as u64;
-                }
-                amount
-            } else {
-                let bytes = if count == 0 {
-                    Vec::new()
-                } else {
-                    ctx.cpu.read_mem(buf, count)?
-                };
-                let Some(amount) = write(ctx, this, &bytes)? else {
-                    return ret(FULL);
-                };
-                amount
-            };
-            if out != 0 {
-                ctx.cpu.write_mem(out, &amount.to_le_bytes())?;
-            }
-            ret(u32::from(reading && amount < count))
-        }
+        "stream_read" | "stream_write" => transfer(ctx, this, stream, storage),
         "stream_seek" => {
             // CE's MSVC ABI passes LARGE_INTEGER as two consecutive DWORDs.
             let delta = (ctx.arg_u32(1)? as u64 | ((ctx.arg_u32(2)? as u64) << 32)) as i64;
@@ -408,46 +465,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
                 FULL
             })
         }
-        "stream_copy_to" => {
-            let destination = ctx.arg_u32(1)?;
-            let count = ctx.arg_u32(2)? as u64 | ((ctx.arg_u32(3)? as u64) << 32);
-            let read_out = ctx.arg_u32(4)?;
-            let written_out = ctx.arg_u32(5)?;
-            if !count_output(ctx, read_out, 8)? || !count_output(ctx, written_out, 8)? {
-                return ret(POINTER);
-            }
-            if !ctx.kernel.com.streams.objects.contains_key(&destination) {
-                return ret(0x8000_4001);
-            }
-            if destination == this {
-                return ret(INVALID);
-            }
-            let amount = (storage.length as u64)
-                .saturating_sub(stream.position)
-                .min(count) as u32;
-            let bytes = if amount == 0 {
-                Vec::new()
-            } else {
-                ctx.cpu
-                    .read_mem(storage.handle + stream.position as u32, amount)?
-            };
-            let Some(written) = write(ctx, destination, &bytes)? else {
-                return ret(FULL);
-            };
-            ctx.kernel
-                .com
-                .streams
-                .objects
-                .get_mut(&this)
-                .unwrap()
-                .position += amount as u64;
-            for (out, value) in [(read_out, amount), (written_out, written)] {
-                if out != 0 {
-                    ctx.cpu.write_mem(out, &(value as u64).to_le_bytes())?;
-                }
-            }
-            ret(u32::from((amount as u64) < count))
-        }
+        "stream_copy_to" => copy_to(ctx, this, stream, storage),
         // These streams are direct, not transacted: Commit has no deferred data
         // to flush and Revert cannot roll bytes back (the documented contract).
         "stream_commit" | "stream_revert" => ret(0),
@@ -702,5 +720,18 @@ mod tests {
             DispatchOutcome::ReturnedR0(INVALID)
         );
         assert_eq!(cpu.read_u32_le(0x1000).unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::*;
+    #[test]
+    fn stream_bounds_are_checked_before_narrowing_to_ce_addresses() {
+        assert_eq!(readable_bytes(12, 4, 3), 3);
+        assert_eq!(readable_bytes(12, 4, u64::MAX), 8);
+        assert_eq!(readable_bytes(12, 12, 100), 0);
+        assert_eq!(readable_bytes(12, u64::MAX, 1), 0);
+        assert_eq!(readable_bytes(u32::MAX, 0, u64::MAX), u32::MAX);
     }
 }

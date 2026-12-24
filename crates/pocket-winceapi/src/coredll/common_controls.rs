@@ -945,14 +945,7 @@ fn tree_words(item: Option<pocket_kernel::controls::common::ItemNotification>) -
 }
 fn finish(ctx: &mut CallCtx<'_>, f: NotifyFrame) -> Result<DispatchOutcome, KernelError> {
     ctx.kernel.heap.free(f.scratch);
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(f.frame.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, f.frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, f.frame.lr)?;
+    f.frame.restore(ctx.cpu)?;
     Ok(if f.modal {
         DispatchOutcome::JumpTo(f.thunk)
     } else {

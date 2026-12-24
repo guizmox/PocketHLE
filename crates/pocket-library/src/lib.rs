@@ -2118,7 +2118,37 @@ pub struct InstallerCabinetChoice {
     addon_target: Option<(GameEntry, PathBuf)>,
 }
 
+/// Next decision for a sequential import wizard. Recompute it after every
+/// selection because choosing a platform can change the remaining choices.
+/// Batch callers can still inspect the individual lists directly.
+pub enum ImportReview {
+    Cabinet,
+    Platform { id: String, name: String },
+    CeProfile { id: String, name: String },
+    Executable,
+    Update,
+    Ready,
+}
+
 impl PreparedImport {
+    pub fn next_review(&self) -> ImportReview {
+        if !self.cabinet_choices().is_empty() {
+            return ImportReview::Cabinet;
+        }
+        if let Some((id, name)) = self.platform_choices().into_iter().next() {
+            return ImportReview::Platform { id, name };
+        }
+        if let Some((id, name)) = self.ce_profile_choices().into_iter().next() {
+            return ImportReview::CeProfile { id, name };
+        }
+        if !self.executable_choices().is_empty() {
+            return ImportReview::Executable;
+        }
+        if !self.updates().is_empty() {
+            return ImportReview::Update;
+        }
+        ImportReview::Ready
+    }
     pub fn executable_choices(&self) -> &[ImportExecutableChoice] {
         &self.executable_choices
     }

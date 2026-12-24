@@ -101,17 +101,6 @@ pub(crate) fn get_next_tab_item(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     Ok(DispatchOutcome::ReturnedR0(next))
 }
 
-fn restore(ctx: &mut CallCtx<'_>, frame: GuestCallFrame) -> Result<(), KernelError> {
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(frame.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-    Ok(())
-}
 fn invoke(
     ctx: &mut CallCtx<'_>,
     state: DialogKeyFrame,
@@ -212,7 +201,7 @@ pub(crate) fn is_dialog_message(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     }) {
         let code = ctx.cpu.read_reg(ArmReg::R0)?;
         let state = ctx.kernel.dialog_key_frames.pop().unwrap();
-        restore(ctx, state.frame)?;
+        state.frame.restore(ctx.cpu)?;
         return if state.stage == 1 {
             Ok(DispatchOutcome::ReturnedR0(1))
         } else {

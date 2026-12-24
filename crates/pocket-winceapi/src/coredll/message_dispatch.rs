@@ -2274,6 +2274,29 @@ mod callback_contract_tests {
     use pocket_cpu::{stub::StubCpu, Cpu};
 
     #[test]
+    fn full_and_current_stack_restores_differ_only_in_stack_ownership() {
+        let mut cpu = StubCpu::new();
+        let saved = GuestCallFrame {
+            args: [4, 3, 2, 1],
+            sp: 0x2000,
+            lr: 0x1235,
+        };
+        for restore_stack in [false, true] {
+            cpu.write_reg(ArmReg::Sp, 0x1f00).unwrap();
+            prepare_window_callback(&mut cpu, 0x3000, [0; 4]).unwrap();
+            if restore_stack {
+                saved.restore(&mut cpu).unwrap();
+            } else {
+                saved.restore_on_current_stack(&mut cpu).unwrap();
+            }
+            let actual = GuestCallFrame::capture(&mut cpu).unwrap();
+            assert_eq!(actual.args, saved.args);
+            assert_eq!(actual.lr, saved.lr);
+            assert_eq!(actual.sp, if restore_stack { saved.sp } else { 0x1f00 });
+        }
+    }
+
+    #[test]
     fn nested_callbacks_unwind_in_order_and_return_the_result_in_r0() {
         let mut cpu = StubCpu::new();
         cpu.write_reg(ArmReg::Sp, 0x2000).unwrap();

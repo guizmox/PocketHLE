@@ -418,6 +418,24 @@ mod tests {
             .unwrap()
             .remove(0)
     }
+
+    #[test]
+    fn import_review_resolves_ce_profile_before_the_launch_executable() {
+        use crate::ImportReview;
+        let source = tempfile::tempdir().unwrap();
+        let zip = archive(source.path());
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(root.path()).unwrap();
+        let mut pending = library.prepare_import(&zip).unwrap();
+        let ImportReview::CeProfile { id, .. } = pending.next_review() else {
+            panic!("expected a device profile")
+        };
+        assert!(pending.choose_ce_profile(&id, Profile::Ce6));
+        assert!(matches!(pending.next_review(), ImportReview::Executable));
+        assert!(pending.choose_executable(&id, 0));
+        assert!(matches!(pending.next_review(), ImportReview::Ready));
+        assert!(library.games().is_empty());
+    }
     #[test]
     fn mixed_image_rejects_non_arm_system_core_with_a_real_filename_and_atomic_cleanup() {
         let source = tempfile::tempdir().unwrap();

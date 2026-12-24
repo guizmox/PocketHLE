@@ -123,6 +123,17 @@ See [input timing](history/GRAPHICS-EVIDENCE.md#desktop-input-stutter).
 
 ## Renderer implementation
 
+[Host capability detection](../crates/pocket-gles/src/gpu/capabilities.rs)
+uses complete extension names. ES 3 provides NPOT textures, 24-bit depth and
+the maximum texture level in core. The derivative shader path still checks
+its extension on ES. Native fixed-point fetch must also pass the vertex
+probe on the current context. Keep that probe with resource initialization.
+
+The software triangle path projects vertices and selects the visible face
+before scissoring. Texture gradients use the signed area and the original
+projective coordinates. The tests for screen axes and the quotient rule
+guard against inverting Y twice or interpolating already divided coordinates.
+
 <details>
 <summary>Renderer selection, shared geometry and scaling</summary>
 

@@ -50,7 +50,7 @@ fn restore_callback(ctx: &mut CallCtx<'_>, c: &SendCallback) -> Result<(), Kerne
         })
         .ok_or_else(|| KernelError::Dispatch("synchronous send frame missing".into()))?;
     let f = ctx.kernel.notify_message_frames.remove(index);
-    restore_callback_frame(ctx, f.frame)
+    f.frame.restore(ctx.cpu)
 }
 fn wake_window_thread(kernel: &mut KernelState, thread: usize) {
     if let Some(t) = thread

@@ -773,14 +773,7 @@ fn finish_capture(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kern
         return Ok(None);
     };
     let (_, _, f, result) = ctx.kernel.controls.capture_frames.remove(index);
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(f.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, f.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, f.lr)?;
+    f.restore(ctx.cpu)?;
     Ok(Some(DispatchOutcome::ReturnedR0(result)))
 }
 

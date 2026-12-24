@@ -53,7 +53,7 @@ fn finish(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError>
     ctx.kernel.gdi.shell_menus.measurements.clear();
     ctx.kernel.gdi.shell_menus.bars.remove(&TRACKING_HANDLE);
     ctx.kernel.framebuffer.mark_dirty();
-    restore_callback_frame(ctx, t.frame)?;
+    t.frame.restore(ctx.cpu)?;
     if result != 0 && t.flags & (0x100 | 0x80) == 0 {
         ctx.kernel
             .posted_messages

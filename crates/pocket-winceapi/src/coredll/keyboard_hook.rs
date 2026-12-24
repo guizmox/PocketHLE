@@ -80,13 +80,7 @@ pub(super) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
             );
             ctx.kernel.heap.free(frame.parameter);
             let _ = frame.request.result.send(consumed);
-            for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-                .into_iter()
-                .zip(frame.frame.args)
-            {
-                ctx.cpu.write_reg(reg, value)?;
-            }
-            ctx.cpu.write_reg(ArmReg::Lr, frame.frame.lr)?;
+            frame.frame.restore_on_current_stack(ctx.cpu)?;
         }
         return Ok(None);
     }

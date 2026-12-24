@@ -184,6 +184,42 @@ pub(crate) fn render_printf_values(
     })
 }
 
+fn append_printf_field(
+    out: &mut String,
+    mut piece: String,
+    conv: char,
+    precision: Option<usize>,
+    width: usize,
+    zero_pad: bool,
+    left_align: bool,
+) {
+    apply_printf_precision(&mut piece, conv, precision);
+    let pad = width.saturating_sub(piece.chars().count()).min(0x10000);
+    let numeric = matches!(
+        conv,
+        'd' | 'i' | 'u' | 'x' | 'X' | 'f' | 'F' | 'e' | 'E' | 'g' | 'G'
+    );
+    if zero_pad
+        && numeric
+        && !left_align
+        && (precision.is_none() || matches!(conv, 'f' | 'F' | 'e' | 'E' | 'g' | 'G'))
+    {
+        let sign = piece.starts_with('-');
+        if sign {
+            out.push('-');
+        }
+        out.extend(std::iter::repeat_n('0', pad));
+        out.push_str(if sign { &piece[1..] } else { &piece });
+    } else {
+        if !left_align {
+            out.extend(std::iter::repeat_n(' ', pad));
+        }
+        out.push_str(&piece);
+        if left_align {
+            out.extend(std::iter::repeat_n(' ', pad));
+        }
+    }
+}
 fn render_printf_arguments(
     ctx: &mut CallCtx<'_>,
     fmt: &str,
@@ -374,32 +410,9 @@ fn render_printf_arguments(
                 piece.push(other);
             }
         }
-        apply_printf_precision(&mut piece, conv, precision);
-        let pad = width.saturating_sub(piece.chars().count()).min(0x10000);
-        let numeric = matches!(
-            conv,
-            'd' | 'i' | 'u' | 'x' | 'X' | 'f' | 'F' | 'e' | 'E' | 'g' | 'G'
+        append_printf_field(
+            &mut out, piece, conv, precision, width, zero_pad, left_align,
         );
-        if zero_pad
-            && numeric
-            && !left_align
-            && (precision.is_none() || matches!(conv, 'f' | 'F' | 'e' | 'E' | 'g' | 'G'))
-        {
-            let sign = piece.starts_with('-');
-            if sign {
-                out.push('-');
-            }
-            out.extend(std::iter::repeat_n('0', pad));
-            out.push_str(if sign { &piece[1..] } else { &piece });
-        } else {
-            if !left_align {
-                out.extend(std::iter::repeat_n(' ', pad));
-            }
-            out.push_str(&piece);
-            if left_align {
-                out.extend(std::iter::repeat_n(' ', pad));
-            }
-        }
     }
     Ok(out)
 }
@@ -743,6 +756,70 @@ struct ScanResult {
     eof: bool,
 }
 
+mod scan;
+
+/// Return both cursors because a scanset consumes the closing bracket.
+/// A short fixed-width character field leaves the source untouched.
+fn scan_text(
+    src: &[u8],
+    mut si: usize,
+    f: &[u8],
+    mut fi: usize,
+    conv: u8,
+    width: usize,
+    wide_input: bool,
+) -> (usize, usize, bool) {
+    let mut eof = false;
+    let start = si;
+    match conv {
+        b'c' => {
+            let n = if width == usize::MAX { 1 } else { width };
+            let end = scanf_text_limit(src, si, n, wide_input);
+            let count = if wide_input {
+                String::from_utf8_lossy(&src[si..end])
+                    .encode_utf16()
+                    .count()
+            } else {
+                end - si
+            };
+            if count < n {
+                eof |= end == src.len();
+                return (start, fi, eof);
+            }
+            si = end;
+        }
+        b's' => {
+            let limit = scanf_text_limit(src, start, width, wide_input);
+            while si < src.len() && si < limit && !src[si].is_ascii_whitespace() {
+                si += 1;
+            }
+            if si == src.len() {
+                let units = if wide_input && width != usize::MAX {
+                    String::from_utf8_lossy(&src[start..si])
+                        .encode_utf16()
+                        .count()
+                } else {
+                    si - start
+                };
+                eof |= units < width;
+            }
+        }
+        _ => {
+            let (negated, members, next_fi) = scanf_scanset(f, fi);
+            fi = next_fi;
+            let limit = start.saturating_add(width);
+            while si < src.len() && si < limit {
+                let hit = members.contains(&src[si]);
+                if hit == negated {
+                    break;
+                }
+                si += 1;
+            }
+            eof |= si == src.len() && si < limit;
+        }
+    }
+    (si, fi, eof)
+}
 fn run_scan_bytes(
     ctx: &mut CallCtx<'_>,
     src: &[u8],
@@ -806,61 +883,22 @@ fn run_scan_bytes(
                 continue;
             }
 
-            // `*` suppresses the assignment: the conversion still happens
-            // and still has to succeed, it just consumes no argument.
-            let suppress = f[fi] == b'*';
-            if suppress {
-                fi += 1;
-            }
-
-            // Field width.
-            let mut width = 0usize;
-            while fi < f.len() && f[fi].is_ascii_digit() {
-                width = width * 10 + (f[fi] - b'0') as usize;
-                fi += 1;
-            }
-            let width = if width == 0 { usize::MAX } else { width };
-
-            // Length modifiers. `ll` (and the MSVC `I64`) widen to 64 bits;
-            // `h` narrows to 16. `l` on a float means `double`.
-            let mut short_form = false;
-            let mut long_count = 0u32;
-            loop {
-                match f.get(fi) {
-                    Some(b'h') => {
-                        short_form = true;
-                        fi += 1;
-                    }
-                    Some(b'l') | Some(b'L') => {
-                        long_count += 1;
-                        fi += 1;
-                    }
-                    Some(b'I') if f[fi..].starts_with(b"I64") => {
-                        long_count = 2;
-                        fi += 3;
-                    }
-                    _ => break,
-                }
-            }
+            let Some((
+                scan::Directive {
+                    conv,
+                    suppress,
+                    width,
+                    short_form,
+                    long_count,
+                    wide_dest,
+                },
+                next,
+            )) = scan::directive(f, fi, wide_input)
+            else {
+                break;
+            };
+            fi = next;
             let long_long = long_count >= 2;
-
-            let Some(&conv) = f.get(fi) else { break };
-            fi += 1;
-            let wide_dest = if short_form {
-                false
-            } else if long_count != 0 {
-                true
-            } else if matches!(conv, b'S' | b'C') {
-                !wide_input
-            } else {
-                wide_input
-            };
-            let conv = match conv {
-                b'S' => b's',
-                b'C' => b'c',
-                other => other,
-            };
-
             // Every conversion except `%c`, `%[` and `%n` skips leading
             // whitespace first.
             if !matches!(conv, b'c' | b'[' | b'n') {
@@ -885,55 +923,12 @@ fn run_scan_bytes(
                     }
                 }
                 b'd' | b'i' | b'u' | b'x' | b'X' | b'o' | b'p' => {
-                    let start = si;
-                    let mut neg = false;
-                    if si < src.len() && (src[si] == b'+' || src[si] == b'-') {
-                        neg = src[si] == b'-';
-                        si += 1;
-                    }
-                    // `%i` sniffs the base from the prefix; `%x` accepts an
-                    // optional `0x`; the rest are fixed.
-                    let mut radix: u32 = match conv {
-                        b'x' | b'X' | b'p' => 16,
-                        b'o' => 8,
-                        b'i' => 0,
-                        _ => 10,
+                    let number = scan::integer(src, si, width, conv);
+                    si = number.next;
+                    eof |= number.eof;
+                    let Some(acc) = number.value else {
+                        return Ok(if assigned == 0 { -1 } else { assigned });
                     };
-                    if (radix == 16 || radix == 0)
-                        && src.len() > si + 1
-                        && src[si] == b'0'
-                        && (src[si + 1] | 0x20) == b'x'
-                    {
-                        si += 2;
-                        radix = 16;
-                    } else if radix == 0 {
-                        radix = if src.get(si) == Some(&b'0') { 8 } else { 10 };
-                    }
-                    let digits_from = si;
-                    let limit = start.saturating_add(width);
-                    let mut acc: i64 = 0;
-                    let mut any = false;
-                    while si < src.len() && si < limit {
-                        let Some(d) = (src[si] as char).to_digit(radix) else {
-                            break;
-                        };
-                        acc = acc.wrapping_mul(radix as i64).wrapping_add(d as i64);
-                        any = true;
-                        si += 1;
-                    }
-                    eof |= si == src.len() && si < limit;
-                    if !any {
-                        // A lone `0x` with no hex digits still yields the 0.
-                        if radix == 16 && digits_from > start && digits_from - start >= 2 {
-                            si = digits_from - 1;
-                            acc = 0;
-                        } else {
-                            return Ok(if assigned == 0 { -1 } else { assigned });
-                        }
-                    }
-                    if neg {
-                        acc = acc.wrapping_neg();
-                    }
                     if !suppress {
                         let addr = next_arg(ctx)?;
                         scanf_store_int(ctx, addr, acc, short_form, long_long)?;
@@ -941,42 +936,12 @@ fn run_scan_bytes(
                     }
                 }
                 b'f' | b'e' | b'E' | b'g' | b'G' | b'a' => {
-                    let start = si;
-                    let limit = start.saturating_add(width);
-                    let mut end = si;
-                    if end < src.len() && (src[end] == b'+' || src[end] == b'-') {
-                        end += 1;
-                    }
-                    while end < src.len() && end < limit && src[end].is_ascii_digit() {
-                        end += 1;
-                    }
-                    if end < src.len() && end < limit && src[end] == b'.' {
-                        end += 1;
-                        while end < src.len() && end < limit && src[end].is_ascii_digit() {
-                            end += 1;
-                        }
-                    }
-                    // Only accept an exponent if it actually has digits, so
-                    // "1e" parses as 1.0 and leaves the 'e' unread.
-                    if end < src.len() && end < limit && (src[end] | 0x20) == b'e' {
-                        let mut probe = end + 1;
-                        if probe < src.len() && (src[probe] == b'+' || src[probe] == b'-') {
-                            probe += 1;
-                        }
-                        if probe < src.len() && src[probe].is_ascii_digit() {
-                            while probe < src.len() && probe < limit && src[probe].is_ascii_digit()
-                            {
-                                probe += 1;
-                            }
-                            end = probe;
-                        }
-                    }
-                    eof |= end == src.len() && end < limit;
-                    let text = std::str::from_utf8(&src[start..end]).unwrap_or("");
-                    let Ok(value) = text.parse::<f64>() else {
+                    let number = scan::float(src, si, width);
+                    si = number.next;
+                    eof |= number.eof;
+                    let Some(value) = number.value else {
                         return Ok(if assigned == 0 { -1 } else { assigned });
                     };
-                    si = end;
                     if !suppress {
                         let addr = next_arg(ctx)?;
                         if addr != 0 {
@@ -993,77 +958,18 @@ fn run_scan_bytes(
                         assigned += 1;
                     }
                 }
-                b'c' => {
-                    let n = if width == usize::MAX { 1 } else { width };
-                    let end = scanf_text_limit(src, si, n, wide_input);
-                    let count = if wide_input {
-                        String::from_utf8_lossy(&src[si..end])
-                            .encode_utf16()
-                            .count()
-                    } else {
-                        end - si
-                    };
-                    if count < n {
-                        eof |= end == src.len();
-                        return Ok(if assigned == 0 { -1 } else { assigned });
-                    }
-                    let bytes = scanf_text_output(&src[si..end], wide_dest, false, wide_input);
+                b'c' | b's' | b'[' => {
+                    let start = si;
+                    let (end, next, probed) = scan_text(src, si, f, fi, conv, width, wide_input);
                     si = end;
-                    if !suppress {
-                        let addr = next_arg(ctx)?;
-                        if addr != 0 {
-                            // `%c` does *not* append a terminator.
-                            ctx.cpu.write_mem(addr, &bytes)?;
-                        }
-                        assigned += 1;
-                    }
-                }
-                b's' => {
-                    let start = si;
-                    let limit = scanf_text_limit(src, start, width, wide_input);
-                    while si < src.len() && si < limit && !src[si].is_ascii_whitespace() {
-                        si += 1;
-                    }
-                    if si == src.len() {
-                        let units = if wide_input && width != usize::MAX {
-                            String::from_utf8_lossy(&src[start..si])
-                                .encode_utf16()
-                                .count()
-                        } else {
-                            si - start
-                        };
-                        eof |= units < width;
-                    }
+                    fi = next;
+                    eof |= probed;
                     if si == start {
                         return Ok(if assigned == 0 { -1 } else { assigned });
                     }
-                    let bytes = scanf_text_output(&src[start..si], wide_dest, true, wide_input);
                     if !suppress {
-                        let addr = next_arg(ctx)?;
-                        if addr != 0 {
-                            ctx.cpu.write_mem(addr, &bytes)?;
-                        }
-                        assigned += 1;
-                    }
-                }
-                b'[' => {
-                    let (negated, members, next_fi) = scanf_scanset(f, fi);
-                    fi = next_fi;
-                    let start = si;
-                    let limit = start.saturating_add(width);
-                    while si < src.len() && si < limit {
-                        let hit = members.contains(&src[si]);
-                        if hit == negated {
-                            break;
-                        }
-                        si += 1;
-                    }
-                    eof |= si == src.len() && si < limit;
-                    if si == start {
-                        return Ok(if assigned == 0 { -1 } else { assigned });
-                    }
-                    let bytes = scanf_text_output(&src[start..si], wide_dest, true, wide_input);
-                    if !suppress {
+                        let bytes =
+                            scanf_text_output(&src[start..si], wide_dest, conv != b'c', wide_input);
                         let addr = next_arg(ctx)?;
                         if addr != 0 {
                             ctx.cpu.write_mem(addr, &bytes)?;
@@ -1476,5 +1382,32 @@ mod bounded_format_tests {
                 "{api}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod field_contracts {
+    use super::*;
+    #[test]
+    fn precision_and_sign_control_numeric_padding() {
+        for (precision, zero, left, expected) in [
+            (None, true, false, "-0012"),
+            (Some(3), true, false, " -012"),
+            (None, false, true, "-12  "),
+        ] {
+            let mut text = String::new();
+            append_printf_field(&mut text, "-12".into(), 'd', precision, 5, zero, left);
+            assert_eq!(text, expected);
+        }
+    }
+    #[test]
+    fn character_width_counts_utf16_units_and_preserves_partial_input() {
+        let data = "🦀Z".as_bytes();
+        assert_eq!(scan_text(data, 0, b"", 0, b'c', 2, true), (4, 0, false));
+        assert_eq!(scan_text(data, 0, b"", 0, b'c', 4, true), (0, 0, true));
+        assert_eq!(
+            scan_text(b"aa!", 0, b"a]!", 0, b'[', 8, false),
+            (2, 2, false)
+        );
     }
 }

@@ -8,7 +8,7 @@ use pocket_kernel::{
     registry::RegistryValue,
     DispatchOutcome, KernelError,
 };
-use pocket_pe::typelib::{Function, Library, TypeDesc};
+use pocket_pe::typelib::{Function, Library, TypeDesc, TypeInfo};
 use std::sync::Arc;
 
 #[path = "ole_invoke.rs"]
@@ -662,6 +662,209 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     result
 }
+fn query_interface(
+    ctx: &mut CallCtx<'_>,
+    this: u32,
+    object: &Object,
+) -> Result<DispatchOutcome, KernelError> {
+    let iid = ctx.arg_u32(1)?;
+    let out = ctx.arg_u32(2)?;
+    if !output(ctx, out)? || !access(ctx, iid, 16, Prot::READ)? {
+        return ret(POINTER);
+    }
+    let bytes = ctx.cpu.read_mem(iid, 16)?;
+    let unknown = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+    let mut supported = unknown;
+    supported[0] = if object.kind == Kind::Library { 2 } else { 1 };
+    supported[1] = 4;
+    supported[2] = 2;
+    if bytes != unknown && bytes != supported {
+        return ret(0x80004002);
+    }
+    ctx.kernel
+        .com
+        .automation
+        .objects
+        .get_mut(&this)
+        .unwrap()
+        .refs = object
+        .refs
+        .checked_add(1)
+        .ok_or_else(|| KernelError::Dispatch("Automation reference overflow".into()))?;
+    publish_object(ctx, out, this)
+}
+
+fn type_attributes(
+    ctx: &mut CallCtx<'_>,
+    this: u32,
+    metadata: &Library,
+    info: Option<&TypeInfo>,
+) -> Result<DispatchOutcome, KernelError> {
+    let out = ctx.arg_u32(1)?;
+    if !output(ctx, out)? {
+        return ret(POINTER);
+    }
+    let mut allocations = Vec::new();
+    let p = alloc(ctx, if info.is_some() { 76 } else { 32 }, &mut allocations)?;
+    if p == 0 {
+        return ret(NO_MEMORY);
+    }
+    let mut ok = true;
+    if let Some(info) = info {
+        let mut bytes = [0; 76];
+        bytes[..16].copy_from_slice(&info.guid);
+        bytes[16..20].copy_from_slice(&metadata.lcid.to_le_bytes());
+        bytes[24..32].fill(0xff);
+        bytes[36..40].copy_from_slice(&info.size.to_le_bytes());
+        bytes[40..44].copy_from_slice(&info.kind.to_le_bytes());
+        for (at, value) in [
+            (44, info.functions.len() as u16),
+            (46, info.variables),
+            (48, info.implementations.len() as u16),
+            (50, info.vtable_size),
+            (52, info.alignment),
+            (54, info.flags),
+            (56, info.version.0),
+            (58, info.version.1),
+        ] {
+            bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        ctx.cpu.write_mem(p, &bytes)?;
+        if let Some(alias) = &info.alias {
+            ok = type_desc(ctx, alias, p + 60, &mut allocations)?;
+        }
+    } else {
+        let mut bytes = [0; 32];
+        bytes[..16].copy_from_slice(&metadata.guid);
+        bytes[16..20].copy_from_slice(&metadata.lcid.to_le_bytes());
+        bytes[20..24].copy_from_slice(&metadata.syskind.to_le_bytes());
+        bytes[24..26].copy_from_slice(&metadata.version.0.to_le_bytes());
+        bytes[26..28].copy_from_slice(&metadata.version.1.to_le_bytes());
+        bytes[28..30].copy_from_slice(&metadata.flags.to_le_bytes());
+        ctx.cpu.write_mem(p, &bytes)?;
+    }
+    finish_descriptor(ctx, this, out, p, allocations, ok)
+}
+
+fn function_descriptor(
+    ctx: &mut CallCtx<'_>,
+    this: u32,
+    info: Option<&TypeInfo>,
+) -> Result<DispatchOutcome, KernelError> {
+    let index = ctx.arg_u32(1)? as usize;
+    let out = ctx.arg_u32(2)?;
+    if !output(ctx, out)? {
+        return ret(POINTER);
+    }
+    let Some(function) = info.and_then(|info| info.functions.get(index)) else {
+        return ret(MISSING);
+    };
+    let mut allocations = Vec::new();
+    let p = alloc(ctx, 52, &mut allocations)?;
+    let params = if function.parameters.is_empty() {
+        0
+    } else {
+        alloc(ctx, function.parameters.len() as u32 * 16, &mut allocations)?
+    };
+    if p == 0 || !function.parameters.is_empty() && params == 0 {
+        return finish_descriptor(ctx, this, out, p, allocations, false);
+    }
+    let mut bytes = [0; 52];
+    bytes[..4].copy_from_slice(&function.id.to_le_bytes());
+    bytes[8..12].copy_from_slice(&params.to_le_bytes());
+    bytes[12..16].copy_from_slice(&function.kind.to_le_bytes());
+    bytes[16..20].copy_from_slice(&function.invoke.to_le_bytes());
+    bytes[20..24].copy_from_slice(&function.callconv.to_le_bytes());
+    bytes[24..26].copy_from_slice(&(function.parameters.len() as u16).to_le_bytes());
+    bytes[26..28].copy_from_slice(&function.optional.to_le_bytes());
+    bytes[28..30].copy_from_slice(&function.vtable_offset.to_le_bytes());
+    bytes[48..50].copy_from_slice(&function.flags.to_le_bytes());
+    ctx.cpu.write_mem(p, &bytes)?;
+    let mut ok = type_desc(ctx, &function.result, p + 32, &mut allocations)?;
+    for (index, param) in function.parameters.iter().enumerate() {
+        ok &= type_desc(ctx, &param.ty, params + index as u32 * 16, &mut allocations)?;
+        ctx.cpu
+            .write_mem(params + index as u32 * 16 + 12, &param.flags.to_le_bytes())?;
+    }
+    finish_descriptor(ctx, this, out, p, allocations, ok)
+}
+
+fn member_names(ctx: &mut CallCtx<'_>, object: &Object) -> Result<DispatchOutcome, KernelError> {
+    let metadata = &object.metadata;
+    let (id, array, count, out) = (
+        ctx.arg_u32(1)? as i32,
+        ctx.arg_u32(2)?,
+        ctx.arg_u32(3)?,
+        ctx.arg_u32(4)?,
+    );
+    if !output(ctx, out)?
+        || count > 1024
+        || count != 0 && !access(ctx, array, count * 4, Prot::WRITE)?
+    {
+        return ret(POINTER);
+    }
+    let Kind::TypeInfo { index, .. } = object.kind else {
+        return ret(INVALID);
+    };
+    let Some(function) = info_function(metadata, index, Some(id), None, 0) else {
+        return ret(MISSING);
+    };
+    let names =
+        std::iter::once(function.name).chain(function.parameters.into_iter().map(|p| p.name));
+    let mut strings = Vec::new();
+    let result = (|| -> Result<u32, KernelError> {
+        for name in names.take(count as usize).take_while(|n| !n.is_empty()) {
+            let bstr = crate::msxml::alloc_bstr(ctx, &name)?;
+            if bstr == 0 {
+                return Ok(NO_MEMORY);
+            }
+            strings.push(bstr);
+        }
+        let bytes: Vec<_> = strings.iter().flat_map(|p| p.to_le_bytes()).collect();
+        ctx.cpu.write_mem(array, &bytes)?;
+        ctx.cpu
+            .write_mem(out, &(strings.len() as u32).to_le_bytes())?;
+        Ok(0)
+    })();
+    if !matches!(result, Ok(0)) {
+        for p in strings {
+            crate::coredll::do_free(ctx, p - 4);
+        }
+    }
+    match result {
+        Ok(hr) => ret(hr),
+        Err(error) => Err(error),
+    }
+}
+
+fn containing_library(
+    ctx: &mut CallCtx<'_>,
+    object: &Object,
+) -> Result<DispatchOutcome, KernelError> {
+    let out = ctx.arg_u32(1)?;
+    let index_out = ctx.arg_u32(2)?;
+    if !output(ctx, out)? || !output(ctx, index_out)? {
+        return ret(POINTER);
+    }
+    let Kind::TypeInfo { parent, index } = object.kind else {
+        return ret(INVALID);
+    };
+    ctx.kernel
+        .com
+        .automation
+        .objects
+        .get_mut(&parent)
+        .unwrap()
+        .refs = ctx.kernel.com.automation.objects[&parent]
+        .refs
+        .checked_add(1)
+        .ok_or_else(|| KernelError::Dispatch("Automation parent reference overflow".into()))?;
+    ctx.cpu.write_mem(out, &parent.to_le_bytes())?;
+    ctx.cpu
+        .write_mem(index_out, &(index as u32).to_le_bytes())?;
+    ret(0)
+}
+
 fn dispatch_inner(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let this = ctx.arg_u32(0)?;
     let Some(object) = ctx.kernel.com.automation.objects.get(&this).cloned() else {
@@ -674,33 +877,7 @@ fn dispatch_inner(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
     };
     match crate::import_name(ctx.thunk).as_ref() {
         "automation_notimpl" => ret(0x8000_4001),
-        "automation_query" => {
-            let iid = ctx.arg_u32(1)?;
-            let out = ctx.arg_u32(2)?;
-            if !output(ctx, out)? || !access(ctx, iid, 16, Prot::READ)? {
-                return ret(POINTER);
-            }
-            let bytes = ctx.cpu.read_mem(iid, 16)?;
-            let unknown = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
-            let mut supported = unknown;
-            supported[0] = if object.kind == Kind::Library { 2 } else { 1 };
-            supported[1] = 4;
-            supported[2] = 2;
-            if bytes != unknown && bytes != supported {
-                return ret(0x80004002);
-            }
-            ctx.kernel
-                .com
-                .automation
-                .objects
-                .get_mut(&this)
-                .unwrap()
-                .refs = object
-                .refs
-                .checked_add(1)
-                .ok_or_else(|| KernelError::Dispatch("Automation reference overflow".into()))?;
-            publish_object(ctx, out, this)
-        }
+        "automation_query" => query_interface(ctx, this, &object),
         "automation_add_ref" => {
             let o = ctx.kernel.com.automation.objects.get_mut(&this).unwrap();
             o.refs = o
@@ -757,140 +934,13 @@ fn dispatch_inner(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
             };
             type_info(ctx, this, &object, index, out)
         }
-        "type_lib_attr" | "type_info_attr" => {
-            let out = ctx.arg_u32(1)?;
-            if !output(ctx, out)? {
-                return ret(POINTER);
-            }
-            let mut allocations = Vec::new();
-            let p = alloc(ctx, if info.is_some() { 76 } else { 32 }, &mut allocations)?;
-            if p == 0 {
-                return ret(NO_MEMORY);
-            }
-            let mut ok = true;
-            if let Some(info) = info {
-                let mut bytes = [0; 76];
-                bytes[..16].copy_from_slice(&info.guid);
-                bytes[16..20].copy_from_slice(&metadata.lcid.to_le_bytes());
-                bytes[24..32].fill(0xff);
-                bytes[36..40].copy_from_slice(&info.size.to_le_bytes());
-                bytes[40..44].copy_from_slice(&info.kind.to_le_bytes());
-                for (at, value) in [
-                    (44, info.functions.len() as u16),
-                    (46, info.variables),
-                    (48, info.implementations.len() as u16),
-                    (50, info.vtable_size),
-                    (52, info.alignment),
-                    (54, info.flags),
-                    (56, info.version.0),
-                    (58, info.version.1),
-                ] {
-                    bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
-                }
-                ctx.cpu.write_mem(p, &bytes)?;
-                if let Some(alias) = &info.alias {
-                    ok = type_desc(ctx, alias, p + 60, &mut allocations)?;
-                }
-            } else {
-                let mut bytes = [0; 32];
-                bytes[..16].copy_from_slice(&metadata.guid);
-                bytes[16..20].copy_from_slice(&metadata.lcid.to_le_bytes());
-                bytes[20..24].copy_from_slice(&metadata.syskind.to_le_bytes());
-                bytes[24..26].copy_from_slice(&metadata.version.0.to_le_bytes());
-                bytes[26..28].copy_from_slice(&metadata.version.1.to_le_bytes());
-                bytes[28..30].copy_from_slice(&metadata.flags.to_le_bytes());
-                ctx.cpu.write_mem(p, &bytes)?;
-            }
-            finish_descriptor(ctx, this, out, p, allocations, ok)
-        }
-        "type_info_func" => {
-            let index = ctx.arg_u32(1)? as usize;
-            let out = ctx.arg_u32(2)?;
-            if !output(ctx, out)? {
-                return ret(POINTER);
-            }
-            let Some(function) = info.and_then(|info| info.functions.get(index)) else {
-                return ret(MISSING);
-            };
-            let mut allocations = Vec::new();
-            let p = alloc(ctx, 52, &mut allocations)?;
-            let params = if function.parameters.is_empty() {
-                0
-            } else {
-                alloc(ctx, function.parameters.len() as u32 * 16, &mut allocations)?
-            };
-            if p == 0 || !function.parameters.is_empty() && params == 0 {
-                return finish_descriptor(ctx, this, out, p, allocations, false);
-            }
-            let mut bytes = [0; 52];
-            bytes[..4].copy_from_slice(&function.id.to_le_bytes());
-            bytes[8..12].copy_from_slice(&params.to_le_bytes());
-            bytes[12..16].copy_from_slice(&function.kind.to_le_bytes());
-            bytes[16..20].copy_from_slice(&function.invoke.to_le_bytes());
-            bytes[20..24].copy_from_slice(&function.callconv.to_le_bytes());
-            bytes[24..26].copy_from_slice(&(function.parameters.len() as u16).to_le_bytes());
-            bytes[26..28].copy_from_slice(&function.optional.to_le_bytes());
-            bytes[28..30].copy_from_slice(&function.vtable_offset.to_le_bytes());
-            bytes[48..50].copy_from_slice(&function.flags.to_le_bytes());
-            ctx.cpu.write_mem(p, &bytes)?;
-            let mut ok = type_desc(ctx, &function.result, p + 32, &mut allocations)?;
-            for (index, param) in function.parameters.iter().enumerate() {
-                ok &= type_desc(ctx, &param.ty, params + index as u32 * 16, &mut allocations)?;
-                ctx.cpu
-                    .write_mem(params + index as u32 * 16 + 12, &param.flags.to_le_bytes())?;
-            }
-            finish_descriptor(ctx, this, out, p, allocations, ok)
-        }
+        "type_lib_attr" | "type_info_attr" => type_attributes(ctx, this, metadata, info),
+        "type_info_func" => function_descriptor(ctx, this, info),
         "type_info_ids" => {
             let (p, n, out) = (ctx.arg_u32(1)?, ctx.arg_u32(2)?, ctx.arg_u32(3)?);
             ids(ctx, &object, p, n, out)
         }
-        "type_info_names" => {
-            let (id, array, count, out) = (
-                ctx.arg_u32(1)? as i32,
-                ctx.arg_u32(2)?,
-                ctx.arg_u32(3)?,
-                ctx.arg_u32(4)?,
-            );
-            if !output(ctx, out)?
-                || count > 1024
-                || count != 0 && !access(ctx, array, count * 4, Prot::WRITE)?
-            {
-                return ret(POINTER);
-            }
-            let Kind::TypeInfo { index, .. } = object.kind else {
-                return ret(INVALID);
-            };
-            let Some(function) = info_function(metadata, index, Some(id), None, 0) else {
-                return ret(MISSING);
-            };
-            let names = std::iter::once(function.name)
-                .chain(function.parameters.into_iter().map(|p| p.name));
-            let mut strings = Vec::new();
-            let result = (|| -> Result<u32, KernelError> {
-                for name in names.take(count as usize).take_while(|n| !n.is_empty()) {
-                    let bstr = crate::msxml::alloc_bstr(ctx, &name)?;
-                    if bstr == 0 {
-                        return Ok(NO_MEMORY);
-                    }
-                    strings.push(bstr);
-                }
-                let bytes: Vec<_> = strings.iter().flat_map(|p| p.to_le_bytes()).collect();
-                ctx.cpu.write_mem(array, &bytes)?;
-                ctx.cpu
-                    .write_mem(out, &(strings.len() as u32).to_le_bytes())?;
-                Ok(0)
-            })();
-            if !matches!(result, Ok(0)) {
-                for p in strings {
-                    crate::coredll::do_free(ctx, p - 4);
-                }
-            }
-            match result {
-                Ok(hr) => ret(hr),
-                Err(error) => Err(error),
-            }
-        }
+        "type_info_names" => member_names(ctx, &object),
         "type_info_ref" | "type_info_ref_flags" => {
             let index = ctx.arg_u32(1)? as usize;
             let out = ctx.arg_u32(2)?;
@@ -927,32 +977,7 @@ fn dispatch_inner(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
             };
             type_info(ctx, parent, &object, index, out)
         }
-        "type_info_library" => {
-            let out = ctx.arg_u32(1)?;
-            let index_out = ctx.arg_u32(2)?;
-            if !output(ctx, out)? || !output(ctx, index_out)? {
-                return ret(POINTER);
-            }
-            let Kind::TypeInfo { parent, index } = object.kind else {
-                return ret(INVALID);
-            };
-            ctx.kernel
-                .com
-                .automation
-                .objects
-                .get_mut(&parent)
-                .unwrap()
-                .refs = ctx.kernel.com.automation.objects[&parent]
-                .refs
-                .checked_add(1)
-                .ok_or_else(|| {
-                    KernelError::Dispatch("Automation parent reference overflow".into())
-                })?;
-            ctx.cpu.write_mem(out, &parent.to_le_bytes())?;
-            ctx.cpu
-                .write_mem(index_out, &(index as u32).to_le_bytes())?;
-            ret(0)
-        }
+        "type_info_library" => containing_library(ctx, &object),
         "type_lib_documentation" => {
             let index = ctx.arg_u32(1)? as i32;
             let name = if index == -1 {

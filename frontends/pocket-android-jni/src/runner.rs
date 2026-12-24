@@ -28,7 +28,6 @@
 //! session ended and stop calling back in).
 
 use pocket_core::child_jobs::{self, ChildJob};
-use pocket_core::kernel::{memory_division::MemoryDivision, ProcessHandleContext};
 use pocket_session::presentation::{self, FrameHistory, FramePoll, Source, Target};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -45,7 +44,9 @@ use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaStatus};
 use pocket_core::Emulator;
 use pocket_library::{is_gizmondo_game, GameEntry, Library};
 use pocket_session::input::{refresh_gps, SessionInput};
-use pocket_session::launch::{process, Frontend, NativeLaunch, ProcessStartup};
+#[cfg(all(test, feature = "unicorn"))]
+use pocket_session::launch::ProcessStartup;
+use pocket_session::launch::{process, Frontend, NativeLaunch};
 
 #[path = "session_stop.rs"]
 mod session_stop;
@@ -506,9 +507,6 @@ fn run_game_to_completion(
     state: &Arc<SessionState>,
     input_rx: Receiver<InputCommand>,
 ) -> String {
-    #[cfg(feature = "unicorn")]
-    let mut card_root = entry.gizmondo_storage_card_root(library_root);
-    #[cfg(not(feature = "unicorn"))]
     let card_root = entry.gizmondo_storage_card_root(library_root);
     if is_gizmondo_game(entry, library_root)
         && entry.settings.storage_card_dir.is_some()
@@ -519,110 +517,90 @@ fn run_game_to_completion(
             pocket_library::session_diagnostic::startup_failure(reason.clone(), Vec::new());
         return serde_json::json!({"summary": reason, "diagnostic": diagnostic}).to_string();
     }
+
+    let mut hook = SessionHook::new(Arc::clone(state), input_rx);
+    let result = run_root(library_root, entry, &card_root, &mut hook);
     #[cfg(feature = "unicorn")]
-    let mut receiver = input_rx;
-    #[cfg(not(feature = "unicorn"))]
-    let receiver = input_rx;
-    #[cfg(feature = "unicorn")]
-    let mut selected = entry.clone();
-    #[cfg(not(feature = "unicorn"))]
-    let selected = entry.clone();
-    #[cfg(feature = "unicorn")]
-    let mut saved = None;
-    loop {
-        let mut hook = SessionHook::new(Arc::clone(state), receiver);
-        #[cfg(feature = "unicorn")]
-        {
-            if let Some(prepared) = saved.take() {
-                let prepared: pocket_session::snapshot::PreparedRestore = prepared;
-                let target = prepared.install(&mut hook.snapshots);
-                selected = target.context.game;
-                card_root = target.context.card;
-                selected.executable =
-                    selected.child_executable_reference(library_root, &target.executable);
-                *state.restore_notice.lock().unwrap() = Some(target.timestamp);
-            }
-        }
-        #[cfg(feature = "unicorn")]
-        let guest = hook.snapshots.program_path().map(str::to_owned);
-        #[cfg(not(feature = "unicorn"))]
-        let guest: Option<String> = None;
-        let ((summary, code), log) = pocket_library::session_diagnostic::capture(|| {
-            run_process(
-                library_root,
-                &selected,
-                &card_root,
-                guest.as_deref(),
-                None,
-                None,
-                None,
-                &mut hook,
-            )
-        });
-        #[cfg(feature = "unicorn")]
-        if state.restore_requested.swap(false, Ordering::AcqRel) {
+    let result = {
+        let mut result = result;
+        while state.restore_requested.swap(false, Ordering::AcqRel) {
             let prepared = state.prepared_restore.lock().unwrap().take();
             match state.stop.resume_after_join(prepared, &state.session_error) {
                 Ok(Some(prepared)) => {
-                    saved = Some(prepared);
-                    receiver = hook.take_input_receiver();
+                    let receiver = hook.take_input_receiver();
                     state.latest_frame.lock().unwrap().take();
                     state.presentation_stats.lock().unwrap().take();
                     state.audio.lock().unwrap().take();
-                    continue;
+                    // Release all resources owned by the previous run before installing
+                    // a restore. Only the input channel crosses this boundary.
+                    drop(hook);
+                    hook = SessionHook::new(Arc::clone(state), receiver);
+                    let target = prepared.install(&mut hook.snapshots);
+                    let mut selected = target.context.game;
+                    selected.executable =
+                        selected.child_executable_reference(library_root, &target.executable);
+                    *state.restore_notice.lock().unwrap() = Some(target.timestamp);
+                    result = run_root(library_root, &selected, &target.context.card, &mut hook);
                 }
                 Ok(None) => {
                     state.snapshot_busy.store(false, Ordering::Release);
+                    break;
                 }
                 Err(error) => {
+                    let ((summary, _), _) = result;
                     let diagnostic =
                         pocket_library::session_diagnostic::snapshot_failure(true, error, summary);
                     state.snapshot_busy.store(false, Ordering::Release);
-                    return serde_json::json!({"summary":diagnostic.reason, "diagnostic":diagnostic}).to_string();
+                    return serde_json::json!({"summary":diagnostic.reason,"diagnostic":diagnostic}).to_string();
                 }
             }
         }
-        let session_error = state
-            .session_error
-            .diagnostic(hook.lifecycle.runtime_error.as_deref());
-        let diagnostic = pocket_library::session_diagnostic::classify(
-            state.stop.user_requested(),
-            hook.lifecycle.started,
-            code,
-            hook.lifecycle.startup_exit,
-            session_error.as_deref(),
-            &summary,
-            log,
-        );
-        return serde_json::json!({"summary":summary, "diagnostic":diagnostic}).to_string();
-    }
+        result
+    };
+    let ((summary, code), log) = result;
+    let session_error = state
+        .session_error
+        .diagnostic(hook.lifecycle.runtime_error.as_deref());
+    let diagnostic = pocket_library::session_diagnostic::classify(
+        state.stop.user_requested(),
+        hook.lifecycle.started,
+        code,
+        hook.lifecycle.startup_exit,
+        session_error.as_deref(),
+        &summary,
+        log,
+    );
+    serde_json::json!({"summary":summary,"diagnostic":diagnostic}).to_string()
+}
+
+fn run_root(
+    library_root: &std::path::Path,
+    game: &GameEntry,
+    card_root: &std::path::Path,
+    hook: &mut SessionHook,
+) -> ((String, u32), Vec<String>) {
+    #[cfg(feature = "unicorn")]
+    let guest = hook.snapshots.program_path().map(str::to_owned);
+    #[cfg(not(feature = "unicorn"))]
+    let guest: Option<String> = None;
+
+    pocket_library::session_diagnostic::capture(|| {
+        run_request(
+            process::Request {
+                library_root,
+                game,
+                card_root,
+                guest_path: guest.as_deref(),
+                inherited_ram: None,
+                handle_context: None,
+                startup: None,
+            },
+            hook,
+        )
+    })
 }
 
 type LaunchContext = pocket_session::launch::child::ChildContext<()>;
-
-fn run_process(
-    library_root: &std::path::Path,
-    entry: &GameEntry,
-    card_root: &std::path::Path,
-    guest_path: Option<&str>,
-    inherited_ram: Option<MemoryDivision>,
-    handle_context: Option<ProcessHandleContext>,
-    startup: Option<ProcessStartup>,
-    hook: &mut SessionHook,
-) -> (String, u32) {
-    run_request(
-        process::Request {
-            library_root,
-            game: entry,
-            card_root,
-            guest_path,
-            inherited_ram,
-            handle_context,
-            startup,
-        },
-        hook,
-    )
-}
 
 fn run_request(request: process::Request<'_>, hook: &mut SessionHook) -> (String, u32) {
     let bridge = hook.state.presentation.clone();
@@ -1057,7 +1035,6 @@ impl SessionHook {
             &mut self.input_rx,
             Arc::new(Mutex::new(replacement)),
         ))
-        .ok()
         .expect("managed root owns its input receiver")
         .into_inner()
         .unwrap()
@@ -1369,9 +1346,11 @@ mod geofence_refresh_tests {
         hook.queue_input(down, &gps, &mut pending);
         hook.queue_input(up, &gps, &mut pending);
         assert_eq!(coordinates(&gps), original);
-        let mut config = pocket_library::LauncherConfig::default();
-        config.gps_fixed_enabled = true;
-        config.gps_fixed_random = true;
+        let config = pocket_library::LauncherConfig {
+            gps_fixed_enabled: true,
+            gps_fixed_random: true,
+            ..Default::default()
+        };
         hook.colors_random_gps = Some(config);
         hook.queue_input(down, &gps, &mut pending);
         let refreshed = coordinates(&gps);
@@ -1415,7 +1394,7 @@ mod internal_resolution_tests {
         fb.mark_dirty();
         let frame = FrameSnapshot::from_framebuffer(&fb);
         assert_eq!((frame.texture_width, frame.texture_height), (2, 1));
-        assert_eq!(frame.rgba.len(), 2 * 1 * 2);
+        assert_eq!(frame.rgba.len(), 2 * 2);
         assert!(frame.rgb565);
     }
 }
@@ -1645,14 +1624,16 @@ fn run_test_child(
 ) -> (String, u32) {
     let (_tx, rx) = channel();
     let mut hook = SessionHook::new(Arc::new(SessionState::new()), rx);
-    run_process(
-        root,
-        game,
-        root,
-        Some(r"\worker.exe"),
-        None,
-        None,
-        Some(startup),
+    run_request(
+        process::Request {
+            library_root: root,
+            game,
+            card_root: root,
+            guest_path: Some(r"\worker.exe"),
+            inherited_ram: None,
+            handle_context: None,
+            startup: Some(startup),
+        },
         &mut hook,
     )
 }

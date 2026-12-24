@@ -1760,13 +1760,7 @@ pub(super) fn finish_control_notify(
         return Ok(None);
     };
     let state = ctx.kernel.control_notify_frames.remove(index);
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(state.frame.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Lr, state.frame.lr)?;
+    state.frame.restore_on_current_stack(ctx.cpu)?;
     ctx.cpu.write_reg(ArmReg::Sp, state.frame.sp)?;
     Ok(Some(advance_control_notify(ctx, state)?))
 }
@@ -1786,14 +1780,7 @@ pub(super) fn finish_owner_draw(
     };
     let f = ctx.kernel.gdi.owner_draw_frames.remove(index);
     do_free(ctx, f.scratch);
-    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(f.frame.args)
-    {
-        ctx.cpu.write_reg(reg, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, f.frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, f.frame.lr)?;
+    f.frame.restore(ctx.cpu)?;
     ctx.kernel.framebuffer.mark_dirty();
     Ok(Some(DispatchOutcome::ReturnedR0(0)))
 }

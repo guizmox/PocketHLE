@@ -1878,13 +1878,7 @@ pub(super) fn def_dlg_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     ) {
         let result = ctx.cpu.read_reg(ArmReg::R0)?;
         let (_, _, frame) = ctx.kernel.dialog_default_frames.remove(index);
-        for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-            .into_iter()
-            .zip(frame.args)
-        {
-            ctx.cpu.write_reg(reg, value)?;
-        }
-        ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
+        frame.restore_on_current_stack(ctx.cpu)?;
         if result != 0 {
             // These dialog messages return the callback result directly;
             // ordinary handled messages use DWL_MSGRESULT instead.
@@ -2238,14 +2232,7 @@ pub(super) fn destroy_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         }
         modal = dialog.parent.as_deref_mut();
     }
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(pending.frame.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, pending.frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, pending.frame.lr)?;
+    pending.frame.restore(ctx.cpu)?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 

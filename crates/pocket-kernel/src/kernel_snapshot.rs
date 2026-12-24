@@ -277,6 +277,14 @@ pub struct KernelSnapshot {
 }
 }
 
+/// These three tables describe the same live list controls and must be
+/// validated against the same heap, paint frames and selection state.
+struct ListCheckpoint {
+    callbacks: controls::list_callbacks::Snapshot,
+    selections: HashMap<u32, controls::ListSelection>,
+    states: HashMap<u32, Vec<u32>>,
+}
+
 impl KernelState {
     /// Capture one process; device captures coordinate shared resources before
     /// invoking the same process-owned serializer.
@@ -364,16 +372,7 @@ impl KernelState {
         Ok(())
     }
 
-    fn capture_snapshot_inner(
-        &mut self,
-        coordinated: bool,
-        at: Instant,
-    ) -> Result<KernelSnapshot, String> {
-        self.prepare_checkpoint(coordinated)?;
-        let memory_profile = self.memory_division.as_ref().map(|ram| {
-            let ram = ram.snapshot();
-            (ram.total_pages, ram.store_pages)
-        });
+    fn validate_shell_checkpoint(&self) -> Result<(), String> {
         self.shell_registration.validate(&self.window_classes)?;
         self.shell_registration
             .taskbar_notifications
@@ -391,6 +390,9 @@ impl KernelState {
         self.system_sounds.validate(|thread| {
             thread == 0 || self.threads.get(thread - 1).is_some_and(|t| !t.finished)
         })?;
+        Ok(())
+    }
+    fn capture_list_checkpoint(&self) -> Result<ListCheckpoint, String> {
         let list_callbacks = controls::list_callbacks::Snapshot::capture(
             &self.controls,
             &self.gdi.list_paint_frames,
@@ -402,6 +404,28 @@ impl KernelState {
         self.controls.validate_list_selections(&list_selections)?;
         let list_states = self.controls.snapshot_list_states();
         self.controls.validate_list_states(&list_states)?;
+        Ok(ListCheckpoint {
+            callbacks: list_callbacks,
+            selections: list_selections,
+            states: list_states,
+        })
+    }
+    fn capture_snapshot_inner(
+        &mut self,
+        coordinated: bool,
+        at: Instant,
+    ) -> Result<KernelSnapshot, String> {
+        self.prepare_checkpoint(coordinated)?;
+        let memory_profile = self.memory_division.as_ref().map(|ram| {
+            let ram = ram.snapshot();
+            (ram.total_pages, ram.store_pages)
+        });
+        self.validate_shell_checkpoint()?;
+        let ListCheckpoint {
+            callbacks: list_callbacks,
+            selections: list_selections,
+            states: list_states,
+        } = self.capture_list_checkpoint()?;
         gdi::validate_resource_strings(
             &self.gdi.resource_strings,
             |p| self.heap.msize(p),

@@ -514,13 +514,7 @@ fn enumerate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }) {
         let state = ctx.kernel.gdi.font_enum_frames.remove(index);
         let last = ctx.cpu.read_reg(ArmReg::R0)?;
-        for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-            .into_iter()
-            .zip(state.frame.args)
-        {
-            ctx.cpu.write_reg(reg, value)?;
-        }
-        ctx.cpu.write_reg(ArmReg::Lr, state.frame.lr)?;
+        state.frame.restore_on_current_stack(ctx.cpu)?;
         return advance(ctx, state, last);
     }
     let dc = ctx.arg_u32(0)?;

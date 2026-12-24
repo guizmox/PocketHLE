@@ -16,13 +16,7 @@ pub(crate) fn recognize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
         let result = ctx.cpu.read_reg(ArmReg::R0)?;
         let (_, _, frame, storage) = ctx.kernel.gesture_frames.pop().unwrap();
         ctx.kernel.heap.free(storage);
-        for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-            .into_iter()
-            .zip(frame.args)
-        {
-            ctx.cpu.write_reg(reg, value)?;
-        }
-        ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
+        frame.restore_on_current_stack(ctx.cpu)?;
         return Ok(DispatchOutcome::ReturnedR0(result));
     }
     let key = (thread, thunk, sp);

@@ -773,6 +773,150 @@ pub fn support_libraries(game: &GameEntry) -> Vec<String> {
     names
 }
 
+fn detect_hardware(a: &mut GameAnalysis, text: &str, bytes: &[u8], giz: bool) {
+    // Device names and transport APIs are evidence; scene-camera names are not.
+    // Imports referenced by ordinal have no readable name, so absence is not proof.
+    for (label, needles) in [
+        (
+            "Bluetooth",
+            &[
+                "bth1:",
+                "bth.dll",
+                "bthutil.dll",
+                "bluetoothapis.dll",
+                "bthgetsdp",
+                "bthenum",
+                "rfcomm",
+            ][..],
+        ),
+        (
+            "Data / Internet",
+            &[
+                "wininet.dll",
+                "ws2.dll",
+                "ws2_32.dll",
+                "internetconnect",
+                "httpsendrequest",
+            ][..],
+        ),
+        ("GPS", &["gps1:", "gpsopen", "gpsgetposition"][..]),
+        (
+            "Camera",
+            &["cam1:", "cameracapture.dll", "cameracapturestart"][..],
+        ),
+        (
+            "Power management",
+            &[
+                "getsystempowerstatus",
+                "requestpowernotifications",
+                "setpowersupply",
+                "powermanager/",
+            ][..],
+        ),
+        (
+            "Telephony",
+            &[
+                "pal1:",
+                "pmsphone.dll",
+                "pmsphoneconfig.dll",
+                "pmsmessaging.dll",
+                "pmsevent.dll",
+                "pmssecurity.dll",
+                "getuphonereadystatus",
+                "siminitialize",
+                "simgetdevcaps",
+                "simgetrecord",
+                "sim.dll",
+                "ril.dll",
+                "sim1:",
+            ][..],
+        ),
+    ] {
+        let evidence: Vec<_> = needles
+            .iter()
+            .filter(|needle| text.contains(**needle))
+            .collect();
+        let serial_gps = label == "GPS" && serial_gps_evidence(text).is_some();
+        a.hardware.push((
+            label.into(),
+            if evidence.is_empty() && !serial_gps {
+                "No static evidence (dynamic or ordinal calls may be present)".into()
+            } else {
+                "✓ Detected".into()
+            },
+        ));
+        for needle in evidence {
+            a.evidence.push(format!("{label}: {needle}"));
+        }
+        if serial_gps {
+            a.evidence
+                .push(format!("GPS: {}", serial_gps_evidence(text).unwrap()));
+        }
+    }
+    if text.contains("vib1:") || text.contains("vibrator") || text.contains("nledsetdevice") {
+        a.hardware.push(("Vibration".into(), "✓ Detected".into()));
+        a.evidence.push(if text.contains("vib1:") {
+            "Hardware string: VIB1:".into()
+        } else {
+            "Hardware string: vibrator".into()
+        });
+    }
+    if text.contains("controlpanel\\backlight") || text.contains("backlightchangeevent") {
+        a.hardware.push(("Backlight".into(), "✓ Detected".into()));
+        a.evidence.push("Backlight API/resource detected".into());
+    }
+    if text.contains("lowbatery_msg")
+        || text.contains("criticalbatery_msg")
+        || text.contains("lowbattery")
+        || text.contains("getsystempowerstatus")
+        || text.contains("requestpowernotifications")
+    {
+        a.hardware
+            .push(("Battery events".into(), "✓ Detected".into()));
+        a.evidence
+            .push("Battery notification strings detected".into());
+    }
+    for label in ["Vibration", "Backlight", "Battery events"] {
+        if !a.hardware.iter().any(|(name, _)| name == label) {
+            a.hardware.push((
+                label.into(),
+                "No static evidence (dynamic or ordinal calls may be present)".into(),
+            ));
+        }
+    }
+    if giz {
+        a.hardware
+            .insert(0, ("Controls".into(), "Gizmondo front panel".into()));
+    } else {
+        a.hardware.clear();
+        let sensor = [
+            "htcsensorsdk",
+            "htcsensoropen",
+            "htcsensorgetdataoutput",
+            "sen0:",
+            "acc1:",
+        ];
+        let mut detected = pocket_netcf::references_accelerometer(bytes);
+        if detected {
+            a.evidence
+                .push("Accelerometer: managed sensor or tilt-backed compass API".into());
+        }
+        for marker in sensor {
+            if text.contains(marker) {
+                detected = true;
+                a.evidence.push(format!("Accelerometer: {marker}"));
+            }
+        }
+        a.hardware.push((
+            "Accelerometer".into(),
+            if detected {
+                "✓ Detected".into()
+            } else {
+                "No static evidence (dynamic or ordinal calls may be present)".into()
+            },
+        ));
+    }
+}
 pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     let mut a = GameAnalysis::default();
     let giz = is_gizmondo_game(game, root);
@@ -926,148 +1070,7 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     }) {
         a.graphics.push(("Renderer".into(), api.into()));
     }
-    // Device names and transport APIs are evidence; scene-camera names are not.
-    // Imports referenced by ordinal have no readable name, so absence is not proof.
-    for (label, needles) in [
-        (
-            "Bluetooth",
-            &[
-                "bth1:",
-                "bth.dll",
-                "bthutil.dll",
-                "bluetoothapis.dll",
-                "bthgetsdp",
-                "bthenum",
-                "rfcomm",
-            ][..],
-        ),
-        (
-            "Data / Internet",
-            &[
-                "wininet.dll",
-                "ws2.dll",
-                "ws2_32.dll",
-                "internetconnect",
-                "httpsendrequest",
-            ][..],
-        ),
-        ("GPS", &["gps1:", "gpsopen", "gpsgetposition"][..]),
-        (
-            "Camera",
-            &["cam1:", "cameracapture.dll", "cameracapturestart"][..],
-        ),
-        (
-            "Power management",
-            &[
-                "getsystempowerstatus",
-                "requestpowernotifications",
-                "setpowersupply",
-                "powermanager/",
-            ][..],
-        ),
-        (
-            "Telephony",
-            &[
-                "pal1:",
-                "pmsphone.dll",
-                "pmsphoneconfig.dll",
-                "pmsmessaging.dll",
-                "pmsevent.dll",
-                "pmssecurity.dll",
-                "getuphonereadystatus",
-                "siminitialize",
-                "simgetdevcaps",
-                "simgetrecord",
-                "sim.dll",
-                "ril.dll",
-                "sim1:",
-            ][..],
-        ),
-    ] {
-        let evidence: Vec<_> = needles
-            .iter()
-            .filter(|needle| text.contains(**needle))
-            .collect();
-        let serial_gps = label == "GPS" && serial_gps_evidence(&text).is_some();
-        a.hardware.push((
-            label.into(),
-            if evidence.is_empty() && !serial_gps {
-                "No static evidence (dynamic or ordinal calls may be present)".into()
-            } else {
-                "✓ Detected".into()
-            },
-        ));
-        for needle in evidence {
-            a.evidence.push(format!("{label}: {needle}"));
-        }
-        if serial_gps {
-            a.evidence
-                .push(format!("GPS: {}", serial_gps_evidence(&text).unwrap()));
-        }
-    }
-    if text.contains("vib1:") || text.contains("vibrator") || text.contains("nledsetdevice") {
-        a.hardware.push(("Vibration".into(), "✓ Detected".into()));
-        a.evidence.push(if text.contains("vib1:") {
-            "Hardware string: VIB1:".into()
-        } else {
-            "Hardware string: vibrator".into()
-        });
-    }
-    if text.contains("controlpanel\\backlight") || text.contains("backlightchangeevent") {
-        a.hardware.push(("Backlight".into(), "✓ Detected".into()));
-        a.evidence.push("Backlight API/resource detected".into());
-    }
-    if text.contains("lowbatery_msg")
-        || text.contains("criticalbatery_msg")
-        || text.contains("lowbattery")
-        || text.contains("getsystempowerstatus")
-        || text.contains("requestpowernotifications")
-    {
-        a.hardware
-            .push(("Battery events".into(), "✓ Detected".into()));
-        a.evidence
-            .push("Battery notification strings detected".into());
-    }
-    for label in ["Vibration", "Backlight", "Battery events"] {
-        if !a.hardware.iter().any(|(name, _)| name == label) {
-            a.hardware.push((
-                label.into(),
-                "No static evidence (dynamic or ordinal calls may be present)".into(),
-            ));
-        }
-    }
-    if giz {
-        a.hardware
-            .insert(0, ("Controls".into(), "Gizmondo front panel".into()));
-    } else {
-        a.hardware.clear();
-        let sensor = [
-            "htcsensorsdk",
-            "htcsensoropen",
-            "htcsensorgetdataoutput",
-            "sen0:",
-            "acc1:",
-        ];
-        let mut detected = pocket_netcf::references_accelerometer(&bytes);
-        if detected {
-            a.evidence
-                .push("Accelerometer: managed sensor or tilt-backed compass API".into());
-        }
-        for marker in sensor {
-            if text.contains(marker) {
-                detected = true;
-                a.evidence.push(format!("Accelerometer: {marker}"));
-            }
-        }
-        a.hardware.push((
-            "Accelerometer".into(),
-            if detected {
-                "✓ Detected".into()
-            } else {
-                "No static evidence (dynamic or ordinal calls may be present)".into()
-            },
-        ));
-    }
+    detect_hardware(&mut a, &text, &bytes, giz);
 
     if let Some(save) = first_matching_string(&strings, |s| s.contains("\\flash disk\\mygames")) {
         a.game_data

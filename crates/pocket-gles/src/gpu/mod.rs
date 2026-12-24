@@ -5,6 +5,7 @@ mod fixed_vertices;
 pub(crate) mod geometry;
 pub use geometry::VideoBuffer;
 mod attachments;
+mod capabilities;
 mod material;
 pub mod pack;
 pub use material::{MaterialKey, TextureKey};
@@ -781,71 +782,6 @@ impl Renderer {
                 range[0] = range[0].max(1.);
                 range[1] = range[1].clamp(range[0], 64.);
             }
-            let full_npot = if host.es {
-                let extensions = (gl.GetString)(0x1f03);
-                let version = (gl.GetString)(0x1f02);
-                (!extensions.is_null()
-                    && CStr::from_ptr(extensions.cast())
-                        .to_string_lossy()
-                        .split_whitespace()
-                        .any(|s| s == "GL_OES_texture_npot"))
-                    || (!version.is_null()
-                        && CStr::from_ptr(version.cast())
-                            .to_string_lossy()
-                            .starts_with("OpenGL ES 3."))
-            } else {
-                true
-            };
-            // Software retains float depth. A forced 16-bit attachment makes
-            // nearby terrain/decal layers collapse at distance (RBR Android).
-            let depth24 = if host.es {
-                let extensions = (gl.GetString)(0x1f03);
-                let version = (gl.GetString)(0x1f02);
-                (!extensions.is_null()
-                    && CStr::from_ptr(extensions.cast())
-                        .to_string_lossy()
-                        .split_whitespace()
-                        .any(|s| s == "GL_OES_depth24"))
-                    || (!version.is_null()
-                        && CStr::from_ptr(version.cast())
-                            .to_string_lossy()
-                            .starts_with("OpenGL ES 3."))
-            } else {
-                true
-            };
-            let extensions_ptr = (gl.GetString)(0x1f03);
-            let extensions = if extensions_ptr.is_null() {
-                String::new()
-            } else {
-                CStr::from_ptr(extensions_ptr.cast())
-                    .to_string_lossy()
-                    .into_owned()
-            };
-            let version_ptr = (gl.GetString)(0x1f02);
-            let es3 = !version_ptr.is_null()
-                && CStr::from_ptr(version_ptr.cast())
-                    .to_string_lossy()
-                    .starts_with("OpenGL ES 3.");
-            let native_max_level = !host.es
-                || es3
-                || extensions
-                    .split_whitespace()
-                    .any(|e| e == "GL_APPLE_texture_max_level");
-            let lod_derivatives = !host.es
-                || extensions
-                    .split_whitespace()
-                    .any(|e| e == "GL_OES_standard_derivatives");
-            let native_fixed = host.es
-                || extensions
-                    .split_whitespace()
-                    .any(|e| e == "GL_ARB_ES2_compatibility");
-            let mut count = 0;
-            (gl.GetIntegerv)(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &mut count);
-            let mut formats = vec![0i32; count.clamp(0, 128) as usize];
-            if count > 0 && count <= 128 {
-                (gl.GetIntegerv)(GL_COMPRESSED_TEXTURE_FORMATS, formats.as_mut_ptr());
-            }
-            let compressed_formats = formats.into_iter().map(|n| n as u32).collect();
             let driver_string = |key| {
                 let ptr = (gl.GetString)(key);
                 if ptr.is_null() {
@@ -854,6 +790,24 @@ impl Renderer {
                     CStr::from_ptr(ptr.cast()).to_string_lossy().into_owned()
                 }
             };
+            let capabilities::Capabilities {
+                full_npot,
+                depth24,
+                native_max_level,
+                lod_derivatives,
+                native_fixed,
+            } = capabilities::Capabilities::detect(
+                host.es,
+                &driver_string(0x1f02),
+                &driver_string(0x1f03),
+            );
+            let mut count = 0;
+            (gl.GetIntegerv)(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &mut count);
+            let mut formats = vec![0i32; count.clamp(0, 128) as usize];
+            if count > 0 && count <= 128 {
+                (gl.GetIntegerv)(GL_COMPRESSED_TEXTURE_FORMATS, formats.as_mut_ptr());
+            }
+            let compressed_formats = formats.into_iter().map(|n| n as u32).collect();
             let vendor = driver_string(crate::GL_VENDOR);
             let name = driver_string(crate::GL_RENDERER);
             let mut r = Self {
@@ -941,144 +895,156 @@ impl Renderer {
                 max_viewport,
                 subpixel_bits,
             };
-            r.program = r.compile_program(VERTEX, FRAGMENT)?;
-            (r.gl.GenBuffers)(1, &mut r.buffer);
-            (r.gl.GenBuffers)(1, &mut r.index_buffer);
-            (r.gl.GenFramebuffers)(1, &mut r.fbo);
-            (r.gl.GenTextures)(1, &mut r.color);
-            (r.gl.GenRenderbuffers)(1, &mut r.depth);
-            (r.gl.GenTextures)(1, &mut r.white);
-            (r.gl.ActiveTexture)(GL_TEXTURE0);
-            (r.gl.BindTexture)(GL_TEXTURE_2D, r.white);
-            (r.gl.TexImage2D)(
-                GL_TEXTURE_2D,
-                0,
-                GL_RGBA as i32,
-                1,
-                1,
-                0,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                [255u8; 4].as_ptr().cast(),
-            );
-            r.params(
-                Filter::Nearest,
-                Filter::Nearest,
-                Wrap::ClampToEdge,
-                Wrap::ClampToEdge,
-            );
-            r.resize(width, height)?;
-            for name in [
-                "lightingEnabled",
-                "normalMatrix",
-                "normalMode",
-                "normalRescale",
-                "colorMaterial",
-                "twoSided",
-                "modelAmbient",
-                "materialAmbient",
-                "materialDiffuse",
-                "materialSpecular",
-                "materialEmission",
-                "viewerAndShininess",
-                "lightAmbient[0]",
-                "lightDiffuse[0]",
-                "lightSpecular[0]",
-                "lightPositions[0]",
-                "lightSpot[0]",
-                "lightAttenuation[0]",
-                "projectionMatrix",
-                "modelviewMatrix",
-                "objectSpace",
-                "textureMatrix0",
-                "textureMatrix1",
-                "textureMatrix2",
-                "textureMatrix3",
-                "textureMatrix4",
-                "textureMatrix5",
-                "depthRange",
-                "pointSize",
-                "pointArray",
-                "pointArrayParams",
-                "pointReplace",
-                "pointReplaceHigh",
-                "logicMode",
-                "logicDestination",
-                "logicSize",
-                "logicLevels",
-                "alphaMode",
-                "alphaRef",
-                "coverageShape",
-                "coverageAxis",
-                "vertexFog",
-                "fogMode",
-                "fogColor",
-                "fogStart",
-                "fogEnd",
-                "fogDensity",
-            ] {
-                r.cache_uniform(name);
-            }
-            r.info.acceleration = crate::Acceleration::detect(&vendor, &r.info.name, |key| {
-                r.uniforms.get(key).is_some_and(|location| *location >= 0)
-            });
-            for i in 0..6 {
-                for name in [
-                    "sampler",
-                    "env",
-                    "envColor",
-                    "lodBias",
-                    "lodLimit",
-                    "lodRange",
-                    "combineOps",
-                    "combineRgbSource",
-                    "combineAlphaSource",
-                    "combineRgbOperand",
-                    "combineAlphaOperand",
-                ] {
-                    r.cache_uniform(&format!("{name}{i}"));
-                }
-            }
-            // Warm up the common variants before the first draw.
-            let (vertex, fragment) = affine_shader_sources();
-            r.alternate_program = Some(r.compile_draw_variant(&vertex, &fragment, &[])?);
-            r.select_affine_program(true);
-            if let Err(error) = r.select_simple_program(true) {
-                log::warn!("Simple GPU shader unavailable; keeping complete shaders: {error}");
-                r.simple_available = false;
-            }
-            if r.simple_active {
-                r.select_simple_program(false)?;
-            }
-            r.select_untextured_program(true)?;
-            r.select_untextured_program(false)?;
-            r.select_affine_program(false);
-            r.point_drawing = false;
-            log::info!("GLES host OpenGL renderer: {}", r.info.name);
-            r.check()?;
-            if r.native_fixed {
-                // An advertised format is insufficient: some hosts move exact
-                // 16.16 clip-boundary coordinates outside the visible volume.
-                // Keep the existing float conversion when native fetch differs.
-                r.native_fixed = match fixed_vertices::validate(&mut r) {
-                    Ok(valid) => valid,
-                    Err(error) => {
-                        log::warn!("Native GL_FIXED validation unavailable: {error}");
-                        false
-                    }
-                };
-                log::info!(
-                    "GLES GL_FIXED vertex conversion: {}",
-                    if r.native_fixed {
-                        "native (validated)"
-                    } else {
-                        "CPU float conversion (native validation failed)"
-                    }
-                );
-            }
-            pack::apply(&mut r);
+            r.initialize_resources(width, height, &vendor)?;
             Ok(r)
         }
+    }
+    /// The calling thread owns the current GL context for the whole setup.
+    unsafe fn initialize_resources(
+        &mut self,
+        width: u32,
+        height: u32,
+        vendor: &str,
+    ) -> Result<(), String> {
+        self.program = self.compile_program(VERTEX, FRAGMENT)?;
+        (self.gl.GenBuffers)(1, &mut self.buffer);
+        (self.gl.GenBuffers)(1, &mut self.index_buffer);
+        (self.gl.GenFramebuffers)(1, &mut self.fbo);
+        (self.gl.GenTextures)(1, &mut self.color);
+        (self.gl.GenRenderbuffers)(1, &mut self.depth);
+        (self.gl.GenTextures)(1, &mut self.white);
+        (self.gl.ActiveTexture)(GL_TEXTURE0);
+        (self.gl.BindTexture)(GL_TEXTURE_2D, self.white);
+        (self.gl.TexImage2D)(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA as i32,
+            1,
+            1,
+            0,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            [255u8; 4].as_ptr().cast(),
+        );
+        self.params(
+            Filter::Nearest,
+            Filter::Nearest,
+            Wrap::ClampToEdge,
+            Wrap::ClampToEdge,
+        );
+        self.resize(width, height)?;
+        for name in [
+            "lightingEnabled",
+            "normalMatrix",
+            "normalMode",
+            "normalRescale",
+            "colorMaterial",
+            "twoSided",
+            "modelAmbient",
+            "materialAmbient",
+            "materialDiffuse",
+            "materialSpecular",
+            "materialEmission",
+            "viewerAndShininess",
+            "lightAmbient[0]",
+            "lightDiffuse[0]",
+            "lightSpecular[0]",
+            "lightPositions[0]",
+            "lightSpot[0]",
+            "lightAttenuation[0]",
+            "projectionMatrix",
+            "modelviewMatrix",
+            "objectSpace",
+            "textureMatrix0",
+            "textureMatrix1",
+            "textureMatrix2",
+            "textureMatrix3",
+            "textureMatrix4",
+            "textureMatrix5",
+            "depthRange",
+            "pointSize",
+            "pointArray",
+            "pointArrayParams",
+            "pointReplace",
+            "pointReplaceHigh",
+            "logicMode",
+            "logicDestination",
+            "logicSize",
+            "logicLevels",
+            "alphaMode",
+            "alphaRef",
+            "coverageShape",
+            "coverageAxis",
+            "vertexFog",
+            "fogMode",
+            "fogColor",
+            "fogStart",
+            "fogEnd",
+            "fogDensity",
+        ] {
+            self.cache_uniform(name);
+        }
+        self.info.acceleration = crate::Acceleration::detect(vendor, &self.info.name, |key| {
+            self.uniforms
+                .get(key)
+                .is_some_and(|location| *location >= 0)
+        });
+        for i in 0..6 {
+            for name in [
+                "sampler",
+                "env",
+                "envColor",
+                "lodBias",
+                "lodLimit",
+                "lodRange",
+                "combineOps",
+                "combineRgbSource",
+                "combineAlphaSource",
+                "combineRgbOperand",
+                "combineAlphaOperand",
+            ] {
+                self.cache_uniform(&format!("{name}{i}"));
+            }
+        }
+        // Warm up the common variants before the first draw.
+        let (vertex, fragment) = affine_shader_sources();
+        self.alternate_program = Some(self.compile_draw_variant(&vertex, &fragment, &[])?);
+        self.select_affine_program(true);
+        if let Err(error) = self.select_simple_program(true) {
+            log::warn!("Simple GPU shader unavailable; keeping complete shaders: {error}");
+            self.simple_available = false;
+        }
+        if self.simple_active {
+            self.select_simple_program(false)?;
+        }
+        self.select_untextured_program(true)?;
+        self.select_untextured_program(false)?;
+        self.select_affine_program(false);
+        self.point_drawing = false;
+        log::info!("GLES host OpenGL renderer: {}", self.info.name);
+        self.check()?;
+        if self.native_fixed {
+            // An advertised format is insufficient: some hosts move exact
+            // 16.16 clip-boundary coordinates outside the visible volume.
+            // Keep the existing float conversion when native fetch differs.
+            self.native_fixed = match fixed_vertices::validate(self) {
+                Ok(valid) => valid,
+                Err(error) => {
+                    log::warn!("Native GL_FIXED validation unavailable: {error}");
+                    false
+                }
+            };
+            log::info!(
+                "GLES GL_FIXED vertex conversion: {}",
+                if self.native_fixed {
+                    "native (validated)"
+                } else {
+                    "CPU float conversion (native validation failed)"
+                }
+            );
+        }
+        pack::apply(self);
+        Ok(())
     }
     /// Driver identity captured while this renderer's host context was current.
     pub fn renderer_name(&self) -> &str {

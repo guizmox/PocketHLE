@@ -2,6 +2,41 @@
 
 use super::*;
 
+/// Register the window metadata shared by built-in modal panels.
+/// The caller controls when the panel takes focus and becomes active.
+pub(super) fn register_modal_panel(
+    kernel: &mut KernelState,
+    hwnd: u32,
+    owner: u32,
+    rect: (i32, i32, i32, i32),
+    caption: String,
+    command: u32,
+) {
+    let (x, y, w, h) = rect;
+    kernel
+        .controls
+        .add_panel(pocket_kernel::controls::DialogPanel {
+            hwnd,
+            x,
+            y,
+            w,
+            h,
+            visible: true,
+            border: true,
+            caption: Some(caption),
+            ok_pressed: false,
+            caption_height: None,
+            caption_command: Some(command),
+            caption_help: false,
+        });
+    kernel.window_classes.insert(hwnd, "#32770".into());
+    kernel.window_rects.insert(hwnd, rect);
+    kernel.window_styles.insert(hwnd, (0x90000000, 0));
+    kernel.window_parents.insert(hwnd, owner);
+    kernel.window_threads.insert(hwnd, kernel.current_thread);
+    kernel.window_visibility.insert(hwnd, true);
+}
+
 // The file picker and control panel consume keyboard input locally.
 // Native dialogs additionally translate clicks and service shell bars.
 pub(super) fn next_modal_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
@@ -24,7 +59,7 @@ pub(super) fn finish_modal_window(
     discard_window_metadata(ctx, &hwnd)?;
     ctx.kernel.active_window = previous_active;
     ctx.kernel.controls.focus = previous_focus;
-    restore_callback_frame(ctx, frame)?;
+    frame.restore(ctx.cpu)?;
     queue_visible_window_paints(ctx.kernel, previous_active);
     repaint_controls(ctx);
     ctx.kernel.framebuffer.mark_dirty();
@@ -475,7 +510,7 @@ pub(super) fn finish_modal_dialog(
             ctx.thunk.thunk_va,
             frame.sp,
         ));
-        restore_callback_frame(ctx, frame)?;
+        frame.restore(ctx.cpu)?;
     }
     Ok(DispatchOutcome::ReturnedR0(result))
 }

@@ -223,21 +223,6 @@ pub(crate) fn capture_callback_frame(ctx: &mut CallCtx<'_>) -> Result<GuestCallF
     })
 }
 
-pub(super) fn restore_callback_frame(
-    ctx: &mut CallCtx<'_>,
-    frame: GuestCallFrame,
-) -> Result<(), KernelError> {
-    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(frame.args)
-    {
-        ctx.cpu.write_reg(reg, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-    Ok(())
-}
-
 mod dialogs;
 pub(crate) use dialogs::dialog_units;
 pub(crate) use dialogs::fitted_dialog_units;

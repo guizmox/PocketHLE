@@ -158,6 +158,24 @@ imports, shared and explicit references, rejected attach and cycles.
 
 ## Guest memory, exceptions and callbacks
 
+The dispatcher runs the call filter before choosing a route. Keep handler
+precedence and error propagation in [dispatch_policy.rs](../crates/pocket-winceapi/src/dispatch_policy.rs).
+A console input yield returns before the handler runs. A handler failure may
+instead need to reach the guest exception bridge or the session diagnostic.
+Check both paths when adding a fallback.
+
+Choose the continuation by the registers the interrupted API still owns.
+
+| GuestCallFrame method | Registers restored in order | Use when |
+| --- | --- | --- |
+| `restore` | R0–R3, SP, LR | The saved stack belongs to the interrupted API. |
+| `restore_on_current_stack` | R0–R3, LR | The continuation owns SP or needs to restore it after LR. |
+| `restore_preserving_r0` | SP, R1–R3, LR | The interrupted API consumes the callback result in R0. |
+
+A full message dispatch also owns nonvolatile registers. Use
+`DispatchMessageFrame` there. Exercise nested callbacks with distinct stack
+pointers and return addresses in `callback_contract_tests`.
+
 `Cpu::check_guest_access` checks guest permissions and can inspect a cold
 image page without committing it. Loader/debugger `read_mem` and
 `write_mem` are privileged transfers. Use the checked guest-memory helpers

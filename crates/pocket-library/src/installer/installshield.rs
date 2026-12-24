@@ -54,6 +54,95 @@ enum Selection {
     Launchers,
 }
 
+struct FileDescriptor<'a> {
+    bytes: &'a [u8],
+    flags: u16,
+    name_offset: usize,
+    data_offset: usize,
+}
+fn file_descriptor(
+    header: &[u8],
+    major: usize,
+    table: usize,
+    descriptors: usize,
+    i: usize,
+) -> Result<FileDescriptor<'_>> {
+    let (descriptor, flags, name_offset) = if major <= 5 {
+        let index = descriptors
+            .checked_add(i * 4)
+            .ok_or("InstallShield index overflow")?;
+        let p = table
+            .checked_add(number(header, index)?)
+            .ok_or("InstallShield descriptor overflow")?;
+        let d = header
+            .get(
+                p..p.checked_add(if major == 0 { 42 } else { 58 })
+                    .ok_or("InstallShield descriptor overflow")?,
+            )
+            .ok_or("Truncated InstallShield 5 descriptor")?;
+        (d, u16_at(d, 8).unwrap(), number(d, 0)?)
+    } else {
+        let p = descriptors
+            .checked_add(i * 87)
+            .ok_or("InstallShield descriptor overflow")?;
+        let d = header
+            .get(
+                p..p.checked_add(87)
+                    .ok_or("InstallShield descriptor overflow")?,
+            )
+            .ok_or("Truncated InstallShield descriptor")?;
+        (d, u16_at(d, 0).unwrap(), number(d, 58)?)
+    };
+    let data_offset = if major <= 5 {
+        number(descriptor, 38)?
+    } else {
+        wide(descriptor, 18)?
+    };
+    Ok(FileDescriptor {
+        bytes: descriptor,
+        flags,
+        name_offset,
+        data_offset,
+    })
+}
+
+fn decode_payload(
+    payload: &[u8],
+    compressed: bool,
+    expanded: usize,
+    budget: &mut usize,
+) -> Result<Vec<u8>> {
+    let decoded = if !compressed {
+        charge(expanded, budget)?;
+        payload.to_vec()
+    } else {
+        let mut result = Vec::new();
+        let mut pos = 0;
+        while pos < payload.len() {
+            let len = u16_at(payload, pos).ok_or("Truncated InstallShield block length")? as usize;
+            if len == 0 {
+                return Err("Unsupported InstallShield old compression".into());
+            }
+            let end = pos
+                .checked_add(2 + len)
+                .ok_or("InstallShield block overflow")?;
+            let block = payload
+                .get(pos + 2..end)
+                .ok_or("Truncated InstallShield Deflate block")?;
+            let decoded = inflate(block, false, budget)?;
+            if result.len() + decoded.len() > expanded {
+                return Err("InstallShield expanded size mismatch".into());
+            }
+            result.extend_from_slice(&decoded);
+            pos = end;
+        }
+        result
+    };
+    if decoded.len() != expanded {
+        return Err("InstallShield payload size mismatch".into());
+    }
+    Ok(decoded)
+}
 fn extract_files(
     entries: &[(String, Vec<u8>)],
     budget: &mut usize,
@@ -125,37 +214,12 @@ fn extract_files(
             .0;
         let prefix = prefix.trim_end_matches(|c: char| c.is_ascii_digit());
         for i in 0..count {
-            let (descriptor, flags, name_offset) = if major <= 5 {
-                let index = descriptors
-                    .checked_add(i * 4)
-                    .ok_or("InstallShield index overflow")?;
-                let p = table
-                    .checked_add(number(header, index)?)
-                    .ok_or("InstallShield descriptor overflow")?;
-                let d = header
-                    .get(
-                        p..p.checked_add(if major == 0 { 42 } else { 58 })
-                            .ok_or("InstallShield descriptor overflow")?,
-                    )
-                    .ok_or("Truncated InstallShield 5 descriptor")?;
-                (d, u16_at(d, 8).unwrap(), number(d, 0)?)
-            } else {
-                let p = descriptors
-                    .checked_add(i * 87)
-                    .ok_or("InstallShield descriptor overflow")?;
-                let d = header
-                    .get(
-                        p..p.checked_add(87)
-                            .ok_or("InstallShield descriptor overflow")?,
-                    )
-                    .ok_or("Truncated InstallShield descriptor")?;
-                (d, u16_at(d, 0).unwrap(), number(d, 58)?)
-            };
-            let data_offset = if major <= 5 {
-                number(descriptor, 38)?
-            } else {
-                wide(descriptor, 18)?
-            };
+            let FileDescriptor {
+                bytes: descriptor,
+                flags,
+                name_offset,
+                data_offset,
+            } = file_descriptor(header, major, table, descriptors, i)?;
             if flags & 8 != 0 || name_offset == 0 || data_offset == 0 {
                 continue;
             }
@@ -255,36 +319,7 @@ fn extract_files(
             let payload = data
                 .get(data_offset..end)
                 .ok_or("Truncated InstallShield payload")?;
-            let decoded = if flags & 4 == 0 {
-                charge(expanded, budget)?;
-                payload.to_vec()
-            } else {
-                let mut result = Vec::new();
-                let mut pos = 0;
-                while pos < payload.len() {
-                    let len = u16_at(payload, pos).ok_or("Truncated InstallShield block length")?
-                        as usize;
-                    if len == 0 {
-                        return Err("Unsupported InstallShield old compression".into());
-                    }
-                    let end = pos
-                        .checked_add(2 + len)
-                        .ok_or("InstallShield block overflow")?;
-                    let block = payload
-                        .get(pos + 2..end)
-                        .ok_or("Truncated InstallShield Deflate block")?;
-                    let decoded = inflate(block, false, budget)?;
-                    if result.len() + decoded.len() > expanded {
-                        return Err("InstallShield expanded size mismatch".into());
-                    }
-                    result.extend_from_slice(&decoded);
-                    pos = end;
-                }
-                result
-            };
-            if decoded.len() != expanded {
-                return Err("InstallShield payload size mismatch".into());
-            }
+            let decoded = decode_payload(payload, flags & 4 != 0, expanded, budget)?;
             // Legacy 42-byte descriptors have no MD5 field. The enclosing
             // archive and the nested CE cabinet keep their own integrity checks.
             if major != 0 {
@@ -543,5 +578,28 @@ mod tests {
         let result = super::super::extract(&outer).unwrap().unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].bytes, inner);
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+    #[test]
+    fn stored_bytes_are_charged_once() {
+        let mut budget = 3;
+        assert_eq!(
+            decode_payload(b"cab", false, 3, &mut budget).unwrap(),
+            b"cab"
+        );
+        assert_eq!(budget, 0);
+        assert!(decode_payload(b"a", false, 1, &mut budget).is_err());
+    }
+    #[test]
+    fn broken_block_headers_never_consume_decode_budget() {
+        for bad in [&[0u8][..], &[0, 0], &[2, 0, 1]] {
+            let mut budget = 128;
+            assert!(decode_payload(bad, true, 16, &mut budget).is_err());
+            assert_eq!(budget, 128);
+        }
     }
 }

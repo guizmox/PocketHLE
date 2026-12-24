@@ -414,103 +414,7 @@ fn power_summary() -> String {
     format!("Main battery: {battery}\nExternal power: {external}")
 }
 
-fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPanel, KernelError> {
-    ctx.kernel.device_settings.enabled = true;
-    ctx.kernel.sync_device_settings();
-    let frame = capture_callback_frame(ctx)?;
-    let hwnd = (0xdead2100..0xdead2200)
-        .find(|h| !ctx.kernel.window_classes.contains_key(h))
-        .ok_or_else(|| KernelError::Loader("Control Panel window handles exhausted".into()))?;
-    let (sw, sh) = (
-        ctx.kernel.framebuffer.width as i32,
-        ctx.kernel.framebuffer.height as i32 - 26,
-    );
-    let (w, h) = (sw.min(440), sh.min(296));
-    let (x, y) = ((sw - w) / 2, (sh - h) / 2);
-    let instance = module(ctx);
-    let caption = label(ctx, instance, info.string + 2, info.name)?;
-    let previous_active = ctx.kernel.active_window;
-    let previous_focus = ctx.kernel.controls.focus;
-    ctx.kernel.controls.add_panel(DialogPanel {
-        hwnd,
-        x,
-        y,
-        w,
-        h,
-        visible: true,
-        border: true,
-        caption: Some(caption),
-        ok_pressed: false,
-        caption_height: None,
-        caption_command: Some(2),
-        caption_help: false,
-    });
-    ctx.kernel.window_classes.insert(hwnd, "#32770".into());
-    ctx.kernel.window_rects.insert(hwnd, (x, y, w, h));
-    ctx.kernel.window_styles.insert(hwnd, (0x90000000, 0));
-    ctx.kernel.window_parents.insert(hwnd, frame.args[0]);
-    ctx.kernel
-        .window_threads
-        .insert(hwnd, ctx.kernel.current_thread);
-    ctx.kernel.window_visibility.insert(hwnd, true);
-    ctx.kernel.active_window = hwnd;
-    let mut fields = Vec::new();
-    let titles = page_titles(index);
-    let mut pages = vec![Vec::new(); titles.len()];
-    let bottom = h - DialogPanel::CAPTION_H - 2;
-    let page_bottom = bottom - 74;
-    let tab = ctx.kernel.controls.create(
-        hwnd,
-        ControlClass::Tab,
-        11,
-        String::new(),
-        0x50010000,
-        10,
-        8,
-        w - 22,
-        page_bottom - 8,
-    );
-    ctx.kernel.controls.get_mut(tab).unwrap().tab.items = titles
-        .iter()
-        .map(|title| TabItem {
-            text: (*title).into(),
-            image: -1,
-            ..Default::default()
-        })
-        .collect();
-    ctx.kernel
-        .window_threads
-        .insert(tab, ctx.kernel.current_thread);
-    let read_only_pages = if index == 4 {
-        let version = ctx.kernel.reported_ce_version();
-        let description = format!(
-            "Windows CE {}.{} (Build {})\nDisplay: {} x {}",
-            version.0,
-            version.1,
-            version.2,
-            sw,
-            sh + 26
-        );
-        vec![description, memory_summary(ctx.kernel)]
-    } else if index == POWER_PAGE {
-        vec![power_summary()]
-    } else {
-        Vec::new()
-    };
-    for (page, text) in read_only_pages.into_iter().enumerate() {
-        let child = ctx.kernel.controls.create(
-            hwnd,
-            ControlClass::Static,
-            100 + page as u32,
-            text,
-            0x50000000,
-            20,
-            44,
-            w - 42,
-            page_bottom - 50,
-        );
-        pages[page].push(child);
-    }
+fn initial_values(kernel: &KernelState, index: usize) -> Vec<(&'static str, String, bool)> {
     let mut values: Vec<(&str, String, bool)> = match index {
         0 => [
             ("Name", "Owner"),
@@ -522,106 +426,101 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
         .map(|(label, name)| {
             (
                 label,
-                text(ctx.kernel, r"HKCU\ControlPanel\Owner", name, ""),
+                text(kernel, r"HKCU\ControlPanel\Owner", name, ""),
                 false,
             )
         })
         .collect(),
         1 => vec![(
             "Brightness (1-31)",
-            number(ctx.kernel, r"HKCU\ControlPanel\Backlight", "OnLevel", 11).to_string(),
+            number(kernel, r"HKCU\ControlPanel\Backlight", "OnLevel", 11).to_string(),
             false,
         )],
         2 => vec![
             (
                 "Initial delay (ms)",
-                number(
-                    ctx.kernel,
-                    r"HKCU\ControlPanel\Keyboard",
-                    "InitialDelay",
-                    400,
-                )
-                .to_string(),
+                number(kernel, r"HKCU\ControlPanel\Keyboard", "InitialDelay", 400).to_string(),
                 false,
             ),
             (
                 "Repeat interval (ms)",
-                number(ctx.kernel, r"HKCU\ControlPanel\Keyboard", "RepeatRate", 80).to_string(),
+                number(kernel, r"HKCU\ControlPanel\Keyboard", "RepeatRate", 80).to_string(),
                 false,
             ),
         ],
         3 => vec![(
             "Double-click (ms)",
-            number(
-                ctx.kernel,
-                r"HKCU\ControlPanel\Pen",
-                "DoubleTapTimeout",
-                500,
-            )
-            .to_string(),
+            number(kernel, r"HKCU\ControlPanel\Pen", "DoubleTapTimeout", 500).to_string(),
             false,
         )],
         4 => vec![
             (
                 "Device name",
-                text(ctx.kernel, r"HKLM\Ident", "Name", "PocketHLE"),
+                text(kernel, r"HKLM\Ident", "Name", "PocketHLE"),
                 false,
             ),
             (
                 "Description",
-                text(ctx.kernel, r"HKLM\Ident", "Desc", "Windows CE device"),
+                text(kernel, r"HKLM\Ident", "Desc", "Windows CE device"),
                 false,
             ),
         ],
         5 => vec![
             (
                 "Volume (0-100)",
-                ((number(ctx.kernel, r"HKCU\ControlPanel\Volume", "Volume", u32::MAX) & 0xffff)
-                    * 100
+                ((number(kernel, r"HKCU\ControlPanel\Volume", "Volume", u32::MAX) & 0xffff) * 100
                     / 65535)
                     .to_string(),
                 false,
             ),
             (
                 "Enable application sounds",
-                (number(ctx.kernel, r"HKCU\ControlPanel\Volume", "Mute", 7) & 2 != 0).to_string(),
+                (number(kernel, r"HKCU\ControlPanel\Volume", "Mute", 7) & 2 != 0).to_string(),
                 true,
             ),
             (
                 "Enable system events",
-                (number(ctx.kernel, r"HKCU\ControlPanel\Volume", "Mute", 7) & 4 != 0).to_string(),
+                (number(kernel, r"HKCU\ControlPanel\Volume", "Mute", 7) & 4 != 0).to_string(),
                 true,
             ),
             (
                 "Sound scheme",
-                sound_settings::current_scheme(&ctx.kernel.registry),
+                sound_settings::current_scheme(&kernel.registry),
                 false,
             ),
         ],
         POWER_PAGE => Vec::new(),
         _ => vec![(
             "Show on-screen keyboard",
-            (number(ctx.kernel, r"HKCU\ControlPanel\SIP", "Visible", 0) != 0).to_string(),
+            (number(kernel, r"HKCU\ControlPanel\SIP", "Visible", 0) != 0).to_string(),
             true,
         )],
     };
     if index == 0 {
         values.push((
             "Notes",
-            text(ctx.kernel, r"HKCU\ControlPanel\Owner", "Notes", ""),
+            text(kernel, r"HKCU\ControlPanel\Owner", "Notes", ""),
             false,
         ));
     }
+    values
+}
+fn create_fields(
+    ctx: &mut CallCtx<'_>,
+    index: usize,
+    hwnd: u32,
+    w: i32,
+    page_bottom: i32,
+    pages: &mut [Vec<u32>],
+    sound_schemes: &[String],
+) -> Vec<u32> {
+    let values = initial_values(ctx.kernel, index);
+    let mut fields = Vec::with_capacity(values.len());
     let field_pages: Vec<usize> = match index {
         0 => vec![0, 0, 0, 0, 1],
         4 => vec![2, 2],
         5 => vec![0, 1, 1, 1],
         _ => vec![0; values.len()],
-    };
-    let sound_schemes = if index == 5 {
-        sound_settings::schemes(&ctx.kernel.registry)
-    } else {
-        Vec::new()
     };
     let mut rows = vec![0; pages.len()];
     for (i, (label, value, check)) in values.into_iter().enumerate() {
@@ -716,6 +615,90 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
         fields.push(handle);
         pages[page].push(handle);
     }
+    fields
+}
+fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPanel, KernelError> {
+    ctx.kernel.device_settings.enabled = true;
+    ctx.kernel.sync_device_settings();
+    let frame = capture_callback_frame(ctx)?;
+    let hwnd = (0xdead2100..0xdead2200)
+        .find(|h| !ctx.kernel.window_classes.contains_key(h))
+        .ok_or_else(|| KernelError::Loader("Control Panel window handles exhausted".into()))?;
+    let (sw, sh) = (
+        ctx.kernel.framebuffer.width as i32,
+        ctx.kernel.framebuffer.height as i32 - 26,
+    );
+    let (w, h) = (sw.min(440), sh.min(296));
+    let (x, y) = ((sw - w) / 2, (sh - h) / 2);
+    let instance = module(ctx);
+    let caption = label(ctx, instance, info.string + 2, info.name)?;
+    let previous_active = ctx.kernel.active_window;
+    let previous_focus = ctx.kernel.controls.focus;
+    dialogs::register_modal_panel(ctx.kernel, hwnd, frame.args[0], (x, y, w, h), caption, 2);
+    ctx.kernel.active_window = hwnd;
+
+    let titles = page_titles(index);
+    let mut pages = vec![Vec::new(); titles.len()];
+    let bottom = h - DialogPanel::CAPTION_H - 2;
+    let page_bottom = bottom - 74;
+    let tab = ctx.kernel.controls.create(
+        hwnd,
+        ControlClass::Tab,
+        11,
+        String::new(),
+        0x50010000,
+        10,
+        8,
+        w - 22,
+        page_bottom - 8,
+    );
+    ctx.kernel.controls.get_mut(tab).unwrap().tab.items = titles
+        .iter()
+        .map(|title| TabItem {
+            text: (*title).into(),
+            image: -1,
+            ..Default::default()
+        })
+        .collect();
+    ctx.kernel
+        .window_threads
+        .insert(tab, ctx.kernel.current_thread);
+    let read_only_pages = if index == 4 {
+        let version = ctx.kernel.reported_ce_version();
+        let description = format!(
+            "Windows CE {}.{} (Build {})\nDisplay: {} x {}",
+            version.0,
+            version.1,
+            version.2,
+            sw,
+            sh + 26
+        );
+        vec![description, memory_summary(ctx.kernel)]
+    } else if index == POWER_PAGE {
+        vec![power_summary()]
+    } else {
+        Vec::new()
+    };
+    for (page, text) in read_only_pages.into_iter().enumerate() {
+        let child = ctx.kernel.controls.create(
+            hwnd,
+            ControlClass::Static,
+            100 + page as u32,
+            text,
+            0x50000000,
+            20,
+            44,
+            w - 42,
+            page_bottom - 50,
+        );
+        pages[page].push(child);
+    }
+    let sound_schemes = if index == 5 {
+        sound_settings::schemes(&ctx.kernel.registry)
+    } else {
+        Vec::new()
+    };
+    let fields = create_fields(ctx, index, hwnd, w, page_bottom, &mut pages, &sound_schemes);
     if index == 5 {
         let test = ctx.kernel.controls.create(
             hwnd,

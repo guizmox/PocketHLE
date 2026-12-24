@@ -131,6 +131,163 @@ fn status(ctx: &mut CallCtx<'_>, state: &FileDialog, text: &str) {
     repaint_controls(ctx);
     ctx.kernel.framebuffer.mark_dirty();
 }
+struct FileControls {
+    path_label: u32,
+    list: u32,
+    edit: u32,
+    status_label: u32,
+    filter_combo: u32,
+}
+fn create_file_controls(
+    ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    size: (i32, i32),
+    classic: bool,
+    directory: &str,
+    name: String,
+    save: bool,
+) -> FileControls {
+    let (w, h) = size;
+    let mut control = |class, id, text, x, y, cw, ch| {
+        ctx.kernel.controls.create(
+            hwnd,
+            class,
+            id,
+            text,
+            0x50010000
+                | if class == ControlClass::ListView {
+                    4
+                } else if class == ControlClass::ListBox {
+                    0x0020_0000 // WS_VSCROLL
+                } else {
+                    0
+                },
+            x,
+            y,
+            cw,
+            ch,
+        )
+    };
+    let (path_label, list, edit, status_label, filter_combo) = if classic {
+        let (cw, ch) = (w - 2, h - 2 - DialogPanel::CAPTION_H);
+        control(ControlClass::Static, 11, "Folder:".into(), 8, 5, 50, 20);
+        let path = control(
+            ControlClass::Static,
+            10,
+            directory.to_owned(),
+            64,
+            5,
+            cw - 126,
+            20,
+        );
+        control(ControlClass::Button, 3, "Up".into(), cw - 54, 2, 46, 24);
+        let list = control(
+            ControlClass::ListView,
+            4,
+            String::new(),
+            8,
+            34,
+            cw - 16,
+            ch - 134,
+        );
+        control(ControlClass::Static, 12, "Name:".into(), 8, ch - 87, 60, 20);
+        let edit = control(ControlClass::Edit, 5, name, 74, ch - 89, cw - 174, 24);
+        control(ControlClass::Static, 13, "Type:".into(), 8, ch - 59, 60, 20);
+        let filter = control(
+            ControlClass::ComboBox,
+            14,
+            String::new(),
+            74,
+            ch - 61,
+            cw - 174,
+            110,
+        );
+        let status = control(
+            ControlClass::Static,
+            6,
+            String::new(),
+            8,
+            ch - 30,
+            cw - 16,
+            20,
+        );
+        control(
+            ControlClass::Button,
+            1,
+            if save { "Save" } else { "Open" }.into(),
+            cw - 88,
+            ch - 89,
+            80,
+            24,
+        );
+        control(
+            ControlClass::Button,
+            2,
+            "Cancel".into(),
+            cw - 88,
+            ch - 61,
+            80,
+            24,
+        );
+        (path, list, edit, status, filter)
+    } else {
+        let path = control(
+            ControlClass::Static,
+            10,
+            directory.to_owned(),
+            4,
+            3,
+            w - 44,
+            22,
+        );
+        control(ControlClass::Button, 3, "Up".into(), w - 38, 2, 32, 22);
+        let list = control(
+            ControlClass::ListBox,
+            4,
+            String::new(),
+            4,
+            29,
+            w - 10,
+            (h - 122).max(20),
+        );
+        let edit = control(ControlClass::Edit, 5, name, 4, h - 87, w - 10, 23);
+        let status = control(
+            ControlClass::Static,
+            6,
+            String::new(),
+            4,
+            h - 62,
+            w - 10,
+            16,
+        );
+        control(
+            ControlClass::Button,
+            1,
+            if save { "Save" } else { "Open" }.into(),
+            4,
+            h - 43,
+            (w - 16) / 2,
+            25,
+        );
+        control(
+            ControlClass::Button,
+            2,
+            "Cancel".into(),
+            w / 2 + 2,
+            h - 43,
+            (w - 16) / 2,
+            25,
+        );
+        (path, list, edit, status, 0)
+    };
+    FileControls {
+        path_label,
+        list,
+        edit,
+        status_label,
+        filter_combo,
+    }
+}
 fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, KernelError> {
     ctx.kernel.controls.common_dialog_error = 0;
     let ofn = ctx.arg_u32(0)?;
@@ -226,164 +383,26 @@ fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, Kernel
     } else {
         (0, 0)
     };
-    ctx.kernel.controls.add_panel(DialogPanel {
-        hwnd,
-        x,
-        y,
-        w,
-        h,
-        visible: true,
-        border: true,
-        caption: Some(if title.is_empty() {
-            if save { "Save" } else { "Open" }.into()
-        } else {
-            title
-        }),
-        ok_pressed: false,
-        caption_height: None,
-        caption_command: Some(if classic { 2 } else { 1 }),
-        caption_help: false,
-    });
-    ctx.kernel.window_classes.insert(hwnd, "#32770".into());
-    ctx.kernel.window_parents.insert(hwnd, word(4));
-    ctx.kernel.window_rects.insert(hwnd, (x, y, w, h));
-    ctx.kernel
-        .window_threads
-        .insert(hwnd, ctx.kernel.current_thread);
-    ctx.kernel.window_visibility.insert(hwnd, true);
-    ctx.kernel.window_styles.insert(hwnd, (0x90000000, 0));
-    let mut control = |class, id, text, x, y, cw, ch| {
-        ctx.kernel.controls.create(
-            hwnd,
-            class,
-            id,
-            text,
-            0x50010000
-                | if class == ControlClass::ListView {
-                    4
-                } else if class == ControlClass::ListBox {
-                    0x0020_0000 // WS_VSCROLL
-                } else {
-                    0
-                },
-            x,
-            y,
-            cw,
-            ch,
-        )
-    };
-    let (path_label, list, edit, status_label, filter_combo) = if classic {
-        let (cw, ch) = (w - 2, h - 2 - DialogPanel::CAPTION_H);
-        control(ControlClass::Static, 11, "Folder:".into(), 8, 5, 50, 20);
-        let path = control(
-            ControlClass::Static,
-            10,
-            directory.clone(),
-            64,
-            5,
-            cw - 126,
-            20,
-        );
-        control(ControlClass::Button, 3, "Up".into(), cw - 54, 2, 46, 24);
-        let list = control(
-            ControlClass::ListView,
-            4,
-            String::new(),
-            8,
-            34,
-            cw - 16,
-            ch - 134,
-        );
-        control(ControlClass::Static, 12, "Name:".into(), 8, ch - 87, 60, 20);
-        let edit = control(ControlClass::Edit, 5, name, 74, ch - 89, cw - 174, 24);
-        control(ControlClass::Static, 13, "Type:".into(), 8, ch - 59, 60, 20);
-        let filter = control(
-            ControlClass::ComboBox,
-            14,
-            String::new(),
-            74,
-            ch - 61,
-            cw - 174,
-            110,
-        );
-        let status = control(
-            ControlClass::Static,
-            6,
-            String::new(),
-            8,
-            ch - 30,
-            cw - 16,
-            20,
-        );
-        control(
-            ControlClass::Button,
-            1,
-            if save { "Save" } else { "Open" }.into(),
-            cw - 88,
-            ch - 89,
-            80,
-            24,
-        );
-        control(
-            ControlClass::Button,
-            2,
-            "Cancel".into(),
-            cw - 88,
-            ch - 61,
-            80,
-            24,
-        );
-        (path, list, edit, status, filter)
+    let caption = if title.is_empty() {
+        if save { "Save" } else { "Open" }.into()
     } else {
-        let path = control(
-            ControlClass::Static,
-            10,
-            directory.clone(),
-            4,
-            3,
-            w - 44,
-            22,
-        );
-        control(ControlClass::Button, 3, "Up".into(), w - 38, 2, 32, 22);
-        let list = control(
-            ControlClass::ListBox,
-            4,
-            String::new(),
-            4,
-            29,
-            w - 10,
-            (h - 122).max(20),
-        );
-        let edit = control(ControlClass::Edit, 5, name, 4, h - 87, w - 10, 23);
-        let status = control(
-            ControlClass::Static,
-            6,
-            String::new(),
-            4,
-            h - 62,
-            w - 10,
-            16,
-        );
-        control(
-            ControlClass::Button,
-            1,
-            if save { "Save" } else { "Open" }.into(),
-            4,
-            h - 43,
-            (w - 16) / 2,
-            25,
-        );
-        control(
-            ControlClass::Button,
-            2,
-            "Cancel".into(),
-            w / 2 + 2,
-            h - 43,
-            (w - 16) / 2,
-            25,
-        );
-        (path, list, edit, status, 0)
+        title
     };
+    dialogs::register_modal_panel(
+        ctx.kernel,
+        hwnd,
+        word(4),
+        (x, y, w, h),
+        caption,
+        if classic { 2 } else { 1 },
+    );
+    let FileControls {
+        path_label,
+        list,
+        edit,
+        status_label,
+        filter_combo,
+    } = create_file_controls(ctx, hwnd, (w, h), classic, &directory, name, save);
     let image_list = if classic {
         ctx.kernel.gdi.create_image_list(16, 16)
     } else {

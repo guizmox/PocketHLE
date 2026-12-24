@@ -223,6 +223,98 @@ pub(super) fn from_app_manager(files: &[Cabinet], budget: &mut usize) -> Result<
     build(files, budget, requested_cabs(files)?)
 }
 
+fn append_install_actions(
+    setup: &mut String,
+    s: &Sections,
+    commands: &HashMap<String, String>,
+    vars: &HashMap<String, String>,
+    install: &str,
+) -> Result<()> {
+    if let Some(groups) = commands.get("ceshortcuts") {
+        for group in csv(groups)? {
+            for line in s.get(&group.to_ascii_lowercase()).into_iter().flatten() {
+                let f = csv(line)?;
+                if f.len() < 3 || f[1] != "0" {
+                    return Err("Unsupported INF shortcut".into());
+                }
+                let target = expand(&format!("{install}\\{}", f[2]), vars)?;
+                setup.push_str(&format!("<characteristic type=\"Shortcut\"><parm name=\"Source\" value=\"{}\" /></characteristic>\n",xml(&target)));
+            }
+        }
+    }
+    setup.push_str("<characteristic type=\"Registry\">\n");
+    if let Some(groups) = commands.get("addreg") {
+        for group in csv(groups)? {
+            for line in s.get(&group.to_ascii_lowercase()).into_iter().flatten() {
+                let f = csv(line)?;
+                if f.len() != 5
+                    || !["HKLM", "HKCU", "HKCR"].contains(&f[0].to_ascii_uppercase().as_str())
+                {
+                    return Err("Unsupported INF registry row".into());
+                }
+                let flags = number(&f[3])?;
+                let kind = match flags {
+                    0 => "string",
+                    0x10001 => "integer",
+                    _ => return Err("Unsupported INF registry flags".into()),
+                };
+                let value = expand(&f[4], vars)?;
+                let value = if flags == 0x10001 {
+                    number(&value)?.to_string()
+                } else {
+                    value
+                };
+                setup.push_str(&format!("<characteristic type=\"{}\\{}\"><parm name=\"{}\" value=\"{}\" datatype=\"{kind}\" /></characteristic>\n",xml(&f[0]),xml(&expand(&f[1],vars)?),xml(&expand(&f[2],vars)?),xml(&value)));
+            }
+        }
+    }
+    setup.push_str("</characteristic>\n</wap-provisioningdoc>\n");
+    Ok(())
+}
+fn encode_cabinet(
+    setup: &str,
+    payloads: Vec<(String, &[u8])>,
+    budget: &mut usize,
+) -> Result<Vec<u8>> {
+    if payloads.is_empty() {
+        return Err("CabWiz package contains no files".into());
+    }
+    let mut builder = cab::CabinetBuilder::new();
+    let folder = builder.add_folder(cab::CompressionType::None);
+    folder.add_file("_setup.xml");
+    for (name, _) in &payloads {
+        folder.add_file(name);
+    }
+    let estimate = payloads
+        .iter()
+        .try_fold(setup.len(), |n, p| n.checked_add(p.1.len() + 128))
+        .and_then(|n| n.checked_add(8192 + (n / 32768 + 1) * 16))
+        .ok_or("CabWiz size overflow")?;
+    charge(estimate, budget)?;
+    let mut writer = builder
+        .build(Cursor::new(Vec::new()))
+        .map_err(|e| e.to_string())?;
+    {
+        let mut file = writer
+            .next_file()
+            .map_err(|e| e.to_string())?
+            .ok_or("Missing CAB setup entry")?;
+        file.write_all(setup.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    for (_, data) in payloads {
+        let mut file = writer
+            .next_file()
+            .map_err(|e| e.to_string())?
+            .ok_or("Missing CAB file entry")?;
+        file.write_all(data).map_err(|e| e.to_string())?;
+    }
+    let bytes = writer.finish().map_err(|e| e.to_string())?.into_inner();
+    if bytes.len() > estimate {
+        return Err("CabWiz output exceeded allocation bound".into());
+    }
+    Ok(bytes)
+}
 fn build(
     files: &[Cabinet],
     budget: &mut usize,
@@ -391,83 +483,8 @@ fn build(
                 setup.push_str("</characteristic>\n");
             }
             setup.push_str("</characteristic>\n");
-            if let Some(groups) = commands.get("ceshortcuts") {
-                for group in csv(groups)? {
-                    for line in s.get(&group.to_ascii_lowercase()).into_iter().flatten() {
-                        let f = csv(line)?;
-                        if f.len() < 3 || f[1] != "0" {
-                            return Err("Unsupported INF shortcut".into());
-                        }
-                        let target = expand(&format!("{install}\\{}", f[2]), &vars)?;
-                        setup.push_str(&format!("<characteristic type=\"Shortcut\"><parm name=\"Source\" value=\"{}\" /></characteristic>\n",xml(&target)));
-                    }
-                }
-            }
-            setup.push_str("<characteristic type=\"Registry\">\n");
-            if let Some(groups) = commands.get("addreg") {
-                for group in csv(groups)? {
-                    for line in s.get(&group.to_ascii_lowercase()).into_iter().flatten() {
-                        let f = csv(line)?;
-                        if f.len() != 5
-                            || !["HKLM", "HKCU", "HKCR"]
-                                .contains(&f[0].to_ascii_uppercase().as_str())
-                        {
-                            return Err("Unsupported INF registry row".into());
-                        }
-                        let flags = number(&f[3])?;
-                        let kind = match flags {
-                            0 => "string",
-                            0x10001 => "integer",
-                            _ => return Err("Unsupported INF registry flags".into()),
-                        };
-                        let value = expand(&f[4], &vars)?;
-                        let value = if flags == 0x10001 {
-                            number(&value)?.to_string()
-                        } else {
-                            value
-                        };
-                        setup.push_str(&format!("<characteristic type=\"{}\\{}\"><parm name=\"{}\" value=\"{}\" datatype=\"{kind}\" /></characteristic>\n",xml(&f[0]),xml(&expand(&f[1],&vars)?),xml(&expand(&f[2],&vars)?),xml(&value)));
-                    }
-                }
-            }
-            setup.push_str("</characteristic>\n</wap-provisioningdoc>\n");
-            if payloads.is_empty() {
-                return Err("CabWiz package contains no files".into());
-            }
-            let mut builder = cab::CabinetBuilder::new();
-            let folder = builder.add_folder(cab::CompressionType::None);
-            folder.add_file("_setup.xml");
-            for (name, _) in &payloads {
-                folder.add_file(name);
-            }
-            let estimate = payloads
-                .iter()
-                .try_fold(setup.len(), |n, p| n.checked_add(p.1.len() + 128))
-                .and_then(|n| n.checked_add(8192 + (n / 32768 + 1) * 16))
-                .ok_or("CabWiz size overflow")?;
-            charge(estimate, budget)?;
-            let mut writer = builder
-                .build(Cursor::new(Vec::new()))
-                .map_err(|e| e.to_string())?;
-            {
-                let mut file = writer
-                    .next_file()
-                    .map_err(|e| e.to_string())?
-                    .ok_or("Missing CAB setup entry")?;
-                file.write_all(setup.as_bytes())
-                    .map_err(|e| e.to_string())?;
-            }
-            for (_, data) in payloads {
-                let mut file = writer
-                    .next_file()
-                    .map_err(|e| e.to_string())?
-                    .ok_or("Missing CAB file entry")?;
-                file.write_all(data).map_err(|e| e.to_string())?;
-            }
-            let bytes = writer.finish().map_err(|e| e.to_string())?.into_inner();
-            if bytes.len() > estimate {
-                return Err("CabWiz output exceeded allocation bound".into());
-            }
+            append_install_actions(&mut setup, &s, &commands, &vars, &install)?;
+            let bytes = encode_cabinet(&setup, payloads, budget)?;
             let name = format!(
                 "{}-{}.cab",
                 manifest.name,

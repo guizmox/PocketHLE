@@ -453,16 +453,7 @@ pub(super) fn dispatch(
             DispatchOutcome::ReturnedR0(0)
         }));
     }
-    let frame = GuestCallFrame {
-        args: [
-            ctx.cpu.read_reg(ArmReg::R0)?,
-            ctx.cpu.read_reg(ArmReg::R1)?,
-            ctx.cpu.read_reg(ArmReg::R2)?,
-            ctx.cpu.read_reg(ArmReg::R3)?,
-        ],
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-    };
+    let frame = capture_callback_frame(ctx)?;
     let DispatchOutcome::ReturnedR0(scratch) = do_alloc(ctx, 12)? else {
         return Ok(Some(if modal {
             DispatchOutcome::JumpTo(ctx.thunk.thunk_va)
@@ -566,14 +557,7 @@ pub(super) fn resume(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, K
         }
     }
     do_free(ctx, f.scratch);
-    for (r, v) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(f.frame.args)
-    {
-        ctx.cpu.write_reg(r, v)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, f.frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, f.frame.lr)?;
+    f.frame.restore(ctx.cpu)?;
     Ok(Some(if f.modal {
         DispatchOutcome::JumpTo(f.thunk)
     } else {

@@ -236,16 +236,6 @@ mod tests {
         );
     }
 }
-fn restore(ctx: &mut CallCtx<'_>, frame: GuestCallFrame) -> Result<(), KernelError> {
-    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(frame.args)
-    {
-        ctx.cpu.write_reg(reg, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-    Ok(())
-}
 /// Resume one same-thread message sent by a window geometry API. The existing
 /// notification continuation also participates in scheduler snapshots and thread
 /// teardown; an empty recipient list means the sole callback is already running.
@@ -262,7 +252,7 @@ pub(crate) fn finish_window_call(
         return Ok(None);
     };
     let state = ctx.kernel.notify_message_frames.remove(index);
-    restore(ctx, state.frame)?;
+    state.frame.restore_on_current_stack(ctx.cpu)?;
     Ok(Some(DispatchOutcome::ReturnedR0(1)))
 }
 
@@ -329,7 +319,7 @@ fn advance(
         ctx.kernel.notify_message_frames.push(state);
         return Ok(DispatchOutcome::JumpTo(proc));
     }
-    restore(ctx, state.frame)?;
+    state.frame.restore_on_current_stack(ctx.cpu)?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 fn send(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

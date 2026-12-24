@@ -83,6 +83,147 @@ pub(super) fn write_ioctl_output(
     }
     Ok(())
 }
+fn storage_identification(serial: u32) -> Vec<u8> {
+    let mfr = b"PocketHLE\0";
+    let serial_text = format!("{serial}\0").into_bytes();
+    let total = 16 + mfr.len() + serial_text.len();
+    let mut reply = Vec::with_capacity(total);
+    reply.extend_from_slice(&(total as u32).to_le_bytes());
+    // `dwFlags` stays 0. Bit 0 is "manufacturer ID invalid" and bit 1
+    // "serial number invalid"; Ball Busters tests bit 1 before it
+    // trusts the offsets and gives up on the card when it is set.
+    reply.extend_from_slice(&0u32.to_le_bytes());
+    reply.extend_from_slice(&16u32.to_le_bytes());
+    reply.extend_from_slice(&(16 + mfr.len() as u32).to_le_bytes());
+    reply.extend_from_slice(mfr);
+    reply.extend_from_slice(&serial_text);
+    reply
+}
+
+fn control_decoder(
+    ctx: &mut CallCtx<'_>,
+    handle: u32,
+    code: u32,
+    in_len: u32,
+    out_buf: u32,
+    out_len: u32,
+    returned_p: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    const MASG_START: u32 = 0x001d_0ff0;
+    const MASG_WRITE: u32 = 0x001d_0ff4;
+    const MASG_STOP: u32 = 0x001d_0ff8;
+    const MASG_PAUSE: u32 = 0x001d_1000;
+    const MASG_RESUME: u32 = 0x001d_1008;
+    const MASG_STATE: u32 = 0x001d_1010;
+    const MASG_GET_POSITION: u32 = 0x001d_1018;
+    const MASG_GET_VOLUME: u32 = 0x001d_1020;
+    const MASG_SET_VOLUME: u32 = 0x001d_1028;
+    const MASG_HAS_MP3: u32 = 0x001d_1030;
+    let input_buf = ctx.arg_u32(2)?;
+    service_mas_audio(ctx.kernel);
+    let mut start_callback = 0;
+    if code == MASG_START {
+        // MAS_IOControl reads the HANDLE supplied in the output
+        // buffer and MASG::Start retains it. It is an in/out parameter,
+        // not a request to allocate a replacement notification event.
+        let supplied_callback = if out_buf != 0 && out_len >= 4 {
+            ctx.cpu.read_u32_le(out_buf)?
+        } else {
+            0
+        };
+        let old_callback = ctx.kernel.vfs.mp3_callback_event(handle);
+        let callback =
+            if supplied_callback != 0 && event_key(ctx.kernel, supplied_callback) != u32::MAX {
+                supplied_callback
+            } else if old_callback != 0 && ctx.kernel.events.contains_key(&old_callback) {
+                if event_key(ctx.kernel, old_callback) == old_callback {
+                    old_callback
+                } else {
+                    ctx.kernel
+                        .object_handles
+                        .duplicate(HandleObject::Event(old_callback))
+                        .ok_or_else(|| KernelError::Loader("event handle space exhausted".into()))?
+                }
+            } else {
+                let event_handle =
+                    ctx.kernel.object_handles.reserve().ok_or_else(|| {
+                        KernelError::Loader("event handle space exhausted".into())
+                    })?;
+                ctx.kernel
+                    .object_handles
+                    .bind(event_handle, HandleObject::Event(event_handle));
+                event_handle
+            };
+        // Preserve the caller's event kind/state. Only the legacy
+        // zero-handle compatibility path needs a new event object.
+        let key = event_key(ctx.kernel, callback);
+        ctx.kernel.events.insert_if_absent(
+            key,
+            pocket_kernel::EventObject {
+                manual_reset: false,
+                signalled: false,
+            },
+        );
+        ctx.kernel
+            .audio
+            .stop_mas_stream(ctx.kernel.vfs.mp3_stream_key(handle));
+        start_callback = callback;
+        ctx.kernel.vfs.start_mp3_decoder(handle, key);
+    }
+    if (code == MASG_START || code == MASG_WRITE) && in_len > 0 {
+        let data = ctx.cpu.read_mem(input_buf, in_len)?;
+        submit_mas_buffer(ctx, handle, &data);
+    } else if code == MASG_STOP {
+        ctx.kernel.vfs.stop_mp3_decoder(handle);
+        ctx.kernel
+            .audio
+            .stop_mas_stream(ctx.kernel.vfs.mp3_stream_key(handle));
+        let callback = ctx.kernel.vfs.mp3_callback_event(handle);
+        let key = callback;
+        if let Some(mut event) = ctx.kernel.events.get_mut(&key) {
+            event.signalled = true;
+        }
+    } else if code == MASG_PAUSE || code == MASG_RESUME {
+        let paused = code == MASG_PAUSE;
+        ctx.kernel.vfs.pause_mp3_decoder(handle, paused);
+        ctx.kernel
+            .audio
+            .pause_mas_stream(ctx.kernel.vfs.mp3_stream_key(handle), paused);
+    } else if code == MASG_SET_VOLUME && in_len >= 4 {
+        let value =
+            u32::from_le_bytes(ctx.cpu.read_mem(input_buf, 4)?.try_into().unwrap_or([0; 4]));
+        ctx.kernel.vfs.set_mp3_decoder_volume(handle, value);
+        ctx.kernel
+            .audio
+            .set_mas_volume(ctx.kernel.vfs.mp3_stream_key(handle), value);
+    }
+    // The Micronas capability query accepts the call but only writes
+    // its DWORD when the output size is exactly four. In particular,
+    // a caller's one-byte default must remain untouched.
+    let writes_reply = code != MASG_HAS_MP3 || out_len == 4;
+    if out_buf != 0 && out_len > 0 && writes_reply {
+        let mut reply = ctx
+            .kernel
+            .vfs
+            .mp3_decoder_reply(handle, code, out_len as usize);
+        if code == MASG_START && out_len >= 4 {
+            reply[..4].copy_from_slice(&start_callback.to_le_bytes());
+        }
+        ctx.cpu.write_mem(out_buf, &reply)?;
+    }
+    if returned_p != 0 {
+        let returned = if matches!(
+            code,
+            MASG_START | MASG_STATE | MASG_GET_POSITION | MASG_GET_VOLUME
+        ) {
+            out_len.min(4)
+        } else {
+            0
+        };
+        ctx.cpu.write_mem(returned_p, &returned.to_le_bytes())?;
+    }
+    Ok(DispatchOutcome::ReturnedR0(1))
+}
 
 pub(super) fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if let Some(outcome) = console::control(ctx)? {
@@ -140,123 +281,7 @@ pub(super) fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
         // controls. Decode the submitted chunks into the same PCM engine
         // used by waveOut so every frontend can play the card's music.
         if ctx.kernel.vfs.is_mp3_decoder(handle) {
-            const MASG_START: u32 = 0x001d_0ff0;
-            const MASG_WRITE: u32 = 0x001d_0ff4;
-            const MASG_STOP: u32 = 0x001d_0ff8;
-            const MASG_PAUSE: u32 = 0x001d_1000;
-            const MASG_RESUME: u32 = 0x001d_1008;
-            const MASG_STATE: u32 = 0x001d_1010;
-            const MASG_GET_POSITION: u32 = 0x001d_1018;
-            const MASG_GET_VOLUME: u32 = 0x001d_1020;
-            const MASG_SET_VOLUME: u32 = 0x001d_1028;
-            const MASG_HAS_MP3: u32 = 0x001d_1030;
-            let input_buf = ctx.arg_u32(2)?;
-            service_mas_audio(ctx.kernel);
-            let mut start_callback = 0;
-            if code == MASG_START {
-                // MAS_IOControl reads the HANDLE supplied in the output
-                // buffer and MASG::Start retains it. It is an in/out parameter,
-                // not a request to allocate a replacement notification event.
-                let supplied_callback = if out_buf != 0 && out_len >= 4 {
-                    ctx.cpu.read_u32_le(out_buf)?
-                } else {
-                    0
-                };
-                let old_callback = ctx.kernel.vfs.mp3_callback_event(handle);
-                let callback = if supplied_callback != 0
-                    && event_key(ctx.kernel, supplied_callback) != u32::MAX
-                {
-                    supplied_callback
-                } else if old_callback != 0 && ctx.kernel.events.contains_key(&old_callback) {
-                    if event_key(ctx.kernel, old_callback) == old_callback {
-                        old_callback
-                    } else {
-                        ctx.kernel
-                            .object_handles
-                            .duplicate(HandleObject::Event(old_callback))
-                            .ok_or_else(|| {
-                                KernelError::Loader("event handle space exhausted".into())
-                            })?
-                    }
-                } else {
-                    let event_handle = ctx.kernel.object_handles.reserve().ok_or_else(|| {
-                        KernelError::Loader("event handle space exhausted".into())
-                    })?;
-                    ctx.kernel
-                        .object_handles
-                        .bind(event_handle, HandleObject::Event(event_handle));
-                    event_handle
-                };
-                // Preserve the caller's event kind/state. Only the legacy
-                // zero-handle compatibility path needs a new event object.
-                let key = event_key(ctx.kernel, callback);
-                ctx.kernel.events.insert_if_absent(
-                    key,
-                    pocket_kernel::EventObject {
-                        manual_reset: false,
-                        signalled: false,
-                    },
-                );
-                ctx.kernel
-                    .audio
-                    .stop_mas_stream(ctx.kernel.vfs.mp3_stream_key(handle));
-                start_callback = callback;
-                ctx.kernel.vfs.start_mp3_decoder(handle, key);
-            }
-            if (code == MASG_START || code == MASG_WRITE) && in_len > 0 {
-                let data = ctx.cpu.read_mem(input_buf, in_len)?;
-                submit_mas_buffer(ctx, handle, &data);
-            } else if code == MASG_STOP {
-                ctx.kernel.vfs.stop_mp3_decoder(handle);
-                ctx.kernel
-                    .audio
-                    .stop_mas_stream(ctx.kernel.vfs.mp3_stream_key(handle));
-                let callback = ctx.kernel.vfs.mp3_callback_event(handle);
-                let key = callback;
-                if let Some(mut event) = ctx.kernel.events.get_mut(&key) {
-                    event.signalled = true;
-                }
-            } else if code == MASG_PAUSE || code == MASG_RESUME {
-                let paused = code == MASG_PAUSE;
-                ctx.kernel.vfs.pause_mp3_decoder(handle, paused);
-                ctx.kernel
-                    .audio
-                    .pause_mas_stream(ctx.kernel.vfs.mp3_stream_key(handle), paused);
-            } else if code == MASG_SET_VOLUME && in_len >= 4 {
-                let value = u32::from_le_bytes(
-                    ctx.cpu.read_mem(input_buf, 4)?.try_into().unwrap_or([0; 4]),
-                );
-                ctx.kernel.vfs.set_mp3_decoder_volume(handle, value);
-                ctx.kernel
-                    .audio
-                    .set_mas_volume(ctx.kernel.vfs.mp3_stream_key(handle), value);
-            }
-            // The Micronas capability query accepts the call but only writes
-            // its DWORD when the output size is exactly four. In particular,
-            // a caller's one-byte default must remain untouched.
-            let writes_reply = code != MASG_HAS_MP3 || out_len == 4;
-            if out_buf != 0 && out_len > 0 && writes_reply {
-                let mut reply = ctx
-                    .kernel
-                    .vfs
-                    .mp3_decoder_reply(handle, code, out_len as usize);
-                if code == MASG_START && out_len >= 4 {
-                    reply[..4].copy_from_slice(&start_callback.to_le_bytes());
-                }
-                ctx.cpu.write_mem(out_buf, &reply)?;
-            }
-            if returned_p != 0 {
-                let returned = if matches!(
-                    code,
-                    MASG_START | MASG_STATE | MASG_GET_POSITION | MASG_GET_VOLUME
-                ) {
-                    out_len.min(4)
-                } else {
-                    0
-                };
-                ctx.cpu.write_mem(returned_p, &returned.to_le_bytes())?;
-            }
-            return Ok(DispatchOutcome::ReturnedR0(1));
+            return control_decoder(ctx, handle, code, in_len, out_buf, out_len, returned_p);
         }
         log::debug!(
             "DeviceIoControl(h=0x{handle:08x}, code=0x{code:08x}, in_len={in_len}, \
@@ -287,19 +312,7 @@ pub(super) fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
         } else {
             volume.serial()
         };
-        let mfr = b"PocketHLE\0";
-        let serial_text = format!("{serial}\0").into_bytes();
-        let total = 16 + mfr.len() + serial_text.len();
-        let mut reply = Vec::with_capacity(total);
-        reply.extend_from_slice(&(total as u32).to_le_bytes());
-        // `dwFlags` stays 0. Bit 0 is "manufacturer ID invalid" and bit 1
-        // "serial number invalid"; Ball Busters tests bit 1 before it
-        // trusts the offsets and gives up on the card when it is set.
-        reply.extend_from_slice(&0u32.to_le_bytes());
-        reply.extend_from_slice(&16u32.to_le_bytes());
-        reply.extend_from_slice(&(16 + mfr.len() as u32).to_le_bytes());
-        reply.extend_from_slice(mfr);
-        reply.extend_from_slice(&serial_text);
+        let reply = storage_identification(serial);
 
         // The strings do not fit in the bare header, so the first call —
         // which is the only size a caller can guess — has to fail with
@@ -465,4 +478,21 @@ pub(super) fn kernel_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     // Do not leave the size probe's insufficient-buffer status after success.
     set_thread_error(ctx, 0);
     Ok(DispatchOutcome::ReturnedR0(1))
+}
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+    #[test]
+    fn storage_strings_are_addressed_relative_to_the_header() {
+        for serial in [0, 1, 1234567, u32::MAX] {
+            let reply = storage_identification(serial);
+            let word =
+                |offset| u32::from_le_bytes(reply[offset..offset + 4].try_into().unwrap()) as usize;
+            assert_eq!(word(0), reply.len());
+            assert_eq!(word(4), 0);
+            assert_eq!(&reply[word(8)..word(12)], b"PocketHLE\0");
+            assert_eq!(&reply[word(12)..], format!("{serial}\0").as_bytes());
+        }
+    }
 }

@@ -296,6 +296,92 @@ fn backend(
     }
     Ok((rx, quit, active, worker))
 }
+fn open_input(
+    ctx: &mut CallCtx<'_>,
+    inputs: &mut Inputs,
+    h: u32,
+) -> Result<DispatchOutcome, KernelError> {
+    let device = ctx.arg_u32(1)?;
+    let p = ctx.arg_u32(2)?;
+    let callback = ctx.arg_u32(3)?;
+    let instance = ctx.arg_u32(4)?;
+    let flags = ctx.arg_u32(5)?;
+    if device != 0 && device != u32::MAX {
+        return Ok(DispatchOutcome::ReturnedR0(2));
+    }
+    if p == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(11));
+    }
+    let data = ctx.cpu.read_mem(p, 16)?;
+    let tag = u16::from_le_bytes([data[0], data[1]]);
+    let channels = u16::from_le_bytes([data[2], data[3]]);
+    let rate = u32::from_le_bytes(data[4..8].try_into().unwrap());
+    let align = u16::from_le_bytes([data[12], data[13]]);
+    let bits = u16::from_le_bytes([data[14], data[15]]);
+    if tag != 1
+        || !(channels == 1 || channels == 2)
+        || !(bits == 8 || bits == 16)
+        || rate == 0
+        || rate > 96000
+        || align != channels * (bits / 8)
+    {
+        return Ok(DispatchOutcome::ReturnedR0(32));
+    }
+    if flags & 1 != 0 {
+        return Ok(DispatchOutcome::ReturnedR0(if available() { 0 } else { 6 }));
+    }
+    if h == 0 {
+        return Ok(DispatchOutcome::ReturnedR0(11));
+    }
+    ctx.cpu.write_mem(h, &0u32.to_le_bytes())?;
+    let fmt = GuestFormat {
+        sample_rate: rate,
+        channels,
+        bits_per_sample: bits,
+    };
+    let (rx, quit, active, worker) = match backend(fmt) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("waveInOpen: {e}");
+            return Ok(DispatchOutcome::ReturnedR0(6));
+        }
+    };
+    let handle = inputs.next;
+    inputs.next = handle.wrapping_add(1);
+    let kind = match flags & 0x70000 {
+        0x10000 => WaveCallbackKind::Window,
+        0x20000 => WaveCallbackKind::Thread,
+        0x30000 => WaveCallbackKind::Function,
+        0x50000 => WaveCallbackKind::Event,
+        _ => WaveCallbackKind::None,
+    };
+    let meta = WaveOutDevice {
+        callback_kind: kind,
+        callback_target: callback,
+        instance,
+        owner_thread: ctx.kernel.current_thread,
+        format: fmt,
+        paused: false,
+    };
+    inputs.devices.insert(
+        handle,
+        Capture {
+            resume_active: None,
+            meta,
+            active,
+            rx,
+            quit,
+            worker: Some(worker),
+            buffers: VecDeque::new(),
+            pcm: VecDeque::new(),
+            bytes: 0,
+        },
+    );
+    ctx.cpu.write_mem(h, &handle.to_le_bytes())?;
+    notify(ctx, handle, meta, 0x3be, 0);
+    log::info!("waveInOpen: microphone {rate} Hz/{channels} ch/{bits} bits h=0x{handle:08x}");
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
 fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     INPUTS.with(|registry| {
         service(ctx)?;
@@ -338,88 +424,7 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         }
         let mut inputs = registry.lock().unwrap();
         if name == "waveInOpen" {
-            let device = ctx.arg_u32(1)?;
-            let p = ctx.arg_u32(2)?;
-            let callback = ctx.arg_u32(3)?;
-            let instance = ctx.arg_u32(4)?;
-            let flags = ctx.arg_u32(5)?;
-            if device != 0 && device != u32::MAX {
-                return Ok(DispatchOutcome::ReturnedR0(2));
-            }
-            if p == 0 {
-                return Ok(DispatchOutcome::ReturnedR0(11));
-            }
-            let data = ctx.cpu.read_mem(p, 16)?;
-            let tag = u16::from_le_bytes([data[0], data[1]]);
-            let channels = u16::from_le_bytes([data[2], data[3]]);
-            let rate = u32::from_le_bytes(data[4..8].try_into().unwrap());
-            let align = u16::from_le_bytes([data[12], data[13]]);
-            let bits = u16::from_le_bytes([data[14], data[15]]);
-            if tag != 1
-                || !(channels == 1 || channels == 2)
-                || !(bits == 8 || bits == 16)
-                || rate == 0
-                || rate > 96000
-                || align != channels * (bits / 8)
-            {
-                return Ok(DispatchOutcome::ReturnedR0(32));
-            }
-            if flags & 1 != 0 {
-                return Ok(DispatchOutcome::ReturnedR0(if available() { 0 } else { 6 }));
-            }
-            if h == 0 {
-                return Ok(DispatchOutcome::ReturnedR0(11));
-            }
-            ctx.cpu.write_mem(h, &0u32.to_le_bytes())?;
-            let fmt = GuestFormat {
-                sample_rate: rate,
-                channels,
-                bits_per_sample: bits,
-            };
-            let (rx, quit, active, worker) = match backend(fmt) {
-                Ok(v) => v,
-                Err(e) => {
-                    log::warn!("waveInOpen: {e}");
-                    return Ok(DispatchOutcome::ReturnedR0(6));
-                }
-            };
-            let handle = inputs.next;
-            inputs.next = handle.wrapping_add(1);
-            let kind = match flags & 0x70000 {
-                0x10000 => WaveCallbackKind::Window,
-                0x20000 => WaveCallbackKind::Thread,
-                0x30000 => WaveCallbackKind::Function,
-                0x50000 => WaveCallbackKind::Event,
-                _ => WaveCallbackKind::None,
-            };
-            let meta = WaveOutDevice {
-                callback_kind: kind,
-                callback_target: callback,
-                instance,
-                owner_thread: ctx.kernel.current_thread,
-                format: fmt,
-                paused: false,
-            };
-            inputs.devices.insert(
-                handle,
-                Capture {
-                    resume_active: None,
-                    meta,
-                    active,
-                    rx,
-                    quit,
-                    worker: Some(worker),
-                    buffers: VecDeque::new(),
-                    pcm: VecDeque::new(),
-                    bytes: 0,
-                },
-            );
-            ctx.cpu.write_mem(h, &handle.to_le_bytes())?;
-            notify(ctx, handle, meta, 0x3be, 0);
-            log::info!(
-                "waveInOpen: microphone {rate} Hz/{channels} ch/{bits} bits h=0x{handle:08x}"
-            );
-            return Ok(DispatchOutcome::ReturnedR0(0));
+            return open_input(ctx, &mut inputs, h);
         }
         let Some(c) = inputs.devices.get_mut(&h) else {
             return Ok(DispatchOutcome::ReturnedR0(5));
