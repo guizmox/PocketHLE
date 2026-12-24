@@ -218,7 +218,7 @@ mod tests {
             let mut cpu = scanf_cpu();
             let mut kernel = fresh_kernel();
             let thunk = dummy_thunk();
-            let next = kernel.module_slots.high_water_mark();
+            let next = kernel.module_slots().high_water_mark();
             let mut ctx = CallCtx {
                 cpu: &mut cpu,
                 kernel: &mut kernel,
@@ -230,7 +230,7 @@ mod tests {
             );
             assert!(ctx.kernel.loaded_modules().is_empty());
             assert!(ctx.kernel.image_metadata.slots.is_empty());
-            assert_eq!(ctx.kernel.module_slots.high_water_mark(), next);
+            assert_eq!(ctx.kernel.module_slots().high_water_mark(), next);
             assert!(ctx
                 .cpu
                 .check_guest_access(next + 0x1000, 4, Prot::READ)
@@ -277,7 +277,7 @@ mod tests {
         let slot = ctx.kernel.image_metadata.slots[&base];
         assert_ne!(base, slot);
         ctx.kernel.unload_runtime_module(ctx.cpu, base).unwrap();
-        assert!(ctx.kernel.module_slots.recycled().contains(&slot));
+        assert!(ctx.kernel.module_slots().recycled().contains(&slot));
     }
     #[test]
     fn fixed_rom_globals_lease_free_arena_bytes_and_return_them_on_unload() {

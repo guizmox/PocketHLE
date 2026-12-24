@@ -129,7 +129,7 @@ fn settings_override_owner_and_hal_identity_but_device_registry_stays_unchanged(
     emu.set_pocketpc_oem_identity("Legacy PDA", "PocketPC")
         .unwrap();
     emu.set_pocketpc_gapi_columns(true);
-    assert!(emu.process().unwrap().state.gapi_column_major);
+    assert!(emu.process().unwrap().state.display_sync.column_major());
     assert!(emu
         .set_pocketpc_oem_identity("bad\0name", "invalid")
         .is_err());

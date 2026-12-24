@@ -816,7 +816,7 @@ pub(super) fn synthetic_paint_target(k: &KernelState) -> u32 {
 }
 
 pub(super) fn active_draw_owns(k: &KernelState, hwnd: u32) -> bool {
-    k.gx_draw_active && k.controls.direct_surface_hwnd == hwnd
+    k.display_sync.drawing() && k.controls.direct_surface_hwnd == hwnd
 }
 
 /// A direct display owner renders its own frames. Idle polling must not

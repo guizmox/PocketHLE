@@ -1953,8 +1953,10 @@ fn publish_framebuffer(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
             .pixels
             .copy_from_slice(&pixels);
         ctx.kernel.framebuffer.mark_dirty();
-        ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
-        ctx.kernel.direct_fb_frames = ctx.kernel.direct_fb_frames.saturating_add(1);
+        ctx.kernel
+            .display_sync
+            .mark_pushed(ctx.kernel.framebuffer.frame_counter);
+        ctx.kernel.display_sync.count_direct_frame();
     }
     Ok(())
 }

@@ -434,7 +434,7 @@ mod sip_tests {
         let (mut cpu, mut k, mut d) = setup();
         k.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
         k.fb_mapped = true;
-        k.gx_last_pushed_counter = k.framebuffer.frame_counter;
+        k.display_sync.mark_pushed(k.framebuffer.frame_counter);
         let before = k.framebuffer.frame_counter;
         // Both frontends send this even for an unrotated screen.
         k.pending_input
@@ -448,7 +448,10 @@ mod sip_tests {
             &[0x1200, 0, 0, 0, 1],
         );
         assert_ne!(k.framebuffer.frame_counter, before);
-        assert_eq!(k.framebuffer.frame_counter, k.gx_last_pushed_counter);
+        assert_eq!(
+            k.framebuffer.frame_counter,
+            k.display_sync.pushed_revision()
+        );
         assert!(k.pending_input.is_empty());
     }
     #[test]

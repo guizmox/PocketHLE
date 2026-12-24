@@ -17,7 +17,7 @@ pub fn on_checkpoint(
     process: &mut Process,
     point: ResumePoint,
 ) {
-    if host.snapshots().synchronous_launch || process.state.suspended_process_launch.is_some() {
+    if host.snapshots().synchronous_launch || process.state.launches.foreground_active() {
         wait_for_child(host, cpu, process, point);
     } else {
         capture(host, cpu, process, point, None);

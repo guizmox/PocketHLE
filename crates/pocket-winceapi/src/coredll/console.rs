@@ -55,7 +55,7 @@ pub(super) fn stream_handle(ctx: &mut CallCtx<'_>, stream: u32) -> Option<u32> {
         }
         Err(error) => {
             set_thread_error(ctx, error);
-            ctx.kernel.crt_stream_errors.insert(stream);
+            ctx.kernel.stream_flags.fail(stream);
             None
         }
     }
@@ -113,7 +113,7 @@ pub(super) fn reopen(ctx: &mut CallCtx<'_>, path: &str, mode: &str, stream: u32)
     ctx.kernel.console.paths[id] = path.into();
     ctx.kernel.console.closed[id] = false;
     ctx.kernel.vfs.stdio_text_modes[id] = !mode.contains('b');
-    ctx.kernel.crt_stream_errors.remove(&stream);
+    ctx.kernel.stream_flags.clear_error(stream);
     if ctx.kernel.vfs.console_open(handle).is_some() && ctx.kernel.window_aux.classic.enabled {
         ctx.kernel.ensure_console_window().ok()?;
     }
@@ -135,7 +135,7 @@ fn set_stdio_path(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
     }
     ctx.kernel.console.paths[id as usize] = String::from_utf16_lossy(&units);
     ctx.kernel.console.closed[id as usize] = false;
-    ctx.kernel.crt_stream_errors.remove(&(STD_FILE_BASE + id));
+    ctx.kernel.stream_flags.clear_error(STD_FILE_BASE + id);
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -181,7 +181,7 @@ pub(super) fn write_text(ctx: &mut CallCtx<'_>, stream: u32, text: &str, wide: b
     }
     if let Some(console) = ctx.kernel.vfs.console_open(handle) {
         if console.access & 2 == 0 {
-            ctx.kernel.crt_stream_errors.insert(stream);
+            ctx.kernel.stream_flags.fail(stream);
             return false;
         }
         let Ok(mut device) = console.device.lock() else {
@@ -260,11 +260,11 @@ pub(super) fn read_wide_line(
             .check_guest_access(output, capacity * 2, Prot::WRITE)
             .is_err()
     {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
         return Ok(Some(DispatchOutcome::ReturnedR0(0)));
     }
     if console.access & 1 == 0 {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
         return Ok(Some(DispatchOutcome::ReturnedR0(0)));
     }
     if let Some(outcome) = wait_input(ctx, handle)? {

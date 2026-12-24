@@ -8,6 +8,7 @@ mod import_prompts;
 mod launch;
 mod pointer;
 mod presentation;
+mod settings_view;
 use components::*;
 mod frame_dialogs;
 mod frame_policy;
@@ -129,15 +130,18 @@ enum UpscaleFilter {
     Bilinear,
     Nearest,
 }
-const GAME_MENU_LABELS: [&str; 8] = [
-    "Information",
-    "Start",
-    "Rename...",
-    "Settings",
-    "Add/Replace Data",
-    "Switch Launch Executable",
-    "Remove",
-    "Application ID",
+const GAME_MENU_LABELS: [(cards::CardAction, &str); 8] = [
+    (cards::CardAction::Information, "Information"),
+    (cards::CardAction::Start, "Start"),
+    (cards::CardAction::Rename, "Rename..."),
+    (cards::CardAction::Settings, "Settings"),
+    (cards::CardAction::AddData, "Add/Replace Data"),
+    (
+        cards::CardAction::SwitchExecutable,
+        "Switch Launch Executable",
+    ),
+    (cards::CardAction::Remove, "Remove"),
+    (cards::CardAction::CopyId, "Application ID"),
 ];
 
 impl UpscaleFilter {
@@ -1045,10 +1049,10 @@ impl PocketLauncher {
         self.release_update.is_some()
             && self.screen == Screen::Library
             && !self.library_busy
-            && self.startup.colors.is_none()
-            && self.startup.shell.is_none()
-            && self.imports.demo.is_none()
-            && self.imports.pending.is_none()
+            && !self.startup.colors_open()
+            && !self.startup.shell_open()
+            && self.imports.demo().is_none()
+            && self.imports.pending().is_none()
             && self.rename_draft.is_none()
             && self.pending_run.is_none()
     }
@@ -1112,7 +1116,7 @@ impl PocketLauncher {
             UiEvent::DataPrepared(result) => self.receive_prepared_data(result),
             UiEvent::DataFinished(result) => self.finish_data_update(result),
             UiEvent::CabCleanupFinished(result) => self.finish_cab_cleanup(result),
-            UiEvent::GtshellDataImported(result) => self.finish_shell_data(result),
+            UiEvent::GtshellDataImported(result) => self.startup.finish_shell_data(result),
             UiEvent::GtshellCardImported(result) => self.finish_shell_card(result),
             UiEvent::BackupFinished(result) => self.finish_backup(result),
             UiEvent::ColorsUnlocked(result) => self.finish_colors_unlock(result),
@@ -1126,94 +1130,21 @@ impl PocketLauncher {
     }
 
     fn upload_frame_texture(&mut self, ctx: &egui::Context, frame: &FrameSnapshot) {
-        if self
-            .presentation
-            .snapshot
-            .as_ref()
-            .map(|old| (old.width, old.height, old.texture_width, old.texture_height))
-            != Some((
-                frame.width,
-                frame.height,
-                frame.texture_width,
-                frame.texture_height,
-            ))
-        {
-            if self
-                .presentation
-                .snapshot
-                .as_ref()
-                .is_some_and(|old| (old.width, old.height) != (frame.width, frame.height))
-            {
-                self.release_all_keys();
-            }
-        }
-        if frame.text_input
-            && !self
-                .presentation
-                .snapshot
-                .as_ref()
-                .is_some_and(|f| f.text_input)
-        {
+        if self.presentation.requires_input_release(frame) {
             self.release_all_keys();
         }
         // Keep native pixels for input coordinates and rebuilding filtered images.
-        self.presentation.snapshot = Some(frame.clone());
+        self.presentation.retain_frame(frame);
         self.refresh_frame_texture(ctx, frame);
     }
 
-    fn filtered_frame_image(
-        &self,
-        frame: &FrameSnapshot,
-        factor: u32,
-    ) -> Result<image::RgbaImage, String> {
-        filtered_snapshot_image(frame, factor, self.upscale_filter.image_filter())
-    }
-
     fn refresh_frame_texture(&mut self, ctx: &egui::Context, frame: &FrameSnapshot) {
-        let smooth_scale = !matches!(
+        self.presentation.refresh(
+            ctx,
+            frame,
             self.upscale_filter,
-            UpscaleFilter::None | UpscaleFilter::Nearest
+            self.reconstruction.as_ref(),
         );
-        if let Some(renderer) = self.reconstruction.as_ref() {
-            renderer
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .queue(frame, self.upscale_filter.gpu_filter());
-        }
-        if self.reconstruction.is_some() {
-            if self.presentation.texture.is_none() {
-                self.presentation.texture = Some(ctx.load_texture(
-                    "pockethle-frame-ready",
-                    egui::ColorImage::new([1, 1], Color32::BLACK),
-                    egui::TextureOptions::NEAREST,
-                ));
-            }
-            return;
-        }
-        let gpu_scale = self.reconstruction.is_some();
-        let factor = if smooth_scale && !gpu_scale { 2 } else { 1 };
-        let source = match self.filtered_frame_image(frame, factor) {
-            Ok(source) => source,
-            Err(error) => {
-                log::warn!("{error}");
-                return;
-            }
-        };
-        let img = egui::ColorImage::from_rgba_unmultiplied(
-            [source.width() as usize, source.height() as usize],
-            source.as_raw(),
-        );
-        let options = if smooth_scale && self.upscale_filter != UpscaleFilter::Nearest {
-            egui::TextureOptions::LINEAR
-        } else {
-            egui::TextureOptions::NEAREST
-        };
-        if let Some(tex) = self.presentation.texture.as_mut() {
-            tex.set(img, options);
-        } else {
-            self.presentation.texture = Some(ctx.load_texture("pockethle-fb", img, options));
-        }
-        self.presentation.uploaded_image_id = Some(frame.image_id);
     }
 
     fn pocketpc_panel_size(frame: &FrameSnapshot, rotation: RotationPref) -> [u32; 2] {
@@ -1265,7 +1196,7 @@ impl PocketLauncher {
             self.status = "Saving video…".into();
             return;
         }
-        if self.screen != Screen::Run || self.presentation.snapshot.is_none() {
+        if self.screen != Screen::Run || self.presentation.frame().is_none() {
             return;
         }
         recording.set_gizmondo(self.running_is_gizmondo);
@@ -1337,7 +1268,7 @@ impl PocketLauncher {
     }
 
     fn capture_screenshot(&mut self) {
-        if self.screen != Screen::Run || self.presentation.snapshot.is_none() {
+        if self.screen != Screen::Run || self.presentation.frame().is_none() {
             self.status = "Screenshot failed: return to a visible game first.".into();
             return;
         }
@@ -1416,8 +1347,8 @@ impl PocketLauncher {
             import: !self.library_busy && self.file_dialog.is_none(),
             backup: !self.library_busy && self.running_game.is_none() && self.pending_run.is_none(),
             game: has_game,
-            frame: self.presentation.snapshot.is_some(),
-            capture: self.screen == Screen::Run && self.presentation.snapshot.is_some(),
+            frame: self.presentation.frame().is_some(),
+            capture: self.screen == Screen::Run && self.presentation.frame().is_some(),
             recording,
             encoding,
             upscale: self.upscale_x2,
@@ -1529,7 +1460,7 @@ impl PocketLauncher {
             pocket_library::session_diagnostic::snapshot_failure(
                 restore,
                 error,
-                self.presentation.status.clone().unwrap_or_default(),
+                self.presentation.summary().to_owned(),
             ),
             false,
         ));
@@ -1551,7 +1482,7 @@ impl PocketLauncher {
     }
     fn can_save_game_snapshot(&self) -> bool {
         cfg!(feature = "unicorn")
-            && self.presentation.snapshot.is_some()
+            && self.presentation.frame().is_some()
             && !self.snapshot_operation_busy()
             && self.running_entry().is_some()
     }
@@ -1652,11 +1583,8 @@ impl PocketLauncher {
             self.shader_library.draft = None;
         }
         self.run_diagnostic = None;
-        self.grid.preview = false;
-        self.grid.live = false;
-        self.grid.launch_id = None;
-        self.stylus.editor = None;
-        self.grid.chords = [false; 6];
+        self.grid.leave_game();
+        self.stylus.close_editor();
         self.remove_game = None;
         self.add_data = None;
         self.data_game = None;
@@ -1800,7 +1728,7 @@ impl PocketLauncher {
             self.game_menu = None;
             ui.memory_mut(|m| m.close_popup());
         }
-        if !self.pad.devices.is_empty() {
+        if !self.pad.devices().is_empty() {
             ui.label(
                 crate::controller_labels::text(ui.ctx(), "D-pad / stick: select • {South}: play • Shoulders / triggers: tabs • {North}: game options"),
             );
@@ -1861,11 +1789,7 @@ impl PocketLauncher {
                             if let Some(next) = crate::deck_navigation::menu_index(
                                 *selection,
                                 direction,
-                                GAME_MENU_LABELS.len()
-                                    - usize::from(
-                                        self.library_tab
-                                            == crate::deck_navigation::LibraryTab::Gizmondo,
-                                    ),
+                                cards::menu_entries(self.library_tab).count(),
                             ) {
                                 *selection = next;
                             }
@@ -2143,127 +2067,6 @@ impl PocketLauncher {
         ui.label("Requires Unicorn.");
     }
 
-    fn ui_graphics_settings(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Graphics");
-        egui::Grid::new("emulator_graphics").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
-                ui.label("GPU rendering");
-                crate::controller_ui::checkbox(ui, &mut draft.gpu_renderer, "").on_hover_text("Host OpenGL for OpenGL ES 1.x. Takes effect the next time a game launches.");
-                ui.end_row();
-                #[cfg(windows)]
-                if !crate::gamepad_host::is_wine() {
-                    ui.label("Graphics adapter");
-                    ui.vertical(|ui| {
-                        for name in crate::host_gpu::adapters() { ui.label(name); }
-                        if crate::controller_ui::button(ui, "Choose GPU in Windows…").clicked() {
-                            crate::host_gpu::open_settings();
-                        }
-                        ui.add(egui::Label::new("Select this PocketHLE-Reborn executable in Windows Graphics settings, choose a GPU, then restart PocketHLE-Reborn. By default, PocketHLE-Reborn lets the system choose the GPU.").wrap(true));
-                    });
-                    ui.end_row();
-                }
-                let (mut scale, mut all_resolutions) = draft.gles_resolution_selection();
-                ui.label("OpenGL ES internal resolution (host OpenGL)");
-                ui.vertical(|ui| {
-                    let scales = [(1, "Native"), (2, "2×"), (3, "3×"), (4, "4×")];
-                    let selected = scales[usize::from(scale) - 1].1;
-                    crate::controller_ui::ComboBox::from_id_source("gles_internal_resolution")
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            for (value, label) in scales {
-                                crate::controller_ui::selectable_value(ui, &mut scale, value, label);
-                            }
-                        });
-                    crate::controller_ui::add_enabled(
-                        ui,
-                        scale > 1,
-                        egui::Checkbox::new(&mut all_resolutions, "Apply to all resolutions, including sizes other than 320×240"),
-                    ).on_hover_text("When unchecked, only 320×240 and 240×320 are scaled. Applies the next time a game launches.");
-                });
-                ui.end_row();
-                draft.set_gles_resolution_selection(scale, all_resolutions);
-                ui.label("VSync (PC / Steam Deck)");
-                crate::controller_ui::checkbox(ui, &mut draft.desktop_vsync, "Synchronize with the display");
-                ui.end_row();
-                ui.label("");
-                ui.add(egui::Label::new("Limits window presentation to the display refresh rate and prevents tearing. Restart PocketHLE-Reborn after changing this setting.").wrap(true));
-                ui.end_row();
-                ui.label("Frame rate limit");
-                draft.frame_rate_limit = frame_rate_slider(ui, Some(draft.frame_rate_limit), None).unwrap_or_default();
-                ui.end_row();
-                ui.label("");
-                ui.add(egui::Label::new("Default maximum game FPS. Games can inherit this limit or choose another value, including Unlimited. Applies next launch.").wrap(true));
-                ui.end_row();
-
-
-
-
-
-        });
-    }
-    fn ui_recording_settings(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Video Recording");
-        egui::Grid::new("emulator_recording")
-            .num_columns(2)
-            .spacing(Vec2::new(12.0, 8.0))
-            .show(ui, |ui| {
-                ui.label("Recording format");
-                crate::controller_ui::ComboBox::from_id_source("recording_format")
-                    .selected_text(if draft.recording_format == "avi" {
-                        "AVI (MJPEG + PCM)"
-                    } else {
-                        "MP4 (H.264 + AAC)"
-                    })
-                    .show_ui(ui, |ui| {
-                        crate::controller_ui::selectable_value(
-                            ui,
-                            &mut draft.recording_format,
-                            "avi".into(),
-                            "AVI (MJPEG + PCM)",
-                        );
-                        ui.add_enabled_ui(
-                            pocket_core::winceapi::recording_encoder::available(),
-                            |ui| {
-                                crate::controller_ui::selectable_value(
-                                    ui,
-                                    &mut draft.recording_format,
-                                    "mp4".into(),
-                                    "MP4 (H.264 + AAC)",
-                                );
-                            },
-                        );
-                    });
-                if !pocket_core::winceapi::recording_encoder::available() {
-                    ui.label(format!(
-                        "MP4 unavailable: {}",
-                        pocket_core::winceapi::recording_encoder::unavailable_reason()
-                    ));
-                }
-                ui.end_row();
-                ui.label("Recording quality / frame rate");
-                let selected = crate::recording::PRESETS
-                    .iter()
-                    .find(|(value, _)| *value == draft.recording_quality.as_str())
-                    .map(|(_, label)| *label)
-                    .unwrap_or("Medium — 30 FPS");
-                crate::controller_ui::ComboBox::from_id_source("recording_quality")
-                    .selected_text(selected)
-                    .show_ui(ui, |ui| {
-                        for (value, label) in crate::recording::PRESETS {
-                            crate::controller_ui::selectable_value(
-                                ui,
-                                &mut draft.recording_quality,
-                                value.into(),
-                                label,
-                            );
-                        }
-                    });
-                ui.end_row();
-            });
-    }
     fn ui_misc_settings(&mut self, ui: &mut egui::Ui, draft: &mut LauncherConfig) {
         let library_root = self.library.root().display().to_string();
         ui.add_space(10.0);
@@ -2314,21 +2117,7 @@ impl PocketLauncher {
                 ui.end_row();
         });
     }
-    fn ui_diagnostics_settings(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Diagnostics");
-        egui::Grid::new("emulator_diagnostics")
-            .num_columns(2)
-            .spacing(Vec2::new(12.0, 8.0))
-            .show(ui, |ui| {
-                ui.label("Verbosity (0..3)");
-                let slider = ui.add(egui::Slider::new(&mut draft.verbosity, 0..=3));
-                crate::controller_ui::track_focus(ui, &slider);
-                ui.end_row();
-            });
-        ui.add_space(12.0);
-    }
+
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
         let Some(mut draft) = self.config_draft.take() else {
             return;
@@ -2426,10 +2215,10 @@ impl PocketLauncher {
                 ui.end_row();
         });
         } else {
-Self::ui_graphics_settings(ui,&mut draft);
-Self::ui_recording_settings(ui,&mut draft);
+settings_view::ui_graphics_settings(ui,&mut draft);
+settings_view::ui_recording_settings(ui,&mut draft);
 self.ui_misc_settings(ui,&mut draft);
-Self::ui_diagnostics_settings(ui,&mut draft);
+settings_view::ui_diagnostics_settings(ui,&mut draft);
         }
 
         if Self::SHOW_GLOBAL_DEVICE_IDENTITY && self.screen.is_platform() {
@@ -2504,8 +2293,8 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 Screen::Library
             };
         } else if cancel_clicked {
-            self.grid.preview = false;
-            self.stylus.editor = None;
+            self.grid.show_preview(false);
+            self.stylus.close_editor();
             self.screen = if self.running_game.is_some() {
                 Screen::Run
             } else {
@@ -2530,47 +2319,24 @@ Self::ui_diagnostics_settings(ui,&mut draft);
             ui.separator();
             ui.heading("Controller");
             ui.label("Connect your controller by USB or pair it in the operating system's Bluetooth settings.");
-            if let Some(error) = &self.pad.error {
+            if let Some(error) = self.pad.error() {
                 ui.colored_label(
                     Color32::LIGHT_RED,
                     format!("Controller input unavailable: {error}"),
                 );
             }
-            if self.pad.devices.is_empty() {
+            if self.pad.devices().is_empty() {
                 ui.label("No controller detected.");
-            } else {
-                let old = self.pad.selected;
-                crate::controller_ui::ComboBox::from_id_source("selected_controller")
-                    .selected_text(
-                        self.pad
-                            .devices
-                            .iter()
-                            .find(|(id, _)| Some(*id) == old)
-                            .map(|(_, name)| name.as_str())
-                            .unwrap_or("Controller"),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (id, name) in &self.pad.devices {
-                            crate::controller_ui::selectable_value(
-                                ui,
-                                &mut self.pad.selected,
-                                Some(*id),
-                                name,
-                            );
-                        }
-                    });
-                if old != self.pad.selected {
-                    if let Some(device) = self.pad.selected {
-                        crate::controller_labels::activate(ui.ctx(), device);
-                    }
-                    self.bindings_visual.clear_live();
-                    self.deck_nav_repeat = None;
-                    self.pad.menu_press = None;
-                    self.pad.view_press = None;
-                    let keys: Vec<_> = self.pad.held.keys().cloned().collect();
-                    for key in keys {
-                        self.release_gamepad_control(&key);
-                    }
+            } else if self.pad.choose(ui) {
+                if let Some(device) = self.pad.selected() {
+                    crate::controller_labels::activate(ui.ctx(), device);
+                }
+                self.bindings_visual.clear_live();
+                self.deck_nav_repeat = None;
+                self.pad.reset_shortcuts();
+                let keys: Vec<_> = self.pad.held_controls();
+                for key in keys {
+                    self.release_gamepad_control(&key);
                 }
             }
             if !ui.ctx().input(|i| i.viewport().focused.unwrap_or(true)) {
@@ -2651,8 +2417,17 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         let mut cancel_clicked = false;
         ui.heading(format!("Settings: {display_name}"));
 
-        self.game_controls_grid(ui, &mut draft, is_gizmondo, is_windows_ce);
-        self.game_graphics_grid(
+        settings_view::game_controls_grid(
+            &mut self.grid,
+            &mut self.stylus,
+            &mut self.controller_ui,
+            ui,
+            &mut draft,
+            is_gizmondo,
+            is_windows_ce,
+        );
+        settings_view::game_graphics_grid(
+            &self.library,
             ui,
             &id,
             &mut draft,
@@ -2664,7 +2439,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         ui.separator();
 
         if !is_gizmondo {
-            Self::game_identity_grid(ui, &mut draft, is_windows_ce);
+            settings_view::game_identity_grid(ui, &mut draft, is_windows_ce);
         }
 
         // Satellite libraries are not a setting — they are a fact about
@@ -2690,7 +2465,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 cancel_clicked = true;
             }
         });
-        if self.grid.launch_confirmation {
+        if self.grid.launch_confirmation() {
             let mut open = true;
             let mut start = false;
             egui::Window::new("Configure Grid").open(&mut open).collapsible(false)
@@ -2701,17 +2476,19 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                             start = true;
                         }
                         if crate::controller_ui::button(ui, "Cancel").clicked() {
-                            self.grid.launch_confirmation = false;
+                            self.grid.dismiss_confirmation();
                         }
                     });
                 });
-            self.grid.launch_confirmation &= open;
+            if !open {
+                self.grid.dismiss_confirmation();
+            }
             if start {
-                self.grid.launch_confirmation = false;
+                self.grid.dismiss_confirmation();
                 match self.library.update_settings(&id, draft.clone()) {
                     Ok(()) => {
                         if let Some(game) = self.library.get(&id).cloned() {
-                            self.grid.launch_id = Some(game.id.clone());
+                            self.grid.request_launch(game.id.clone());
                             self.spawn_run(&game);
                         }
                     }
@@ -2726,7 +2503,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         if save_clicked {
             self.save_game_options(id, draft, display);
         } else if cancel_clicked {
-            self.stylus.editor = None;
+            self.stylus.close_editor();
             self.screen = if self.running_game.is_some() {
                 Screen::Run
             } else {
@@ -2737,331 +2514,14 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         }
     }
 
-    fn game_controls_grid(
-        &mut self,
-        ui: &mut egui::Ui,
-        draft: &mut GameSettings,
-        is_gizmondo: bool,
-        is_windows_ce: bool,
-    ) {
-        ui.add_space(8.0);
-        ui.separator();
-        ui.heading("Controls");
-        egui::Grid::new("game_settings_controls")
-            .num_columns(2)
-            .spacing(Vec2::new(12.0, 8.0))
-            .show(ui, |ui| {
-                let mut direct = !is_gizmondo && draft.effective_direct_keyboard(is_windows_ce);
-                if !is_gizmondo {
-                    // Keep the saved stylus profile when switching to Direct Keyboard.
-                    let saved = if is_windows_ce { ControlsMode::Normal } else { draft.controls_mode() };
-                    let previous = (!direct).then_some(saved);
-                    let mut selected = previous;
-                    ui.label("Control mode");
-                    crate::controller_ui::ComboBox::from_id_source("ppc_controls_mode")
-                        .selected_text(selected.map_or("Direct Keyboard", ControlsMode::label))
-                        .show_ui(ui, |ui| {
-                            for mode in ControlsMode::ALL {
-                                if !is_windows_ce || mode == ControlsMode::Normal {
-                                    crate::controller_ui::selectable_value(ui, &mut selected, Some(mode), mode.label());
-                                }
-                            }
-                            crate::controller_ui::selectable_value(ui, &mut selected, None, "Direct Keyboard");
-                        });
-                    ui.end_row();
-                    if selected != previous {
-                        direct = selected.is_none();
-                        draft.direct_keyboard_input = (direct != is_windows_ce).then_some(direct);
-                        if let Some(mode) = selected {
-                            draft.set_controls_mode(mode);
-                        }
-                    }
-                    if direct {
-                        ui.label("");
-                        ui.vertical(|ui| {
-                            ui.set_max_width(380.0);
-                            ui.add(egui::Label::new("Send physical keys directly to the guest. Only the orange system buttons stay visible. Host shortcuts remain reserved. Disabled settings are kept for other modes.").wrap(true));
-                            ui.label(RichText::new("Applies at the next launch.").small().color(Color32::GRAY));
-                        });
-                        ui.end_row();
-                    }
-                }
-                if direct && is_windows_ce {
-                    ui.set_enabled(false);
-                }
-                ui.label("D-pad dead zone");
-                crate::controller_ui::ComboBox::from_id_source("game_dpad_deadzone")
-                    .selected_text(draft.dpad_deadzone.label())
-                    .show_ui(ui, |ui| {
-                        for value in DpadDeadzone::ALL {
-                            crate::controller_ui::selectable_value(ui, &mut draft.dpad_deadzone, value, value.label());
-                        }
-                    });
-                ui.end_row();
-                if direct {
-                    ui.set_enabled(false);
-                }
-                if !is_gizmondo {
-                    ui.label("Tilt input (accelerometer)");
-                    ui.add_enabled_ui(!draft.accelerometer_arrows.enabled(), |ui| {
-                crate::controller_ui::ComboBox::from_id_source("game_pocketpc_tilt_input")
-                    .selected_text(draft.pocketpc_tilt_input.map_or("Emulator Default", TiltInput::label))
-                    .show_ui(ui, |ui| {
-                        crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_tilt_input, None, "Emulator Default");
-                        for mode in TiltInput::ALL {
-                            crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_tilt_input, Some(mode), mode.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("Simulated tilt uses direction buttons or the left stick. Applies on the next launch.");
-                });
-                    ui.end_row();
-                } else {
-                    ui.label("Tilt input (accelerometer)");
-                    ui.add_enabled_ui(!draft.accelerometer_arrows.enabled(), |ui| {
-                        ui.label("Use physical accelerometer");
-                    });
-                    ui.end_row();
-                }
-                ui.label(if is_gizmondo {
-                    "Accelerometer → arrows"
-                } else {
-                    "Accelerometer mapping"
-                });
-                let mut sensitivity = pocket_library::AccelerometerArrows::ALL
-                    .iter()
-                    .position(|mode| *mode == draft.accelerometer_arrows)
-                    .unwrap_or(0) as u8;
-                crate::controller_ui::add_enabled(ui, true, egui::Slider::new(&mut sensitivity, 0..=3).integer().custom_formatter(|value, _| pocket_library::AccelerometerArrows::ALL[value.round().clamp(0.0, 3.0) as usize].label().to_owned()))
-                .on_hover_text("Use a real SDL3 device or gamepad accelerometer. Hold it comfortably at launch to set neutral. Tilt input is disabled while this mode is active. Applies on the next launch.");
-                draft.accelerometer_arrows = pocket_library::AccelerometerArrows::ALL[sensitivity as usize];
-                ui.end_row();
-                if !is_gizmondo {
-                    ui.label("Accelerometer output");
-                    ui.add_enabled_ui(draft.accelerometer_arrows.enabled(), |ui| {
-                    crate::controller_ui::ComboBox::from_id_source("accelerometer_output").selected_text(draft.accelerometer_output.label()).show_ui(ui, |ui| {
-                        for mode in [pocket_library::AccelerometerOutput::Arrows, pocket_library::AccelerometerOutput::Stick] { crate::controller_ui::selectable_value(ui, &mut draft.accelerometer_output, mode, mode.label()); }
-                    });
-                }).response.on_hover_text("Stick adjusts aiming through the existing relative-aim controls; it does not activate the visible pointer or touch-grid assignments. Applies on the next launch.");
-                    ui.end_row();
-                }
-                if !is_gizmondo {
-                    ui.label("Smartphone keypad mapping");
-                    crate::controller_ui::checkbox(ui, &mut draft.pocketpc_phone_softkeys, "Enabled")
-                        .on_hover_text("Left: F1 / 1 above Enter / 7. Right: 3 / F2 above 9 / 5. Toolbar: * / 0 / #. Screen, D-pad, stick and slot sizes stay unchanged. Map Tab/Esc/Turbo to F1/F2/5, P1–P4 to 1/3/7/9, A/B/C to */#/0; Action remains Enter. Applies after the action/P swap to keyboard, gamepad and on-screen controls. Grid-bound inputs remain touches; use Normal control mode for phone-game arrows. Restart the game to apply.");
-                    ui.end_row();
-                    ui.label("Swap action / P buttons");
-                    crate::controller_ui::checkbox(ui, &mut draft.pocketpc_swap_button_groups, "Enabled")
-                        .on_hover_text("Exchange A/B/C/Action with P1–P4 on the on-screen controls. Also swaps configured keyboard and gamepad inputs. Applies on the next launch.");
-                    ui.end_row();
-                    if !direct {
-                        let mode = if is_windows_ce { ControlsMode::Normal } else { draft.controls_mode() };
-                        ui.label("");
-                        ui.vertical(|ui|{
-                            ui.set_max_width(380.0);
-                            ui.add(egui::Label::new(mode.description()).wrap(true));
-                            ui.label(RichText::new("Follows screen rotation. Applies at the next game launch.").small().color(Color32::GRAY));
-                            match mode {
-                                ControlsMode::Grid => {
-                                    ui.horizontal(|ui| {
-                                        if crate::controller_ui::button(ui, "Configure Grid").clicked() {
-                                            self.grid.launch_confirmation = true;
-                                        }
-                                        if crate::controller_ui::button(ui, "View Grid").clicked() {
-                                            self.grid.preview = true;
-                                        }
-                                    });
-                                }
-                                ControlsMode::Zones => {
-                                    if crate::controller_ui::button(ui, "Test controls…").clicked() {
-                                        let (width, height) = draft.screen.size();
-                                        let portrait = (height > width) ^ draft.rotation.is_quarter_turn();
-                                        self.controller_ui.stop_repeat();
-                                        self.stylus.editor = Some(StylusEditor::new(true, portrait));
-                                    }
-                                }
-                                ControlsMode::Normal => {}
-                            }
-                        });
-                        ui.end_row();
-                    }
-                }
-            });
-    }
-    fn game_graphics_grid(
-        &self,
-        ui: &mut egui::Ui,
-        id: &str,
-        draft: &mut GameSettings,
-        display: &mut Option<DisplayChoices>,
-        is_gizmondo: bool,
-        is_windows_ce: bool,
-    ) {
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Graphics");
-        egui::Grid::new("game_settings_graphics")
-            .num_columns(2)
-            .spacing(Vec2::new(12.0, 8.0))
-            .show(ui, |ui| {
-                if is_gizmondo {
-                    ui.label("90° Screen Rotation");
-                    let mut enabled = draft.screen == ScreenPref::Qvga;
-                    if crate::controller_ui::checkbox(ui, &mut enabled, "Clockwise")
-                        .on_hover_text("Use a 240×320 framebuffer for portrait homebrew. Controls stay in place. Restart the game to apply.")
-                        .changed()
-                    {
-                        draft.screen = if enabled { ScreenPref::Qvga } else { ScreenPref::Portrait };
-                        draft.rotation = RotationPref::None;
-                    }
-                    ui.end_row();
-                } else {
-                    if let Some(game) = self.library.get(id).filter(|_| !is_windows_ce) {
-                        let choices = display.get_or_insert_with(|| DisplayChoices::for_game(game, self.library.root()));
-                        compatibility_display(ui, *choices, &mut draft.screen);
-                        ui.end_row();
-                    } else {
-                        ui.label("Screen");
-                        crate::controller_ui::ComboBox::from_id_source("game_screen")
-                            .selected_text(draft.screen.label())
-                            .show_ui(ui, |ui| {
-                                for pref in ScreenPref::ALL {
-                                    crate::controller_ui::selectable_value(ui, &mut draft.screen, pref, pref.label());
-                                }
-                            });
-                        ui.end_row();
-                    }
-
-                    ui.label("");
-                    ui.vertical(|ui| {
-                        ui.set_max_width(380.0);
-                        ui.add(egui::Label::new("Screen size reported to the game. Choose the size the game was designed for; this does not rotate the picture. Restart the game to apply.").wrap(true));
-                    });
-                    ui.end_row();
-                }
-
-                ui.label("Frame rate limit");
-                draft.frame_rate_limit = frame_rate_slider(ui, draft.frame_rate_limit, Some(self.library.config().frame_rate_limit));
-                ui.end_row();
-                ui.label("");
-                ui.vertical(|ui| {
-                    ui.set_max_width(380.0);
-                    ui.add(egui::Label::new("Maximum game FPS, or Unlimited. Emulator default inherits the global limit. Restart the game to apply.").wrap(true))
-                        .on_hover_text("Caps completed GDI, GAPI, DirectDraw and OpenGL ES presentations, not video recording FPS. Intermediate updates may be coalesced. A cap does not speed up a slow game.");
-                });
-                ui.end_row();
-                let graphics = display.as_ref().map(|choices| choices.graphics).unwrap_or_default();
-                let show_gles = !is_gizmondo && (is_windows_ce || graphics.gles);
-                if show_gles {
-                    ui.label("GPU compatibility profile");
-                    crate::controller_ui::ComboBox::from_id_source("game_gpu_compatibility_profile")
-                        .selected_text(draft.gpu_compatibility_profile.label())
-                        .show_ui(ui, |ui| {
-                            for profile in pocket_library::gpu_profile::GpuCompatibilityProfile::ALL {
-                                crate::controller_ui::selectable_value(ui, &mut draft.gpu_compatibility_profile, profile, profile.label());
-                            }
-                        }).response.on_hover_text("Choose the GPU targeted by this game. Generic OpenGL ES 2.0 uses the host GPU for OpenGL ES 2.0.");
-                    ui.end_row();
-                }
-                if !is_gizmondo && (is_windows_ce || graphics.gapi) {
-                    ui.label("GAPI display compatibility");
-                    crate::controller_ui::ComboBox::from_id_source("pocketpc_gapi_layout")
-                        .selected_text(if draft.pocketpc_gapi_columns { "Rotated LCD columns" } else { "Linear scanlines (default)" })
-                        .show_ui(ui, |ui| {
-                            crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_gapi_columns, false, "Linear scanlines (default)");
-                            crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_gapi_columns, true, "Rotated LCD columns");
-                        }).response.on_hover_text("Use Rotated LCD columns if the image or text wraps around the screen or appears shifted. Restart the game to apply.");
-                    ui.end_row();
-                }
-                if show_gles {
-                    use pocket_library::EglSurfaceFormat::{Auto, Rgb565Only, Rgba8888Only};
-                    let formats = [
-                        (Auto, "Auto"),
-                        (Rgb565Only, "RGB565 only"),
-                        (Rgba8888Only, "RGBA8888 only"),
-                    ];
-                    let label = formats
-                        .iter()
-                        .find(|(format, _)| *format == draft.egl_surface_format)
-                        .map_or("Auto", |(_, label)| *label);
-                    ui.label("OpenGL ES surface format");
-                    crate::controller_ui::ComboBox::from_id_source("egl_surface_format")
-                        .selected_text(label)
-                        .show_ui(ui, |ui| {
-                            for (format, label) in formats {
-                                crate::controller_ui::selectable_value(
-                                    ui, &mut draft.egl_surface_format, format, label,
-                                );
-                            }
-                        })
-                        .response
-                        .on_hover_text("Controls the formats offered to OpenGL ES 1.x games. Restart the game to apply.");
-                    ui.end_row();
-                }
-            });
-    }
-    fn game_identity_grid(ui: &mut egui::Ui, draft: &mut GameSettings, is_windows_ce: bool) {
-        fn row(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
-            ui.label(label);
-            crate::controller_ui::text_edit(ui, value, hint);
-            ui.end_row();
-        }
-        ui.add_space(10.0);
-        ui.separator();
-        ui.heading("Device Identity");
-        egui::Grid::new("game_settings_identity")
-                .num_columns(2)
-                .spacing(Vec2::new(12.0, 8.0))
-                .show(ui, |ui| {
-                    if is_windows_ce {
-                        ui.label("Windows CE profile");
-                        crate::controller_ui::ComboBox::from_id_source("game_ce_profile")
-                            .selected_text(draft.windows_ce.map_or("Choose a profile", |p| p.label()))
-                            .show_ui(ui, |ui| {
-                                for profile in pocket_library::windows_ce::Profile::ALL {
-                                    crate::controller_ui::selectable_value(
-                                        ui,
-                                        &mut draft.windows_ce,
-                                        Some(profile),
-                                        profile.label(),
-                                    );
-                                }
-                            });
-                    } else {
-                        use pocket_library::windows_ce::PocketPcVersion;
-                        ui.label("OS version");
-                        crate::controller_ui::ComboBox::from_id_source("pocketpc_version")
-                            .selected_text(draft.pocketpc_version.map_or("Default (WM 6.x)", PocketPcVersion::label))
-                            .show_ui(ui, |ui| {
-                                crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_version, None, "Default (WM 6.x)");
-                                for version in PocketPcVersion::ALL {
-                                    crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_version, Some(version), version.label());
-                                }
-                            })
-                            .response.on_hover_text("Automatic uses the launch EXE and retained CAB minimum. Unknown targets use WM 6.x. Restart to apply.");
-                    }
-                    ui.end_row();
-                    row(ui, "OEM model (readable text)", &mut draft.pocketpc_oem_info, "Default device identity");
-                    row(ui, "Platform type (readable text)", &mut draft.pocketpc_platform_type, "PocketPC");
-                    row(ui, "Random seed override (compatibility)", &mut draft.pocketpc_random_seed, "Empty = normal randomness");
-                    ui.label("");
-                    ui.add(egui::Label::new("Use to reproduce a legacy registration request. Decimal value; overrides every srand seed for this game. Not a hardware identity field. Leave empty for normal randomness.").wrap(true));
-                    ui.end_row();
-                    row(ui, "Owner name (PocketPC)", &mut draft.pocketpc_owner_name, "Device default");
-                    row(ui, "Device name (Preset ID — ASCII)", &mut draft.pocketpc_device_name, "Device default");
-                    row(ui, "Preset ID override (hexadecimal)", &mut draft.pocketpc_preset_id, "Empty = use device name/default");
-                    row(ui, "PocketPC ID (Platform ID — hexadecimal)", &mut draft.pocketpc_device_id, "Device default");
-                });
-    }
-
     fn save_game_options(
         &mut self,
         id: String,
         draft: GameSettings,
         display: Option<DisplayChoices>,
     ) {
-        self.grid.preview = false;
-        self.stylus.editor = None;
+        self.grid.show_preview(false);
+        self.stylus.close_editor();
         if self.screen != Screen::Run {
             self.release_all_keys();
         }
@@ -3105,9 +2565,9 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 ui.heading(&game.display_name);
                 let running = self.running_game.as_ref().is_some_and(|game| game.id == id);
                 let live = running
-                    && self.presentation.snapshot.is_some()
+                    && self.presentation.frame().is_some()
                     && self.reconstruction.is_some()
-                    && !self.grid.live;
+                    && !self.grid.live();
                 self.shader_library
                     .choose(ui, &id, self.library.root(), &mut draft, live);
                 ui.add_space(10.0);
@@ -3341,7 +2801,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 self.ui_pocketpc_host_actions(ui);
             });
         }
-        let Some(frame) = self.presentation.snapshot.as_ref() else {
+        let Some(frame) = self.presentation.frame() else {
             self.paint_game_loading(ui, ui.available_rect_before_wrap());
             return;
         };
@@ -3354,10 +2814,10 @@ Self::ui_diagnostics_settings(ui,&mut draft);
             [frame.texture_width, frame.texture_height]
         };
         let mut available = ui.available_rect_before_wrap();
-        if self.grid.live {
+        if self.grid.live() {
             available.max.y -= crate::fullscreen_layout::LIVE_GRID_CONTROLS_HEIGHT;
         }
-        self.stylus.touch = [0.0; 4];
+        self.stylus.clear_touch();
         let dpi = ui.ctx().pixels_per_point();
         let physical = [
             (available.width() * dpi).floor() as u32,
@@ -3385,7 +2845,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         if self.direct_keyboard && self.shader_library.tuner.is_some() {
             self.ui_tune_shader(ui, bounds, rect);
         }
-        if self.grid.live {
+        if self.grid.live() {
             self.ui_live_grid(ui, rect, available.bottom());
         }
         if self.running_windows_ce {
@@ -3434,7 +2894,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
     /// Host presentation only: fixed controls, native pixels and the existing inverse input transform.
     fn ui_pocketpc(&mut self, ui: &mut egui::Ui) {
         let mut bounds = ui.available_rect_before_wrap();
-        if self.grid.live {
+        if self.grid.live() {
             bounds.max.y -= crate::fullscreen_layout::LIVE_GRID_CONTROLS_HEIGHT;
         }
         ui.painter()
@@ -3446,13 +2906,13 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         if self.shader_library.tuner.is_none() {
             self.ui_pocketpc_controls(ui, bounds, side, top);
         } else {
-            self.stylus.touch = [0.0; 4];
+            self.stylus.clear_touch();
         }
         let room = Rect::from_min_max(
             Pos2::new(bounds.left() + side + 2.0 * gap, top),
             Pos2::new(bounds.right() - side - 2.0 * gap, bounds.bottom() - gap),
         );
-        if let Some(frame) = self.presentation.snapshot.as_ref() {
+        if let Some(frame) = self.presentation.frame() {
             let guest = Vec2::new(frame.width as f32, frame.height as f32);
             let panel = Self::pocketpc_panel_size(frame, self.game_rotation);
             let dpi = ui.ctx().pixels_per_point();
@@ -3481,7 +2941,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
             if self.shader_library.tuner.is_some() {
                 self.ui_tune_shader(ui, bounds, rect);
             }
-            if self.grid.live {
+            if self.grid.live() {
                 self.ui_live_grid(ui, rect, bounds.bottom());
             }
         } else {
@@ -3572,12 +3032,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 }
             }
         }
-        self.stylus.touch = [
-            (-offset.y).max(0.0),
-            offset.y.max(0.0),
-            (-offset.x).max(0.0),
-            offset.x.max(0.0),
-        ];
+        self.stylus.move_touch(offset);
         ui.painter().circle_filled(
             rect.center(),
             rect.width() * 0.46,
@@ -3624,7 +3079,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         } else {
             response.on_hover_text(format!("{} — {keys}", guest.label()))
         };
-        let now_pressed = !(self.grid.live && self.stylus.editor.is_some())
+        let now_pressed = !(self.grid.live() && self.stylus.editing())
             && pointer_held_in(ui.ctx(), &response.rect.intersect(ui.clip_rect()));
         self.update_pointer_button(vk, now_pressed);
     }
@@ -3634,13 +3089,11 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
         let native = self
             .presentation
-            .snapshot
-            .as_ref()
+            .frame()
             .map_or([320, 240], |f| self.gizmondo_presentation_size(f));
         let guest = self
             .presentation
-            .snapshot
-            .as_ref()
+            .frame()
             .map_or(Vec2::new(320., 240.), |f| {
                 Vec2::new(f.width as f32, f.height as f32)
             });
@@ -3671,7 +3124,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         );
         let screen = rect(layout.screen);
         ui.painter().rect_filled(screen, 0., Color32::BLACK);
-        if self.presentation.texture.is_some() {
+        if self.presentation.texture().is_some() {
             self.paint_guest_frame(ui, screen);
             self.handle_pointer(ui.ctx(), &screen, guest);
         } else {
@@ -3945,7 +3398,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
     }
 
     fn cycle_rotation(&mut self, ctx: &egui::Context) {
-        if self.presentation.snapshot.is_none() {
+        if self.presentation.frame().is_none() {
             return;
         }
         self.release_all_keys();
@@ -4101,10 +3554,10 @@ impl eframe::App for PocketLauncher {
             ctx,
             raw,
             self.screen != Screen::Run
-                || (self.grid.live && self.stylus.editor.is_some())
+                || (self.grid.live() && self.stylus.editing())
                 || self.run_diagnostic.is_some()
                 || self.file_dialog.is_some()
-                || self.startup.shell.is_some()
+                || self.startup.shell_open()
                 || self.restore_archive.is_some(),
         );
     }
@@ -4199,7 +3652,7 @@ mod tests {
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 crate::controller_ui::begin_frame(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    PocketLauncher::game_identity_grid(ui, &mut draft, ce);
+                    settings_view::game_identity_grid(ui, &mut draft, ce);
                 });
             });
             assert_eq!(draft, original);

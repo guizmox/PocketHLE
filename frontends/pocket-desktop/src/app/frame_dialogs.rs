@@ -41,18 +41,18 @@ impl PocketLauncher {
     }
 
     pub(super) fn show_startup_or_import(&mut self, ctx: &egui::Context) -> bool {
-        if self.startup.shell.is_some() {
+        if self.startup.shell_open() {
             self.ui_gtshell_startup(ctx);
             self.controller_ui.show(ctx);
             return true;
         }
-        if self.startup.colors.is_some() {
+        if self.startup.colors_open() {
             egui::CentralPanel::default().show(ctx, |_| {});
             self.ui_colors_startup(ctx);
             self.controller_ui.show(ctx);
             return true;
         }
-        if self.library_busy || self.imports.demo.is_some() {
+        if self.library_busy || self.imports.demo().is_some() {
             self.ui_import_progress(ctx);
             return true;
         }

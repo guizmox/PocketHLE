@@ -8,7 +8,7 @@ impl PocketLauncher {
             || self.config_draft.is_some()
             || self.game_settings_draft.is_some()
             || self.rename_draft.is_some()
-            || self.imports.pending.is_some()
+            || self.imports.pending().is_some()
         {
             return;
         }
@@ -178,11 +178,9 @@ impl PocketLauncher {
                 }
             }
             Outcome::Selected(Purpose::GtshellSms, path) => {
-                if let Some((game, _)) = &self.startup.shell {
-                    self.startup.data_importing = true;
-                    self.startup.data_notice = Some("Importing…".into());
+                if let Some(game) = self.startup.shell_game().cloned() {
+                    self.startup.begin_import("Importing…");
                     let root = self.library.root().to_path_buf();
-                    let game = game.clone();
                     let tx = self.events_tx.clone();
                     std::thread::spawn(move || {
                         let result = pocket_session::gizmondo_profile::user_data::import_sms_file(
@@ -194,7 +192,7 @@ impl PocketLauncher {
                 }
             }
             Outcome::Selected(Purpose::GtshellCard, path) => {
-                self.startup.card_import = Some(path);
+                self.startup.review_card(path);
             }
             Outcome::Selected(Purpose::ImportShader, path) => {
                 let message = self.shader_library.import(self.library.root(), &path);
@@ -266,7 +264,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn spawn_import_dialog(&mut self) {
-        if self.library_busy || self.imports.demo.is_some() || self.startup.colors.is_some() {
+        if self.library_busy || self.imports.demo().is_some() || self.startup.colors_open() {
             return;
         }
         self.library_busy = true;

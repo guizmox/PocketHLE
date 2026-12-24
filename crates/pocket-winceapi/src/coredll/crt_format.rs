@@ -1043,7 +1043,7 @@ fn scan_stream(ctx: &mut CallCtx<'_>, wide: bool) -> Result<DispatchOutcome, Ker
         }
     }
     let mut input = Vec::new();
-    let pushed = ctx.kernel.crt_pushback.remove(&handle);
+    let pushed = ctx.kernel.stream_flags.take_byte(handle);
     let mut offsets = vec![0usize];
     let mut append = |byte: u8, position: usize| {
         if wide && !byte.is_ascii() {
@@ -1085,12 +1085,12 @@ fn scan_stream(ctx: &mut CallCtx<'_>, wide: bool) -> Result<DispatchOutcome, Ker
     );
     if result.as_ref().map_or(true, |scan| scan.consumed == 0) {
         if let Some(byte) = pushed {
-            ctx.kernel.crt_pushback.insert(handle, byte);
+            ctx.kernel.stream_flags.push_byte(handle, byte);
         }
     }
     let scan = result?;
     if scan.eof {
-        ctx.kernel.crt_stream_eof.insert(handle);
+        ctx.kernel.stream_flags.reach_end(handle);
     }
     Ok(DispatchOutcome::ReturnedR0(scan.assigned as u32))
 }

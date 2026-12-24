@@ -111,8 +111,8 @@ pub(super) fn complete_gapi_transfer(ctx: &CallCtx<'_>, dst: u32, len: usize) ->
     // GapiDraw/Strip4You copies its background before drawing menu controls.
     // Once GXEndDraw is used, respect that explicit publication boundary.
     // GXMark's retained-pointer path never announces one and keeps its fallback.
-    !ctx.kernel.gx_suspended
-        && !ctx.kernel.gx_explicit_present
+    !ctx.kernel.display_sync.suspended()
+        && !ctx.kernel.display_sync.explicit_present()
         && ctx.kernel.fb_mapped
         && dst == SYNTHETIC_FRAMEBUFFER_BASE
         && len == ctx.kernel.framebuffer.byte_size() as usize
@@ -133,8 +133,8 @@ pub(super) fn sync_direct_framebuffer_write(
     // neither identifies a completed transfer. Padded displays need a
     // row-aware commit and must not take this packed-buffer path.
     let complete_gapi_transfer = complete_gapi_transfer(ctx, dst, len);
-    if ctx.kernel.gx_suspended
-        || (ctx.kernel.gx_draw_active && !complete_gapi_transfer)
+    if ctx.kernel.display_sync.suspended()
+        || (ctx.kernel.display_sync.drawing() && !complete_gapi_transfer)
         || !ctx.kernel.framebuffer.directdraw.primary_locks.is_empty()
     {
         return Ok(());
@@ -149,7 +149,7 @@ pub(super) fn sync_direct_framebuffer_write(
     // Keep CPU/GDI reads coherent immediately, but let the display poll publish
     // the accumulated scanlines. A row copy is not a completed presentation.
     if !complete_gapi_transfer
-        && !ctx.kernel.gx_explicit_present
+        && !ctx.kernel.display_sync.explicit_present()
         && ctx.kernel.fb_mapped
         && !pocket_kernel::gapi_uses_columns(ctx.kernel)
         && ctx.kernel.guest_fb_pitch == ctx.kernel.framebuffer.stride_bytes()
@@ -171,7 +171,7 @@ pub(super) fn sync_direct_framebuffer_write(
         if frame.pixels[offset..offset + bytes] != ctx.kernel.gx_layout_scratch {
             frame.pixels[offset..offset + bytes].copy_from_slice(&ctx.kernel.gx_layout_scratch);
             frame.clear_render_presentation();
-            ctx.kernel.pending_gapi_copy = true;
+            ctx.kernel.display_sync.defer_copy();
         }
         // Remember the guest bytes already observed by this copy. A later GDI
         // draw may replace part of the CPU image before the poll; unchanged
@@ -185,7 +185,7 @@ pub(super) fn sync_direct_framebuffer_write(
         ctx.kernel.gx_readback_scratch.resize(fb_len, 0);
     }
     crate::gx::read_guest_framebuffer(ctx)?;
-    ctx.kernel.pending_gapi_copy = false;
+    ctx.kernel.display_sync.discard_copy();
     if complete_gapi_transfer {
         ctx.kernel.framebuffer.presentation_stats.record_present();
     }
@@ -204,12 +204,14 @@ pub(super) fn sync_direct_framebuffer_write(
             .pixels
             .copy_from_slice(&ctx.kernel.gx_readback_scratch);
         ctx.kernel.framebuffer.mark_dirty();
-        ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
+        ctx.kernel
+            .display_sync
+            .mark_pushed(ctx.kernel.framebuffer.frame_counter);
         // Only an atomic full transfer establishes a completed-frame lease.
         // A cold polling cache or padded/rotated partial copy still needs the
         // ordinary scanout poll after this synchronization.
         if complete_gapi_transfer {
-            ctx.kernel.direct_fb_frames = ctx.kernel.direct_fb_frames.saturating_add(1);
+            ctx.kernel.display_sync.count_direct_frame();
         }
         if complete_gapi_transfer && ctx.kernel.framebuffer.directdraw.frame_rate_limit.is_some() {
             ctx.kernel.framebuffer.directdraw.last_present = Some(std::time::Instant::now());

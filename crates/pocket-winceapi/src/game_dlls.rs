@@ -99,7 +99,9 @@ fn ensure_surface(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
             .map_err(KernelError::Dispatch)?
             .pixels,
     )?;
-    ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
+    ctx.kernel
+        .display_sync
+        .mark_pushed(ctx.kernel.framebuffer.frame_counter);
     ctx.kernel.fb_mapped = true;
     Ok(())
 }

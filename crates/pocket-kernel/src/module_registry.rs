@@ -1,12 +1,59 @@
 //! Published guest modules. Only the kernel may mutate resident DLLs.
 //! Handles identify public resources, bases identify loader callbacks.
-use crate::{KernelState, LoadedModule};
+use crate::{KernelError, KernelState, LoadedModule, ModuleSlots};
+/// The rollback token is consumed together with the set of new mappings.
+pub struct ModuleCheckpoint(ModuleSlots);
 
 impl KernelState {
     pub fn loaded_modules(&self) -> &[LoadedModule] {
         &self.modules
     }
+
+    pub fn module_slots(&self) -> &ModuleSlots {
+        &self.module_slots
+    }
+    pub fn module_checkpoint(&self) -> ModuleCheckpoint {
+        ModuleCheckpoint(self.module_slots.clone())
+    }
+    pub fn rollback_modules(
+        &mut self,
+        cpu: &mut dyn pocket_cpu::Cpu,
+        checkpoint: ModuleCheckpoint,
+        new: &[u32],
+    ) -> Result<(), KernelError> {
+        for base in new.iter().rev() {
+            self.unload_runtime_module(cpu, *base)?;
+        }
+        self.module_slots = checkpoint.0;
+        Ok(())
+    }
+    /// Validate before touching guest memory. Repeat the check at publication
+    /// so an old reservation cannot replace a live image or consume a slot.
+    pub fn check_module_identity(&self, base: u32, handle: u32) -> Result<(), KernelError> {
+        if self
+            .modules
+            .iter()
+            .any(|m| m.base == base || m.handle == handle)
+        {
+            return Err(KernelError::Loader(format!(
+                "duplicate DLL base {base:#x} or handle {handle:#x}"
+            )));
+        }
+        Ok(())
+    }
+    pub fn publish_mapping(&mut self, slot: u32, module: LoadedModule) -> Result<(), KernelError> {
+        self.check_module_identity(module.base, module.handle)?;
+        if !self.module_slots.commit(slot) {
+            return Err(KernelError::Loader("stale DLL mapping plan".into()));
+        }
+        self.modules.push(module);
+        Ok(())
+    }
+    /// Fixtures can model system modules that do not occupy runtime slots.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn publish_module(&mut self, module: LoadedModule) {
+        self.check_module_identity(module.base, module.handle)
+            .expect("unique fixture module");
         self.modules.push(module);
     }
 

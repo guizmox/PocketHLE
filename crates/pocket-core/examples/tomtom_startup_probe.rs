@@ -84,7 +84,7 @@ fn main() -> anyhow::Result<()> {
     }
     emu.set_module_path(&format!("\\SD Card\\TomTom\\{exe}"));
     emu.set_default_dir("\\SD Card\\TomTom\\");
-    emu.process_mut().unwrap().state.process_launch_enabled = true;
+    emu.process_mut().unwrap().state.launches.enable();
     emu.max_slices = 0;
     emu.set_synthetic_message_budget(0);
     emu.process_mut()
@@ -121,7 +121,7 @@ fn main() -> anyhow::Result<()> {
     let mut clicked = false;
     let result = emu.run_with_hook(&mut |state: &mut KernelState| {
         let elapsed = start.elapsed();
-        if let Some(request) = state.pending_process_launch.as_ref() {
+        if let Some(request) = state.launches.pending() {
             eprintln!("LAUNCH_REQUEST {request:?}");
             return FrameAction::Stop;
         }

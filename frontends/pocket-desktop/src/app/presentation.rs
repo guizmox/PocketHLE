@@ -2,13 +2,12 @@
 use super::*;
 impl PocketLauncher {
     pub(super) fn paint_stylus_pointer(&self, ui: &egui::Ui, rect: Rect) {
-        if self.direct_keyboard || self.running_is_gizmondo || !self.stylus.pointer.pointer {
+        if self.direct_keyboard || self.running_is_gizmondo || !self.stylus.pointer().pointer {
             return;
         }
-        let (Some(frame), Some((x, y))) = (
-            self.presentation.snapshot.as_ref(),
-            self.stylus.pointer.position(),
-        ) else {
+        let (Some(frame), Some((x, y))) =
+            (self.presentation.frame(), self.stylus.pointer().position())
+        else {
             return;
         };
         let (x, y) = (f32::from(x), f32::from(y));
@@ -44,14 +43,13 @@ impl PocketLauncher {
         }
         if let Some(renderer) = self.reconstruction.as_ref() {
             let renderer = std::sync::Arc::clone(renderer);
-            let frame_stats = self.presentation.stats.clone();
+            let frame_stats = self.presentation.stats();
             let filter = self.upscale_filter.gpu_filter();
             let capture = std::sync::Arc::clone(&self.screenshot);
             let recording = self.recording.clone();
             let video_size = self
                 .presentation
-                .snapshot
-                .as_ref()
+                .frame()
                 .map(|f| (f.width, f.height))
                 .unwrap_or((1, 1));
             let video_turns = rotation_turns(self.game_rotation);
@@ -100,7 +98,7 @@ impl PocketLauncher {
             self.ui_system_media(ui.ctx(), rect);
             return;
         }
-        if let Some(tex) = self.presentation.texture.as_ref() {
+        if let Some(tex) = self.presentation.texture() {
             let uv = rotation_uv(self.game_rotation);
             let mut mesh = Mesh::with_texture(tex.id());
             for (pos, uv) in [
@@ -118,14 +116,13 @@ impl PocketLauncher {
             mesh.indices.extend_from_slice(&[0, 1, 2, 2, 1, 3]);
             ui.painter().add(egui::Shape::mesh(mesh));
             {
-                let frame_stats = self.presentation.stats.clone();
-                let image_id = self.presentation.uploaded_image_id;
+                let frame_stats = self.presentation.stats();
+                let image_id = self.presentation.uploaded_image_id();
                 let capture = std::sync::Arc::clone(&self.screenshot);
                 let recording = self.recording.clone();
                 let video_size = self
                     .presentation
-                    .snapshot
-                    .as_ref()
+                    .frame()
                     .map(|f| (f.width, f.height))
                     .unwrap_or((1, 1));
                 let video_turns = rotation_turns(self.game_rotation);
@@ -174,63 +171,12 @@ impl PocketLauncher {
             let usage = self
                 .host_usage
                 .get_or_insert_with(crate::host_usage::Monitor::start);
-            Self::paint_rate_badge(ui, rect, usage.label(), egui::Align::LEFT);
+            FramePresentation::paint_rate_badge(ui, rect, usage.label(), egui::Align::LEFT);
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         } else {
             self.host_usage = None;
         }
-        if config.show_ips {
-            let Some(frame) = &self.presentation.snapshot else {
-                return;
-            };
-            let now = Instant::now();
-            let interval = Duration::from_secs(1);
-            if self
-                .presentation
-                .rate_badge
-                .as_ref()
-                .is_none_or(|(sampled_at, _)| now.duration_since(*sampled_at) >= interval)
-            {
-                let ips = frame.presentation_stats.ips().unwrap_or(0.0);
-                let fps = config
-                    .show_fps
-                    .then(|| self.presentation.stats.current_fps());
-                let text = match fps {
-                    Some(fps) => format!("{fps:.0} FPS / {ips:.0} IPS"),
-                    None => format!("{ips:.0} IPS"),
-                };
-                self.presentation.rate_badge = Some((now, text));
-            }
-            if let Some((sampled_at, text)) = &self.presentation.rate_badge {
-                Self::paint_rate_badge(ui, rect, text.clone(), egui::Align::RIGHT);
-                ui.ctx()
-                    .request_repaint_after(interval - now.duration_since(*sampled_at));
-            }
-        } else if config.show_fps {
-            Self::paint_rate_badge(
-                ui,
-                rect,
-                format!("{:.1} FPS", self.presentation.stats.current_fps()),
-                egui::Align::RIGHT,
-            );
-        }
-    }
-
-    pub(super) fn paint_rate_badge(ui: &egui::Ui, rect: Rect, text: String, align: egui::Align) {
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        let galley = painter.layout_no_wrap(
-            text,
-            egui::FontId::proportional(13.0),
-            Color32::from_white_alpha(220),
-        );
-        let size = galley.size() + Vec2::new(10.0, 6.0);
-        let origin = align
-            .align_size_within_range(size.x, rect.shrink(6.0).x_range())
-            .min;
-        let origin = egui::pos2(origin, rect.top() + 6.0);
-        let badge = Rect::from_min_size(origin, size);
-        painter.rect_filled(badge, 3.0, Color32::from_black_alpha(115));
-        painter.galley(badge.min + Vec2::new(5.0, 3.0), galley, Color32::WHITE);
+        self.presentation.paint_rates(ui, rect, config);
     }
 
     // Painted after the framebuffer capture callbacks: visible locally only.

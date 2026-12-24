@@ -72,8 +72,8 @@ impl KernelState {
             crt_new_mode: self.crt_new_mode,
             qsort_frames: self.qsort_frames.clone(),
             vector_iter_stack: self.vector_iter_stack.clone(),
-            crt_pushback: self.crt_pushback.clone(),
-            crt_stream_errors: self.crt_stream_errors.clone(),
+            crt_pushback: self.stream_flags.pushback.clone(),
+            crt_stream_errors: self.stream_flags.errors.clone(),
             strtok_pos: self.strtok_pos,
             security_cookie: self.security_cookie,
             wave_out_format: self.wave_out_format,
@@ -186,8 +186,8 @@ impl ScheduleSnapshot {
         state.crt_new_mode = self.crt_new_mode;
         state.qsort_frames = self.qsort_frames;
         state.vector_iter_stack = self.vector_iter_stack;
-        state.crt_pushback = self.crt_pushback;
-        state.crt_stream_errors = self.crt_stream_errors;
+        state.stream_flags.pushback = self.crt_pushback;
+        state.stream_flags.errors = self.crt_stream_errors;
         state.strtok_pos = self.strtok_pos;
         state.security_cookie = self.security_cookie;
         state.wave_out_format = self.wave_out_format;

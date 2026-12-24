@@ -179,7 +179,7 @@ pub fn take_pending(
     *launched_child = true;
     if !request.concurrent {
         if let Some(pending) = synchronous_launch {
-            state.pending_process_launch = Some(request);
+            state.launches.enqueue(request);
             *pending = true;
             return None;
         }
@@ -339,7 +339,7 @@ fn run_inline<H: ChildHost>(
 fn publish_launch(state: &mut KernelState, request: &ProcessLaunch, result: Result<u32, u32>) {
     if let Some(key) = request.call_key {
         // CreateProcess releases the child after committing PROCESS_INFORMATION.
-        state.process_launch_results.insert(key, result);
+        state.launches.reply(key, result);
     } else if let Ok(handle) = result {
         if let Some(table) = state.object_handles.child(handle) {
             table.allow_start();

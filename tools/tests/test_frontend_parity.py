@@ -26,7 +26,8 @@ def rust_labels(file, impl):
 
 
 class FrontendParity(unittest.TestCase):
-    desktop = read(ROOT / "frontends/pocket-desktop/src/app.rs")
+    desktop = "\n".join(read(ROOT / "frontends/pocket-desktop/src" / part)
+                        for part in ("app.rs", "app/settings_view.rs"))
     game = read(APP / "GameSettingsActivity.kt")
 
     def test_platform_settings(self):
@@ -51,6 +52,13 @@ class FrontendParity(unittest.TestCase):
         )[0]
         steps = re.findall(r'"([a-z_]+)" -> ', dispatch)
         self.assertCountEqual(expected, steps)
+        # Both call sites use the same JNI signature. The boolean controls
+        # whether a confirmed update can replace installed files.
+        self.assertRegex(dispatch, r'"ready"\s*->\s*commitPreparedImport\(token,\s*false,')
+        update = activity.split("private fun reviewUpdate(", 1)[1].split(
+            "private fun commitPreparedImport(", 1
+        )[0]
+        self.assertRegex(update, r'setPositiveButton\([^)]*\)\s*\{[^}]*commitPreparedImport\(token,\s*true,')
         self.assertIn("cancelPreparedImport", dispatch.split("else ->", 1)[1])
         desktop = read(ROOT / "frontends/pocket-desktop/src/app/import_review.rs")
         self.assertEqual(names, set(re.findall(r"ImportReview::(\w+)", desktop)))

@@ -540,11 +540,10 @@ impl Emulator {
                 || {
                     // A restored synchronous launcher must not execute even one
                     // guest instruction before its saved foreground child exits.
-                    if process.state.suspended_process_launch.is_some() {
+                    if process.state.launches.foreground_active() {
                         hook.on_checkpoint(self.cpu.as_mut(), process, restored.point);
                         anyhow::ensure!(
-                            process.state.suspended_process_launch.is_none()
-                                || process.state.should_stop,
+                            process.state.launches.foreground_idle() || process.state.should_stop,
                             "frontend did not resume the suspended child-process wait"
                         );
                     }
@@ -2457,18 +2456,18 @@ pub(crate) mod tests {
                 sp,
             },
         };
-        state
-            .create_frame_stack
-            .push((callback(0x1f000), CreateStage::Create, 0xdead1000));
-        state.create_frame = Some(callback(0x1ef00));
-        state.create_frame_hwnd = 0xdead1001;
-        state.create_stage = CreateStage::Create;
-        state
-            .window_create_scratch
-            .insert((0, 0x1f000, 0xdead1000), outer);
-        state
-            .window_create_scratch
-            .insert((0, 0x1ef00, 0xdead1001), inner);
+        state.creation.enter(
+            callback(0x1f000),
+            CreateStage::Create,
+            0xdead1000,
+            Some(outer),
+        );
+        state.creation.enter(
+            callback(0x1ef00),
+            CreateStage::Create,
+            0xdead1001,
+            Some(inner),
+        );
         source.cpu.write_mem(outer, &[0xa5; 64]).unwrap();
         source.cpu.write_mem(inner, &[0x5a; 64]).unwrap();
         let saved = SessionSnapshot::capture(
@@ -2490,11 +2489,11 @@ pub(crate) mod tests {
             .unwrap();
         let state = &destination.process.as_ref().unwrap().state;
         assert_eq!(
-            state.window_create_scratch.get(&(0, 0x1f000, 0xdead1000)),
+            state.creation.scratch(&(0, 0x1f000, 0xdead1000)),
             Some(&outer)
         );
         assert_eq!(
-            state.window_create_scratch.get(&(0, 0x1ef00, 0xdead1001)),
+            state.creation.scratch(&(0, 0x1ef00, 0xdead1001)),
             Some(&inner)
         );
         assert_eq!(state.heap.msize(outer), Some(64));
@@ -2509,8 +2508,8 @@ pub(crate) mod tests {
         source.cpu.write_reg(ArmReg::R0, 40).unwrap();
         let state = &mut source.process.as_mut().unwrap().state;
         state.random_seed = 12345;
-        state.gx_suspended = true;
-        state.gx_input_open = true;
+        state.display_sync.suspend();
+        state.display_sync.open_input();
         state.all_keys = true;
         state.gdi.set_system_colors(&[(5, 0x123456)]);
         state.hold_key(0x27, 0);
@@ -2564,7 +2563,9 @@ pub(crate) mod tests {
             12345
         );
         let state = &destination.process.as_ref().unwrap().state;
-        assert!(state.gx_suspended && state.gx_input_open && state.all_keys);
+        assert!(
+            state.display_sync.suspended() && state.display_sync.input_open() && state.all_keys
+        );
         assert_eq!(state.gdi.system_color(5), 0x123456);
         assert!(state.held_keys().is_empty());
         assert!(!state.async_keys.is_down(0x27));
@@ -2742,7 +2743,7 @@ pub(crate) mod tests {
             .open_file(r"\Data\pending.bin", 3, 3, 3, false, 0)
             .unwrap()
             .handle;
-        state.crt_stream_eof.insert(handle);
+        state.stream_flags.reach_end(handle);
         state.publish_handles();
         state.sync_transferred_handles();
         let pid = state.object_handles.process_id();
@@ -2773,11 +2774,11 @@ pub(crate) mod tests {
             .restore_snapshot(SessionSnapshot::read(encoded.as_slice()).unwrap())
             .unwrap();
         let state = &mut destination.process.as_mut().unwrap().state;
-        assert!(state.crt_stream_eof.contains(&handle));
+        assert!(state.stream_flags.at_end(handle));
         assert!(state.object_handles.is_closed(handle));
         state.sync_transferred_handles();
         assert!(!state.vfs.is_open(handle));
-        assert!(!state.crt_stream_eof.contains(&handle));
+        assert!(!state.stream_flags.at_end(handle));
         assert_eq!(
             std::fs::read(directory.path().join("pending.bin")).unwrap(),
             b"content"

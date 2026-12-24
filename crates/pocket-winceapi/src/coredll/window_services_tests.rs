@@ -1818,7 +1818,7 @@ fn gx_owner_can_suspend_in_response_to_deactivation() {
         value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
     }
     assert!(k.pocket_pc_minimized());
-    assert!(!k.gx_suspended);
+    assert!(!k.display_sync.suspended());
     let mut k = cold(&mut k);
     assert_eq!(
         k.posted_messages.pop_front(),
@@ -1834,7 +1834,7 @@ fn gx_owner_can_suspend_in_response_to_deactivation() {
             d.dispatch(&mut cpu, &thunk, &mut k).unwrap(),
             DispatchOutcome::ReturnedR0(1)
         );
-        assert_eq!(k.gx_suspended, suspended);
+        assert_eq!(k.display_sync.suspended(), suspended);
         if suspended {
             assert_eq!(k.posted_messages.pop_front(), Some((FAKE_HWND, 8, 0, 0)));
             assert!(k.posted_messages.is_empty());
@@ -1958,7 +1958,7 @@ fn suspended_display_does_not_repeat_keys_across_task_switches() {
     value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
     assert!(k.held_keys().is_empty());
     assert!(k.pocket_pc_minimized());
-    k.gx_suspended = true;
+    k.display_sync.suspend();
     value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 6]);
     assert!(k.pocket_pc_minimized());
     assert!(!k.pressed_keys[0xc1]);
@@ -1970,7 +1970,7 @@ fn suspended_display_does_not_repeat_keys_across_task_switches() {
     };
     update_key_state(&mut ctx, InputEvent::KeyDown { vk: 0x25 });
     assert!(restore_pocket_pc(ctx.kernel, FAKE_HWND));
-    assert!(ctx.kernel.gx_suspended);
+    assert!(ctx.kernel.display_sync.suspended());
     assert!(ctx.kernel.held_keys().is_empty());
     assert_eq!(ctx.kernel.key_repeat_deadline(), None);
     update_key_state(&mut ctx, InputEvent::KeyDown { vk: 0x26 });

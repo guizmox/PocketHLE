@@ -2,10 +2,10 @@
 use super::*;
 impl PocketLauncher {
     pub(super) fn release_pointer_buttons(&mut self) {
-        if let Some((x, y)) = self.stylus.pointer_down_at.take() {
+        if let Some((x, y)) = self.stylus.take_primary() {
             self.send_input(InputEvent::PointerUp { x, y });
         }
-        if let Some((x, y)) = self.stylus.right_pointer_down_at.take() {
+        if let Some((x, y)) = self.stylus.take_secondary() {
             self.send_input(InputEvent::MouseMessage {
                 message: 0x205,
                 x,
@@ -26,35 +26,32 @@ impl PocketLauncher {
         size: Vec2,
         clip: Rect,
     ) {
-        if self.grid.live && self.stylus.editor.is_some() {
+        if self.grid.live() && self.stylus.editing() {
             return;
         }
         let events = ctx.input(|input| input.events.clone());
         let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
         let rotation = self.game_rotation;
-        let strokes = crate::desktop_pointer::gestures(
-            &events,
-            &mut self.stylus.pointer_down_at,
-            &mut self.stylus.right_pointer_down_at,
-            rect.intersect(clip),
-            focused,
-            |pos| rotated_pointer_to_game(pos - rect.min, rect.size(), size, rotation),
-        );
+        let strokes = self
+            .stylus
+            .gestures(&events, rect.intersect(clip), focused, |pos| {
+                rotated_pointer_to_game(pos - rect.min, rect.size(), size, rotation)
+            });
         for stroke in strokes {
             let event = match stroke {
                 crate::desktop_pointer::Stroke::Down(x, y) => {
                     // The guest cancels its emulated stroke on physical Down.
                     // Rearm a held stick after even a same-frame touch tap.
                     self.cancel_grid();
-                    self.stylus.pointer.cancel_click();
-                    self.stylus.last = (0, 0);
+                    self.stylus.cancel_click();
+                    self.stylus.reset_aim();
                     InputEvent::PointerDown { x, y }
                 }
                 crate::desktop_pointer::Stroke::Move(x, y) => InputEvent::PointerMove { x, y },
                 crate::desktop_pointer::Stroke::Up(x, y) => InputEvent::PointerUp { x, y },
                 crate::desktop_pointer::Stroke::RightDown(x, y) => {
                     self.cancel_grid();
-                    self.stylus.pointer.cancel_click();
+                    self.stylus.cancel_click();
                     InputEvent::MouseMessage {
                         message: 0x204,
                         x,
@@ -76,8 +73,8 @@ impl PocketLauncher {
             let pos = ctx.input(|i| i.pointer.hover_pos());
             if let Some(pos) = pos.filter(|p| region.contains(*p)) {
                 let (x, y) = rotated_pointer_to_game(pos - rect.min, rect.size(), size, rotation);
-                if self.stylus.pointer_down_at.is_none()
-                    && self.stylus.right_pointer_down_at.is_none()
+                if !self.stylus.primary_held()
+                    && !self.stylus.secondary_held()
                     && events
                         .iter()
                         .any(|e| matches!(e, egui::Event::PointerMoved(_)))
@@ -138,22 +135,14 @@ impl PocketLauncher {
         if self.screen != Screen::Run
             || self.direct_keyboard
             || self.running_is_gizmondo
-            || self
-                .presentation
-                .snapshot
-                .as_ref()
-                .is_some_and(|f| f.text_input)
+            || self.presentation.frame().is_some_and(|f| f.text_input)
         {
             return;
         }
-        if self
-            .stylus
-            .pointer
-            .button(down, self.stylus.clock.elapsed().as_millis() as u64)
-        {
+        if self.stylus.button(down) {
             self.send_input(InputEvent::StylusAim { x: 0, y: 0 });
-            self.stylus.last = (0, 0);
-            let mode = if self.stylus.pointer.pointer {
+            self.stylus.reset_aim();
+            let mode = if self.stylus.pointer().pointer {
                 "Pointer"
             } else {
                 "Stick"
@@ -169,33 +158,12 @@ impl PocketLauncher {
         if self.direct_keyboard {
             return;
         }
-        let mut strengths = self.stylus.touch;
-        let config = &self.library.config().stylus_stick;
-        for (i, strength) in strengths.iter_mut().enumerate() {
-            if config.keyboard[i].iter().any(|name| {
-                self.stylus
-                    .keyboard
-                    .iter()
-                    .any(|k| pocket_library::keybindings::keys_match(k, name))
-            }) {
-                *strength = 1.0;
-            }
-            for ((_, name), value) in &self.stylus.gamepad {
-                if pocket_library::stylus::controller_direction(name) == Some(i) {
-                    *strength = strength.max(*value);
-                }
-            }
-        }
-
+        let strengths = self.stylus.strengths(&self.library.config().stylus_stick);
         let active = self.screen == Screen::Run
             && !self.running_is_gizmondo
             && self.running_game.is_some()
             && ctx.input(|i| i.viewport().focused.unwrap_or(true))
-            && !self
-                .presentation
-                .snapshot
-                .as_ref()
-                .is_some_and(|f| f.text_input);
+            && !self.presentation.frame().is_some_and(|f| f.text_input);
         if !active {
             self.stylus.clear_motion();
         }
@@ -203,13 +171,13 @@ impl PocketLauncher {
         // controller axes. SDL may not send another event for an unchanged
         // stick position when the finger lifts.
         let vector = if active
-            && self.stylus.pointer_down_at.is_none()
-            && self.stylus.right_pointer_down_at.is_none()
-            && !self.grid.router.active()
+            && !self.stylus.primary_held()
+            && !self.stylus.secondary_held()
+            && !self.grid.routing()
             && !self.center_tap.borrow().active()
         {
-            self.presentation.snapshot.as_ref().map_or((0, 0), |frame| {
-                config.velocity_for_size(
+            self.presentation.frame().map_or((0, 0), |frame| {
+                self.library.config().stylus_stick.velocity_for_size(
                     strengths,
                     rotation_turns(self.game_rotation),
                     frame.width,
@@ -219,26 +187,15 @@ impl PocketLauncher {
         } else {
             (0, 0)
         };
-        let now = Instant::now();
-        let dt = now.duration_since(self.stylus.tick).as_secs_f32();
-        self.stylus.tick = now;
-        if let Some(frame) = self.presentation.snapshot.as_ref() {
-            self.stylus
-                .pointer
-                .advance(vector, dt, (frame.width, frame.height));
-        }
+        self.stylus.advance(vector, self.presentation.frame());
         if !active {
-            self.stylus.pointer.cancel_click();
+            self.stylus.cancel_click();
         }
-        if let Some((x, y)) = self
-            .stylus
-            .pointer
-            .take_tap(self.stylus.clock.elapsed().as_millis() as u64)
-        {
+        if let Some((x, y)) = self.stylus.take_tap() {
             if active
-                && self.stylus.pointer_down_at.is_none()
-                && self.stylus.right_pointer_down_at.is_none()
-                && !self.grid.router.active()
+                && !self.stylus.primary_held()
+                && !self.stylus.secondary_held()
+                && !self.grid.routing()
                 && !self.center_tap.borrow().active()
             {
                 let started = self
@@ -252,8 +209,8 @@ impl PocketLauncher {
                 }
             }
         }
-        let animate = self.stylus.pointer.needs_tick(vector);
-        let vector = if self.stylus.pointer.pointer {
+        let animate = self.stylus.pointer().needs_tick(vector);
+        let vector = if self.stylus.pointer().pointer {
             (0, 0)
         } else {
             vector
@@ -265,12 +222,12 @@ impl PocketLauncher {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .aim(vector.0 as i32, vector.1 as i32);
-        if vector != self.stylus.last {
+        if vector != self.stylus.aim() {
             self.send_input(InputEvent::StylusAim {
                 x: vector.0,
                 y: vector.1,
             });
-            self.stylus.last = vector;
+            self.stylus.record_aim(vector);
         }
     }
 }

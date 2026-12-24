@@ -338,15 +338,15 @@ impl KernelState {
             ),
             (
                 !coordinated
-                    && (self.pending_process_launch.is_some()
-                        || self.suspended_process_launch.is_some()
+                    && (self.launches.pending.is_some()
+                        || self.launches.suspended.is_some()
                         || !self.child_processes.is_empty()
-                        || !self.process_launch_results.is_empty()),
+                        || !self.launches.replies.is_empty()),
                 "child process",
             ),
             (
                 !coordinated
-                    && self.scheduled_process_launches.values().any(|(_, target)| {
+                    && self.launches.scheduled.values().any(|(_, target)| {
                         matches!(ce_services::Context::named_event(target), None | Some(""))
                     }),
                 "scheduled executable launch",
@@ -505,7 +505,7 @@ impl KernelState {
             control_panel: self.control_panel.clone(),
             device_settings: self.device_settings.clone(),
             view_protections: self.mapped_views.protections.clone(),
-            crt_stream_eof: self.crt_stream_eof.clone(),
+            crt_stream_eof: self.stream_flags.eof.clone(),
             mappings,
             handles,
             registry: self.registry.capture_process_snapshot()?,
@@ -541,13 +541,13 @@ impl KernelState {
             zlib: self.zlib_streams.capture_snapshot(),
             memory_profile,
             module_path: self.module_path.clone(),
-            process_launch_enabled: self.process_launch_enabled,
+            process_launch_enabled: self.launches.enabled,
             family: ProcessFamily {
                 children: self.child_processes.clone(),
-                pending: self.pending_process_launch.clone(),
-                suspended: self.suspended_process_launch.clone(),
-                scheduled: self.scheduled_process_launches.clone(),
-                results: self.process_launch_results.clone(),
+                pending: self.launches.pending.clone(),
+                suspended: self.launches.suspended.clone(),
+                scheduled: self.launches.scheduled.clone(),
+                results: self.launches.replies.clone(),
             },
             command_line_cache: self.command_line_cache,
             command_line: self.command_line.clone(),
@@ -572,17 +572,17 @@ impl KernelState {
             image_metadata: self.image_metadata.clone(),
             fb_mapped: self.fb_mapped,
             guest_fb_pitch: self.guest_fb_pitch,
-            direct_fb_frames: self.direct_fb_frames,
-            gapi_column_major: self.gapi_column_major,
-            gx_last_pushed_counter: self.gx_last_pushed_counter,
-            gx_suspended: self.gx_suspended,
-            gx_input_open: self.gx_input_open,
+            direct_fb_frames: self.display_sync.direct_frames,
+            gapi_column_major: self.display_sync.column_major,
+            gx_last_pushed_counter: self.display_sync.pushed_revision,
+            gx_suspended: self.display_sync.suspended,
+            gx_input_open: self.display_sync.input_open,
             all_keys: self.all_keys,
             hardware_keyboard_disabled: self.hardware_keyboard_disabled,
-            gx_draw_active: self.gx_draw_active,
-            gx_draw_thread: self.gx_draw_thread,
-            gx_explicit_present: self.gx_explicit_present,
-            gx_guest_signature: self.gx_guest_signature,
+            gx_draw_active: self.display_sync.drawing,
+            gx_draw_thread: self.display_sync.owner,
+            gx_explicit_present: self.display_sync.explicit_present,
+            gx_guest_signature: self.display_sync.signature,
             gles_strings: self.gles_strings.clone(),
             wnd_proc: self.wnd_proc,
             window_class_procs: self.window_class_procs.clone(),
@@ -613,11 +613,11 @@ impl KernelState {
             window_user_data: self.window_user_data,
             synthetic_create_sent: self.synthetic_create_sent,
             synthetic_size_sent: self.synthetic_size_sent,
-            create_frame: self.create_frame,
-            create_frame_hwnd: self.create_frame_hwnd,
-            create_frame_stack: self.create_frame_stack.clone(),
-            window_create_scratch: self.window_create_scratch.clone(),
-            create_stage: self.create_stage,
+            create_frame: self.creation.frame,
+            create_frame_hwnd: self.creation.hwnd,
+            create_frame_stack: self.creation.stack.clone(),
+            window_create_scratch: self.creation.scratch.clone(),
+            create_stage: self.creation.stage,
             dialog_frame: self.dialog_callbacks.frame,
             dialog_frame_hwnd: self.dialog_callbacks.hwnd,
             active_window: self.active_window,

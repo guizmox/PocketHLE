@@ -5,12 +5,12 @@ use pocket_library::ImportReview;
 
 impl PocketLauncher {
     fn cancel_import(&mut self) {
-        self.imports.pending = None;
+        self.imports.cancel();
         self.library_busy = false;
         self.status = "Import cancelled.".into();
     }
     pub(super) fn ui_import_update(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.imports.pending.as_ref() else {
+        let Some(pending) = self.imports.pending() else {
             return;
         };
         let actions = std::mem::take(&mut self.deck_library_actions);
@@ -32,7 +32,7 @@ impl PocketLauncher {
     }
 
     fn review_cabinet(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.imports.pending.as_ref() else {
+        let Some(pending) = self.imports.pending() else {
             return;
         };
         let choices = pending.cabinet_choices();
@@ -61,7 +61,7 @@ impl PocketLauncher {
         if cancel {
             self.cancel_import();
         } else if let Some(index) = selected {
-            let Some(mut pending) = self.imports.pending.take() else {
+            let Some(mut pending) = self.imports.take_review() else {
                 return;
             };
             let tx = self.events_tx.clone();
@@ -103,9 +103,9 @@ impl PocketLauncher {
             });
         if cancel {
             self.cancel_import();
-        } else if let (Some(platform), Some(pending)) = (choice, self.imports.pending.as_mut()) {
+        } else if let (Some(platform), Some(pending)) = (choice, self.imports.selection()) {
             if !pending.choose_platform(&id, platform) {
-                self.imports.pending = None;
+                self.imports.cancel();
                 self.library_busy = false;
                 self.status = "Windows CE import requires an extracted ARM filesystem containing Windows/coredll.dll.".into();
             }
@@ -132,13 +132,13 @@ impl PocketLauncher {
             });
         if cancel {
             self.cancel_import();
-        } else if let (Some(profile), Some(pending)) = (selected, self.imports.pending.as_mut()) {
+        } else if let (Some(profile), Some(pending)) = (selected, self.imports.selection()) {
             pending.choose_ce_profile(&id, profile);
         }
     }
 
     fn review_executable(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.imports.pending.as_ref() else {
+        let Some(pending) = self.imports.pending() else {
             return;
         };
         if let Some(game) = pending.executable_choices().first() {
@@ -174,7 +174,7 @@ impl PocketLauncher {
                 self.cancel_import();
             } else if let Some(index) = selected {
                 let id = game.id.clone();
-                if let Some(pending) = self.imports.pending.as_mut() {
+                if let Some(pending) = self.imports.selection() {
                     pending.choose_executable(&id, index);
                     self.executable_picker.reset();
                 }
@@ -183,7 +183,7 @@ impl PocketLauncher {
     }
 
     fn review_update(&mut self, ctx: &egui::Context, mut update: bool) {
-        let Some(pending) = self.imports.pending.as_ref() else {
+        let Some(pending) = self.imports.pending() else {
             return;
         };
         let updates = pending.updates();
@@ -226,14 +226,13 @@ impl PocketLauncher {
     }
 
     fn apply_import(&mut self, allow_updates: bool) {
-        let Some(pending) = self.imports.pending.take() else {
+        let Some(pending) = self.imports.begin_commit(allow_updates) else {
             return;
         };
         let profile = self.library.profile();
         let root = self.library.root().to_path_buf();
         let tx = self.events_tx.clone();
         if allow_updates {
-            self.imports.updating = true;
             self.status = "Updating game files...".into();
         } else {
             self.status = if pending.entries().iter().any(GameEntry::is_gizmondo_shell) {

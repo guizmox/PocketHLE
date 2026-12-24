@@ -15,7 +15,7 @@ impl PocketLauncher {
             self.deck_nav_repeat = None;
             return true;
         }
-        if self.startup.colors.is_some() {
+        if self.startup.colors_open() {
             self.deck_library_actions.push(control.to_owned());
             return true;
         }
@@ -57,9 +57,9 @@ impl PocketLauncher {
             let catalogue = self.screen == Screen::Library
                 && self.information_game.is_none()
                 && self.rename_draft.is_none()
-                && self.imports.pending.is_none()
-                && self.imports.demo.is_none()
-                && self.startup.colors.is_none()
+                && self.imports.pending().is_none()
+                && self.imports.demo().is_none()
+                && !self.startup.colors_open()
                 && !crate::controller_ui::toolbar_focused(ctx)
                 && (!crate::controller_ui::menu_open(ctx) || self.game_menu.is_some());
             if self.game_menu.is_none() && control == "East" && self.controller_ui.back(ctx) {
@@ -98,11 +98,11 @@ impl PocketLauncher {
             return true;
         }
         if self.screen == Screen::Run && control == "Start" {
-            self.pad.menu_press.get_or_insert((device, Instant::now()));
+            self.pad.press_menu(device);
             return true;
         }
         if control == "Select" {
-            self.pad.view_press = Some((device, Instant::now()));
+            self.pad.press_view(device);
             return true;
         }
         false
@@ -161,8 +161,8 @@ impl PocketLauncher {
         if self.screen == Screen::Library
             && !self.library_busy
             && self.rename_draft.is_none()
-            && self.imports.pending.is_none()
-            && self.imports.demo.is_none()
+            && self.imports.pending().is_none()
+            && self.imports.demo().is_none()
         {
             match control {
                 control if crate::deck_navigation::tab_direction(control).is_some() => {

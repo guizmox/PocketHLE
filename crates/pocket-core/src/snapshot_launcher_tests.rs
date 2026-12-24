@@ -71,7 +71,7 @@ fn suspend(parent: &mut Emulator, child: &mut Emulator, directory: &std::path::P
             exit_code: None,
         },
     );
-    state.suspended_process_launch = Some(ProcessLaunch {
+    state.launches.restore_foreground(ProcessLaunch {
         concurrent: false,
         command_line: String::new(),
         creation_flags: 0,
@@ -252,7 +252,7 @@ fn cold_restore_waits_for_the_saved_child_before_executing_any_parent_instructio
         fn on_checkpoint(&mut self, cpu: &mut dyn Cpu, process: &mut Process, _: ResumePoint) {
             self.calls += 1;
             assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 40);
-            assert!(process.state.suspended_process_launch.is_some());
+            assert!(process.state.launches.foreground_active());
             self.release.take().unwrap().send(()).unwrap();
             let until = std::time::Instant::now() + Duration::from_secs(5);
             while process
@@ -281,7 +281,7 @@ fn cold_restore_waits_for_the_saved_child_before_executing_any_parent_instructio
                     clipboard.close(pid, 0).unwrap();
                 })
                 .unwrap();
-            process.state.suspended_process_launch = None;
+            process.state.launches.finish_foreground();
         }
     }
     let mut hook = WaitHook {
@@ -334,7 +334,7 @@ fn device_capture_rejects_a_cyclic_suspended_launcher_chain() {
             exit_code: None,
         },
     );
-    state.suspended_process_launch = Some(ProcessLaunch {
+    state.launches.restore_foreground(ProcessLaunch {
         concurrent: false,
         command_line: String::new(),
         creation_flags: 0,

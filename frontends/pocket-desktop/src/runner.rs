@@ -1785,7 +1785,7 @@ mod deferred_read_tests {
         let mut process = process();
         let kernel = &mut process.state;
         kernel.framebuffer.resize(3, 2);
-        kernel.gx_explicit_present = true;
+        kernel.display_sync.publish_draw();
         for tick in 0..60 {
             let changed = tick % 12 < 5;
             if changed {
@@ -1798,7 +1798,7 @@ mod deferred_read_tests {
         kernel.framebuffer.presentation_stats.record_present();
         hook.on_frame(kernel);
         assert!(rx.try_recv().is_err());
-        kernel.gx_explicit_present = false;
+        kernel.display_sync.reset_display();
         hook.frames.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
         kernel.framebuffer.fill(0x001f);
         hook.on_frame(kernel);

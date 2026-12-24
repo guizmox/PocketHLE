@@ -793,3 +793,23 @@ files, registry queries, resource lookups and guest debug messages. Some probes 
 
 For a silent failure, include the selected
 executable, settings and full log when reporting it.
+
+## Desktop state ownership
+
+The launcher coordinates workers, screen navigation and guest input. Keep the
+following decisions in the owners under `frontends/pocket-desktop/src/app/components`.
+
+| Event | Owner and contract |
+|---|---|
+| A game starts or ends | `FramePresentation` releases images before renderer retirement. Keep the summary until the next session. `RuntimeNotices` replaces both notice channels at launch. |
+| A controller disconnects | `Gamepads` identifies lost controls. Release a guest key only after the last physical binding is up. |
+| The grid editor opens | `GridSession` keeps editor modifier edges separate from live input. A requested preview belongs to one game and is consumed even when CE disables editing. |
+| Focus changes | `StylusInput` clears motion from keyboard, gamepad and touch together. Send a neutral aim only if the previous vector was nonzero. |
+| A batch completes | `ImportQueue` consumes the update flag once, retains prompt order and resumes any unfinished setup before advancing. |
+| Startup prompts close | `StartupPrompts` returns the requested action. The launcher owns the game worker. |
+| Game settings change | `CardCache` invalidates the affected presentation and analysis entries. |
+
+The game menu uses one filtered list for controller navigation and pointer
+selection. Keep Android labels and the two update-confirmation branches covered
+by `tools/tests/test_frontend_parity.py`. That test checks source contracts.
+Exercise the actual Android dialog separately when testing a release.

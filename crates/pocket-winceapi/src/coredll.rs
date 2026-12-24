@@ -357,7 +357,7 @@ pub(crate) use window_lifecycle::queue_window_size;
 pub(crate) use window_lifecycle::register_class_w;
 pub(crate) use window_lifecycle::register_window_class;
 pub(crate) use window_lifecycle::related_window;
-pub(crate) use window_lifecycle::release_window_create_scratch;
+
 pub(crate) use window_lifecycle::window_class_info;
 pub(crate) use window_lifecycle::window_exists;
 pub(crate) use window_lifecycle::window_is_visible;

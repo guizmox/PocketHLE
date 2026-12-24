@@ -250,7 +250,7 @@ fn retained_frame_cap_is_obeyed_by_message_pumps_and_sleep() {
             .unwrap();
         kernel.framebuffer.resize(2, 2);
         kernel.fb_mapped = true;
-        kernel.gx_draw_active = true;
+        kernel.display_sync.begin_draw(0);
         kernel.framebuffer.directdraw.frame_rate_limit = Some(20);
         let anchor = Instant::now() + Duration::from_secs(60);
         kernel.framebuffer.directdraw.last_present = Some(anchor);
@@ -1375,7 +1375,7 @@ fn window_callbacks_keep_their_thread_across_interleaved_stacks() {
     );
     k.current_thread = 1;
     select_window_callback_thread(&mut k);
-    assert_ne!(k.create_frame.unwrap().thread, k.current_thread);
+    assert_ne!(k.creation.frame().unwrap().thread, k.current_thread);
     begin_window_callback(
         &mut k,
         frame(0x1fff000, 0x3c194),
@@ -1384,20 +1384,20 @@ fn window_callbacks_keep_their_thread_across_interleaved_stacks() {
     );
     k.current_thread = 0;
     select_window_callback_thread(&mut k);
-    assert_eq!(k.create_frame.unwrap().thread, 0);
-    assert_eq!(k.create_frame.unwrap().lr, 0x33430);
+    assert_eq!(k.creation.frame().unwrap().thread, 0);
+    assert_eq!(k.creation.frame().unwrap().lr, 0x33430);
     k.current_thread = 1;
     select_window_callback_thread(&mut k);
-    assert_eq!(k.create_frame.unwrap().thread, 1);
-    assert_eq!(k.create_frame.unwrap().lr, 0x3c194);
+    assert_eq!(k.creation.frame().unwrap().thread, 1);
+    assert_eq!(k.creation.frame().unwrap().lr, 0x3c194);
     finish_window_callback(&mut k);
     k.current_thread = 0;
     select_window_callback_thread(&mut k);
-    assert_eq!(k.create_frame.unwrap().thread, 0);
-    assert_eq!(k.create_frame_hwnd, FAKE_HWND);
+    assert_eq!(k.creation.frame().unwrap().thread, 0);
+    assert_eq!(k.creation.hwnd(), FAKE_HWND);
     finish_window_callback(&mut k);
-    assert!(k.create_frame.is_none());
-    assert!(k.create_frame_stack.is_empty());
+    assert!(k.creation.frame().is_none());
+    assert!(k.creation.depth() == 0);
 }
 
 #[test]
@@ -1414,21 +1414,21 @@ fn nested_wm_create_callbacks_resume_outer_frame_and_hwnd() {
         sp: 0x0012_e000,
     };
     begin_window_callback(&mut k, outer, CreateStage::Create, FAKE_HWND);
-    assert!(k.create_frame_stack.is_empty());
+    assert!(k.creation.depth() == 0);
     begin_window_callback(&mut k, inner, CreateStage::Create, 0xDEAD_1000);
-    assert_eq!(k.create_frame_stack.len(), 1);
-    assert_eq!(k.create_frame.unwrap().lr, inner.lr);
-    assert_eq!(k.create_frame_hwnd, 0xDEAD_1000);
+    assert_eq!(k.creation.depth(), 1);
+    assert_eq!(k.creation.frame().unwrap().lr, inner.lr);
+    assert_eq!(k.creation.hwnd(), 0xDEAD_1000);
     finish_window_callback(&mut k);
-    assert_eq!(k.create_frame.unwrap().args, outer.args);
-    assert_eq!(k.create_frame.unwrap().sp, outer.sp);
-    assert_eq!(k.create_frame_hwnd, FAKE_HWND);
-    assert_eq!(k.create_stage, CreateStage::Create);
+    assert_eq!(k.creation.frame().unwrap().args, outer.args);
+    assert_eq!(k.creation.frame().unwrap().sp, outer.sp);
+    assert_eq!(k.creation.hwnd(), FAKE_HWND);
+    assert_eq!(k.creation.stage(), CreateStage::Create);
     finish_window_callback(&mut k);
-    assert!(k.create_frame.is_none());
-    assert_eq!(k.create_stage, CreateStage::Idle);
-    assert_eq!(k.create_frame_hwnd, 0);
-    assert!(k.create_frame_stack.is_empty());
+    assert!(k.creation.frame().is_none());
+    assert_eq!(k.creation.stage(), CreateStage::Idle);
+    assert_eq!(k.creation.hwnd(), 0);
+    assert!(k.creation.depth() == 0);
 }
 
 #[test]
@@ -1442,9 +1442,9 @@ fn nested_create_restores_outer_size_continuation() {
     begin_window_callback(&mut k, frame, CreateStage::Size, FAKE_HWND);
     begin_window_callback(&mut k, frame, CreateStage::Create, 0xDEAD_1000);
     finish_window_callback(&mut k);
-    assert_eq!(k.create_stage, CreateStage::Size);
-    assert_eq!(k.create_frame_hwnd, FAKE_HWND);
-    assert_eq!(k.create_frame.unwrap().lr, frame.lr);
+    assert_eq!(k.creation.stage(), CreateStage::Size);
+    assert_eq!(k.creation.hwnd(), FAKE_HWND);
+    assert_eq!(k.creation.frame().unwrap().lr, frame.lr);
 }
 
 #[test]
@@ -4191,7 +4191,7 @@ fn invalid_runtime_image_sets_error_without_consuming_module_slot_or_ram() {
         DispatchOutcome::ReturnedR0(193)
     );
     assert_eq!(
-        ctx.kernel.module_slots.high_water_mark(),
+        ctx.kernel.module_slots().high_water_mark(),
         pocket_kernel::MODULE_REGION_BASE
     );
     assert!(ctx.kernel.loaded_modules().is_empty());
@@ -4236,7 +4236,7 @@ fn repeated_module_loads_reuse_slots_and_release_owned_satellites() {
         assert_eq!(ram.snapshot().program_used, 0);
         assert!(ctx.cpu.read_mem(base + 0x1000, 1).is_err());
         assert_eq!(
-            ctx.kernel.module_slots.high_water_mark(),
+            ctx.kernel.module_slots().high_water_mark(),
             pocket_kernel::MODULE_REGION_BASE + 2 * MODULE_REGION_STRIDE
         );
     }
@@ -4312,7 +4312,7 @@ fn mapping_failure_unmaps_partial_image_and_refunds_its_full_reservation() {
     assert_eq!(ram.snapshot().program_used, 0);
     assert!(ctx.kernel.loaded_modules().is_empty());
     assert_eq!(
-        ctx.kernel.module_slots.high_water_mark(),
+        ctx.kernel.module_slots().high_water_mark(),
         pocket_kernel::MODULE_REGION_BASE
     );
     assert!(ctx
@@ -4447,7 +4447,7 @@ fn dll_last_reference_detaches_then_unmaps_and_refunds_ram() {
         assert_eq!(ram.snapshot().program_used, 0);
         assert!(ctx.kernel.loaded_modules().is_empty());
         assert!(!ctx.kernel.dynamic_exports.contains_key(&base));
-        assert_eq!(ctx.kernel.module_slots.recycled(), vec![base]);
+        assert_eq!(ctx.kernel.module_slots().recycled(), vec![base]);
         ctx.cpu.write_reg(ArmReg::R0, base).unwrap();
         assert_eq!(
             free_library(&mut ctx).unwrap(),
@@ -4806,7 +4806,7 @@ fn image_entry_page_oom_rolls_back_loader_reservations() {
     let fixtures = tempfile::tempdir().unwrap();
     let fixture = fixtures.path().join("pageprobe.dll");
     std::fs::write(&fixture, loader_fixture_dll(None)).unwrap();
-    let next = kernel.module_slots.high_water_mark();
+    let next = kernel.module_slots().high_water_mark();
     let mut ctx = CallCtx {
         cpu: &mut cpu,
         kernel: &mut kernel,
@@ -4817,8 +4817,8 @@ fn image_entry_page_oom_rolls_back_loader_reservations() {
         None
     );
     assert_eq!(ctx.kernel.recorded_error(0), Some(8));
-    assert_eq!(ctx.kernel.module_slots.high_water_mark(), next);
-    assert!(ctx.kernel.module_slots.recycled().is_empty());
+    assert_eq!(ctx.kernel.module_slots().high_water_mark(), next);
+    assert!(ctx.kernel.module_slots().recycled().is_empty());
     assert!(ctx.kernel.loaded_modules().is_empty());
     assert!(ctx.kernel.dynamic_exports.is_empty());
     assert!(ctx.cpu.read_mem(next + 0x1000, 1).is_err());
@@ -4849,7 +4849,7 @@ fn driver_load_requires_resident_ram_and_releases_it_on_unload() {
     assert!(kernel.heap.attach_ram(Some(ram.clone())));
     let allocation = kernel.heap.alloc(40 * 4096).unwrap();
     let initial_usage = ram.snapshot().program_used;
-    let next = kernel.module_slots.high_water_mark();
+    let next = kernel.module_slots().high_water_mark();
     let thunk = dummy_thunk();
     let mut ctx = CallCtx {
         cpu: &mut cpu,
@@ -4863,7 +4863,7 @@ fn driver_load_requires_resident_ram_and_releases_it_on_unload() {
     );
     assert_eq!(ctx.kernel.recorded_error(0), Some(8));
     assert!(ctx.kernel.loaded_modules().is_empty());
-    assert_eq!(ctx.kernel.module_slots.high_water_mark(), next);
+    assert_eq!(ctx.kernel.module_slots().high_water_mark(), next);
     assert_eq!(ram.snapshot().program_used, initial_usage);
     assert!(ctx.cpu.read_mem(next + 0x3000, 1).is_err());
 
@@ -4904,8 +4904,8 @@ fn failed_native_import_preserves_cached_dependency_and_slot_allocator() {
     ctx.kernel.set_module_attached(leaf, true);
     ctx.cpu.read_mem(leaf + 0x1000, 1).unwrap();
     let pages = ctx.kernel.heap.program_pages();
-    let next = ctx.kernel.module_slots.high_water_mark();
-    let slots = ctx.kernel.module_slots.recycled().to_vec();
+    let next = ctx.kernel.module_slots().high_water_mark();
+    let slots = ctx.kernel.module_slots().recycled().to_vec();
     let exports = ctx.kernel.dynamic_exports[&leaf].clone();
     let hooks = ctx.kernel.runtime_thunks.len();
     for (name, error) in [("depmissing.dll", 126), ("depbadexport.dll", 127)] {
@@ -4917,8 +4917,8 @@ fn failed_native_import_preserves_cached_dependency_and_slot_allocator() {
         assert_eq!(ctx.kernel.loaded_modules()[0].refcount, 1);
         assert!(ctx.kernel.loaded_modules()[0].attached);
         assert_eq!(ctx.kernel.heap.program_pages(), pages);
-        assert_eq!(ctx.kernel.module_slots.high_water_mark(), next);
-        assert_eq!(ctx.kernel.module_slots.recycled(), slots);
+        assert_eq!(ctx.kernel.module_slots().high_water_mark(), next);
+        assert_eq!(ctx.kernel.module_slots().recycled(), slots);
         assert_eq!(ctx.kernel.dynamic_exports[&leaf], exports);
         assert_eq!(ctx.kernel.runtime_thunks.len(), hooks);
         assert_eq!(ctx.kernel.recorded_error(0), Some(error));
@@ -6103,7 +6103,7 @@ fn gapi_pocket_pc_focus_is_sent_before_show_returns_legacy_queue_unchanged() {
                 Some(&(WM_SETFOCUS, 0, 0))
             );
         }
-        assert_eq!(ctx.kernel.create_stage, CreateStage::Idle);
+        assert_eq!(ctx.kernel.creation.stage(), CreateStage::Idle);
         assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x11223344);
         assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), 1);
         assert_eq!(ctx.cpu.read_reg(ArmReg::R2).unwrap(), 0x1234);
@@ -9287,7 +9287,7 @@ fn ce_run_app_at_time_replaces_cancels_and_drains_once() {
     let executable = root.path().join("alarm.exe");
     std::fs::write(&executable, b"guest executable placeholder").unwrap();
     let mut kernel = fresh_kernel();
-    kernel.process_launch_enabled = true;
+    kernel.launches.enable();
     kernel.vfs.mount_read_only(r"\SD Card\", root.path());
     let mut cpu = scanf_cpu();
     let thunk = dummy_thunk();
@@ -9324,7 +9324,7 @@ fn ce_run_app_at_time_replaces_cancels_and_drains_once() {
     assert!(kernel
         .take_scheduled_process_launch(std::time::SystemTime::now())
         .is_none());
-    assert_eq!(kernel.scheduled_process_launches.len(), 1);
+    assert_eq!(kernel.launches.scheduled().len(), 1);
     assert!(kernel
         .capture_snapshot()
         .err()
@@ -9333,7 +9333,7 @@ fn ce_run_app_at_time_replaces_cancels_and_drains_once() {
         invoke(&mut kernel, "/SD CARD/ALARM.EXE", None),
         DispatchOutcome::ReturnedR0(1)
     ));
-    assert!(kernel.scheduled_process_launches.is_empty());
+    assert!(kernel.launches.scheduled().is_empty());
     invoke(&mut kernel, name, Some(future));
     invoke(&mut kernel, name, Some(past));
     let now = std::time::SystemTime::now();
@@ -9361,19 +9361,16 @@ fn ce_run_app_at_time_replaces_cancels_and_drains_once() {
         DispatchOutcome::ReturnedR0(1)
     ));
     let key = name.to_lowercase();
-    let scheduled = kernel.scheduled_process_launches[&key].clone();
+    let scheduled = kernel.launches.scheduled()[&key].clone();
     let checkpoint = kernel.capture_snapshot().unwrap();
     let mut kernel = fresh_kernel();
     checkpoint.restore(&mut kernel).unwrap();
-    assert_eq!(
-        kernel.scheduled_process_launches.get(&key),
-        Some(&scheduled)
-    );
+    assert_eq!(kernel.launches.scheduled().get(&key), Some(&scheduled));
     assert!(kernel.take_scheduled_process_launch(now).is_none());
     assert!(!kernel.events.get(&event).unwrap().signalled);
     assert!(kernel.take_scheduled_process_launch(scheduled.0).is_none());
     assert!(kernel.events.get(&event).unwrap().signalled);
-    assert!(kernel.scheduled_process_launches.is_empty());
+    assert!(kernel.launches.scheduled().is_empty());
     kernel.events.get_mut(&event).unwrap().signalled = false;
     assert!(matches!(
         invoke(&mut kernel, name, Some(past)),
@@ -9381,7 +9378,7 @@ fn ce_run_app_at_time_replaces_cancels_and_drains_once() {
     ));
     assert!(kernel.take_scheduled_process_launch(now).is_none());
     assert!(kernel.events.get(&event).unwrap().signalled);
-    assert!(kernel.scheduled_process_launches.is_empty());
+    assert!(kernel.launches.scheduled().is_empty());
 }
 
 #[test]
@@ -9438,21 +9435,21 @@ fn sdlaunch_handoff_validates_executable_and_output_before_queueing() {
         invoke(&mut kernel, 0, 0x2000).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    kernel.process_launch_enabled = true;
+    kernel.launches.enable();
     assert_eq!(
         invoke(&mut kernel, 4, 0x2000).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert!(kernel.pending_process_launch.is_none());
+    assert!(kernel.launches.pending().is_none());
     assert!(invoke(&mut kernel, 0, 0xdead0000).is_err());
-    assert!(kernel.pending_process_launch.is_none());
+    assert!(kernel.launches.pending().is_none());
     assert_eq!(
         invoke(&mut kernel, 0, 0x2000).unwrap(),
         DispatchOutcome::ReturnedR0(1)
     );
     // Compare the actual file, not the string representation of its path:
     // Windows treats Agaju and agaju (and / vs. \) as the same directory.
-    let queued = kernel.pending_process_launch.take().unwrap();
+    let queued = kernel.launches.take_pending().unwrap();
     assert_eq!(queued.command_line, "resume menu");
     let queued_executable = queued.executable;
     assert_eq!(
@@ -9464,7 +9461,7 @@ fn sdlaunch_handoff_validates_executable_and_output_before_queueing() {
         invoke(&mut kernel, 0, 0x2000).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    assert!(kernel.pending_process_launch.is_none());
+    assert!(kernel.launches.pending().is_none());
     drop(invoke);
     let handle = *kernel.child_processes.keys().next().unwrap();
     let thread_handle = kernel.child_processes[&handle].thread_handle;
@@ -12641,7 +12638,7 @@ fn explicit_gapi_background_copy_waits_for_end_draw_and_close_resets_mode() {
         dispatcher.dispatch(&mut cpu, &end, &mut kernel).unwrap(),
         DispatchOutcome::ReturnedR0(1)
     );
-    assert!(kernel.gx_explicit_present);
+    assert!(kernel.display_sync.explicit_present());
     dispatcher
         .dispatch(&mut cpu, &gx("?GXBeginDraw@@YAPAXXZ"), &mut kernel)
         .unwrap();
@@ -12674,8 +12671,8 @@ fn explicit_gapi_background_copy_waits_for_end_draw_and_close_resets_mode() {
     dispatcher
         .dispatch(&mut cpu, &gx("?GXCloseDisplay@@YAHXZ"), &mut kernel)
         .unwrap();
-    assert!(!kernel.gx_explicit_present);
-    assert!(!kernel.gx_draw_active);
+    assert!(!kernel.display_sync.explicit_present());
+    assert!(!kernel.display_sync.drawing());
 }
 
 #[test]
@@ -12683,7 +12680,7 @@ fn column_gapi_bulk_copy_and_raw_escape_share_the_same_physical_layout() {
     let mut cpu = StubCpu::new();
     let mut kernel = fresh_kernel();
     kernel.framebuffer.resize(3, 2);
-    kernel.gapi_column_major = true;
+    kernel.display_sync.use_columns(true);
     cpu.map_region(0x1000, 0x1000, Prot::READ | Prot::WRITE)
         .unwrap();
     cpu.write_reg(ArmReg::Sp, 0x1800).unwrap();
@@ -12709,7 +12706,7 @@ fn column_gapi_bulk_copy_and_raw_escape_share_the_same_physical_layout() {
         ]
         .concat()
     );
-    ctx.kernel.gx_draw_active = true;
+    ctx.kernel.display_sync.begin_draw(0);
     ctx.cpu
         .write_mem(0x1200, &[4, 0, 1, 0, 5, 0, 2, 0, 6, 0, 3, 0])
         .unwrap();
@@ -12740,7 +12737,7 @@ fn held_gapi_complete_transfers_obey_frame_cap() {
     cpu.map_region(source, 0x30000, Prot::READ | Prot::WRITE)
         .unwrap();
     kernel.fb_mapped = true;
-    kernel.gx_draw_active = true;
+    kernel.display_sync.begin_draw(0);
     kernel.framebuffer.directdraw.frame_rate_limit = Some(20);
     let len = kernel.framebuffer.byte_size() as usize;
     cpu.write_reg(ArmReg::R0, base).unwrap();
@@ -12779,7 +12776,7 @@ fn held_gapi_full_copy_publishes_but_partial_fills_and_ddraw_stay_locked() {
     cpu.map_region(source, 0x30000, Prot::READ | Prot::WRITE)
         .unwrap();
     kernel.fb_mapped = true;
-    kernel.gx_draw_active = true;
+    kernel.display_sync.begin_draw(0);
     kernel.guest_fb_pitch = kernel.framebuffer.stride_bytes();
     let len = kernel.framebuffer.byte_size();
     let frame: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(17) >> 3) as u8).collect();
@@ -12801,7 +12798,7 @@ fn held_gapi_full_copy_publishes_but_partial_fills_and_ddraw_stay_locked() {
         );
     }
     assert_eq!(ctx.kernel.framebuffer.cpu().unwrap().pixels, frame);
-    assert!(ctx.kernel.gx_draw_active);
+    assert!(ctx.kernel.display_sync.drawing());
     memcpy(&mut ctx).unwrap(); // identical completed copy is not another frame
     assert_eq!(ctx.kernel.framebuffer.frame_counter, before + 1);
     ctx.cpu.write_reg(ArmReg::R1, 0).unwrap();
@@ -12934,27 +12931,27 @@ fn packed_gapi_copies_accumulate_before_publication() {
             &[0xab; 8]
         );
     }
-    assert!(ctx.kernel.pending_gapi_copy);
-    assert_eq!(ctx.kernel.direct_fb_frames, 0);
+    assert!(ctx.kernel.display_sync.pending_copy());
+    assert_eq!(ctx.kernel.display_sync.direct_frames(), 0);
     assert_eq!(ctx.kernel.framebuffer.presentation_stats.completed(), 0);
     // A game may leave an explicit GX phase and subsequently write through
     // its retained pointer. Preserve that phase's established fallback;
     // the coalesced path is only for writers without explicit presentation.
-    ctx.kernel.gx_explicit_present = true;
+    ctx.kernel.display_sync.publish_draw();
     ctx.cpu.write_mem(0x1000, &[0xcd; 8]).unwrap();
     ctx.cpu
         .write_reg(ArmReg::R0, SYNTHETIC_FRAMEBUFFER_BASE)
         .unwrap();
     memcpy(&mut ctx).unwrap();
     assert!(ctx.kernel.framebuffer.frame_counter > before);
-    assert!(!ctx.kernel.pending_gapi_copy);
+    assert!(!ctx.kernel.display_sync.pending_copy());
     assert_eq!(
         &ctx.kernel.framebuffer.cpu().unwrap().pixels[..8],
         &[0xcd; 8]
     );
     // Restore starts without polling history. The first row uses the full
     // synchronization fallback, but cannot claim a completed-frame lease.
-    ctx.kernel.gx_explicit_present = false;
+    ctx.kernel.display_sync.reset_display();
     ctx.kernel.gx_readback_scratch.clear();
     ctx.cpu.write_mem(0x1000, &[0xef; 8]).unwrap();
     memcpy(&mut ctx).unwrap();
@@ -12963,7 +12960,7 @@ fn packed_gapi_copies_accumulate_before_publication() {
         &[0xef; 8]
     );
     assert_eq!(ctx.kernel.gx_readback_scratch.len(), 24);
-    assert_eq!(ctx.kernel.direct_fb_frames, 0);
+    assert_eq!(ctx.kernel.display_sync.direct_frames(), 0);
 }
 #[test]
 fn locked_scanlines_do_not_publish_partial_frames() {
@@ -12976,7 +12973,7 @@ fn locked_scanlines_do_not_publish_partial_frames() {
             .unwrap();
         let before = kernel.framebuffer.frame_counter;
         if gapi {
-            kernel.gx_draw_active = true;
+            kernel.display_sync.begin_draw(0);
         } else {
             kernel.framebuffer.directdraw.primary_locks.insert(base);
         }
@@ -12990,15 +12987,15 @@ fn locked_scanlines_do_not_publish_partial_frames() {
             ctx.cpu.write_mem(dst, &[0xff, 0xff]).unwrap();
             sync_direct_framebuffer_write(&mut ctx, dst, 2).unwrap();
             assert_eq!(ctx.kernel.framebuffer.frame_counter, before);
-            assert_eq!(ctx.kernel.direct_fb_frames, 0);
+            assert_eq!(ctx.kernel.display_sync.direct_frames(), 0);
         }
-        ctx.kernel.gx_draw_active = false;
+        ctx.kernel.display_sync.end_draw();
         ctx.kernel.framebuffer.directdraw.primary_locks.clear();
         sync_direct_framebuffer_write(&mut ctx, base, 2).unwrap();
         assert_eq!(ctx.kernel.framebuffer.frame_counter, before + 1);
         // Publishing a changed pixel after unlocking is not an atomic
         // full-frame transfer and must not enable scanout-poll backoff.
-        assert_eq!(ctx.kernel.direct_fb_frames, 0);
+        assert_eq!(ctx.kernel.display_sync.direct_frames(), 0);
     }
 }
 
@@ -13699,8 +13696,7 @@ fn retained_gapi_worker_sleep_preserves_deadline_without_leaking_continuation() 
     )
     .unwrap();
     kernel.fb_mapped = true;
-    kernel.gx_draw_active = true;
-    kernel.gx_draw_thread = 1;
+    kernel.display_sync.begin_draw(1);
     kernel.current_thread = 1;
     kernel.framebuffer.directdraw.frame_rate_limit = Some(60);
     let mut worker = GuestThread::new(
@@ -14701,7 +14697,7 @@ fn retained_gapi_draw_allows_only_requested_paints() {
     .unwrap();
     kernel.fb_mapped = true;
     kernel.controls.direct_surface_hwnd = FAKE_HWND;
-    kernel.gx_draw_active = true;
+    kernel.display_sync.begin_draw(0);
     for filter in [0, WM_PAINT] {
         kernel.synthetic_paint_next_ms = 0;
         assert_eq!(
@@ -17476,4 +17472,24 @@ fn overdue_worker_timer_cannot_monopolize_the_pump() {
     assert_eq!(saved.worker_regs[0], 1);
     assert_eq!(saved.worker_regs[15], regs[14]);
     assert!(!saved.parked_in_pump);
+}
+
+#[test]
+fn rejected_module_publication_preserves_both_registry_and_free_slot() {
+    let mut kernel = pocket_kernel::test_support::fresh_kernel();
+    let base = kernel.module_slots().candidate().unwrap();
+    kernel
+        .publish_mapping(base, lifecycle_test_module(base, 0))
+        .unwrap();
+    let next = kernel.module_slots().candidate().unwrap();
+    for (addr, handle) in [(base, next), (next, base)] {
+        let mut module = lifecycle_test_module(addr, 0);
+        module.handle = handle;
+        assert!(kernel.publish_mapping(next, module).is_err());
+    }
+    assert!(kernel
+        .publish_mapping(base, lifecycle_test_module(next, 0))
+        .is_err());
+    assert_eq!(kernel.module_slots().candidate(), Some(next));
+    assert_eq!(kernel.loaded_modules().len(), 1);
 }

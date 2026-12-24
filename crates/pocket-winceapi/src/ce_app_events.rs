@@ -117,7 +117,7 @@ fn subscribe(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return fail(ctx, 87);
     };
     if event != 0
-        && !ctx.kernel.process_launch_enabled
+        && !ctx.kernel.launches.enabled()
         && pocket_kernel::ce_services::Context::named_event(&name.replace('/', "\\")).is_none()
     {
         return fail(ctx, 50);
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn clock_notifications_use_the_shared_launcher_and_restore_pending_requests() {
         let (mut cpu, mut k, mut d) = setup();
-        k.process_launch_enabled = true;
+        k.launches.enable();
         wide(&mut cpu, 0x1000, "\\Windows\\shell.exe");
         assert_eq!(
             call(

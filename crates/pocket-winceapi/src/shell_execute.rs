@@ -445,7 +445,7 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         ctx.thunk.thunk_va,
         ctx.cpu.read_reg(ArmReg::Sp)?,
     );
-    if let Some(result) = ctx.kernel.process_launch_results.remove(&key) {
+    if let Some(result) = ctx.kernel.launches.take_reply(&key) {
         let handle = match result {
             Ok(h) => h,
             Err(e) => return failed(ctx, ptr, e),
@@ -563,7 +563,7 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
             Err(error) => return failed(ctx, ptr, error),
         };
     }
-    if !ctx.kernel.process_launch_enabled
+    if !ctx.kernel.launches.enabled()
         || ctx.kernel.dll_notification_frame.is_some()
         || !ctx.kernel.module_attach_frames.is_empty()
     {
@@ -644,8 +644,8 @@ mod tests {
             let (handle, table) = kernel.object_handles.new_child().unwrap();
             table.hold_start();
             kernel
-                .process_launch_results
-                .insert((0, thunk.thunk_va, 0x5000), Ok(handle));
+                .launches
+                .reply((0, thunk.thunk_va, 0x5000), Ok(handle));
             assert_eq!(
                 execute(&mut CallCtx {
                     cpu: &mut cpu,
@@ -679,7 +679,7 @@ mod tests {
         cpu.write_mem(0x2018, &0xffffffffu32.to_le_bytes()).unwrap();
         write_wide_str(&mut cpu, 0x3000, 100, "\\Missing\\tool.exe").unwrap();
         let mut kernel = super::super::tests::fresh_kernel();
-        kernel.process_launch_enabled = true;
+        kernel.launches.enable();
         let thunk = super::super::tests::dummy_thunk();
         assert_eq!(
             execute(&mut CallCtx {
@@ -691,7 +691,7 @@ mod tests {
             DispatchOutcome::ReturnedR0(0)
         );
         assert_eq!(kernel.recorded_error(0), Some(2));
-        assert!(kernel.pending_process_launch.is_none());
+        assert!(kernel.launches.pending().is_none());
     }
 
     #[test]
@@ -705,9 +705,7 @@ mod tests {
         cpu.write_mem(0x2038, &0xdeadbeefu32.to_le_bytes()).unwrap();
         let mut kernel = super::super::tests::fresh_kernel();
         let thunk = super::super::tests::dummy_thunk();
-        kernel
-            .process_launch_results
-            .insert((0, thunk.thunk_va, 0x5000), Err(2));
+        kernel.launches.reply((0, thunk.thunk_va, 0x5000), Err(2));
         assert_eq!(
             execute(&mut CallCtx {
                 cpu: &mut cpu,
@@ -720,7 +718,7 @@ mod tests {
         assert_eq!(cpu.read_mem(0x2020, 4).unwrap(), 2u32.to_le_bytes());
         assert_eq!(cpu.read_mem(0x2038, 4).unwrap(), 0u32.to_le_bytes());
         assert_eq!(kernel.recorded_error(0), Some(2));
-        assert!(kernel.pending_process_launch.is_none());
+        assert!(kernel.launches.pending().is_none());
     }
 }
 #[cfg(test)]
@@ -823,7 +821,7 @@ mod resolution_tests {
         );
         assert!(shortcut_icon_target(&mut kernel, r"\Data\loop.lnk").is_none());
         assert_eq!(association_command("%1", &"a".repeat(32768), ""), Err(87));
-        assert!(kernel.pending_process_launch.is_none());
+        assert!(kernel.launches.pending().is_none());
     }
     #[test]
     fn native_recent_document_link_uses_the_same_vfs_and_association_resolution() {

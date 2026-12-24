@@ -93,6 +93,11 @@ from `CreateThread` to the creator.
 
 ### Native dependencies
 
+Runtime loads use an opaque module checkpoint. Check the planned base and
+handle before installing guest memory. Publish the mapping and commit its slot
+together. On failure, roll the graph back through the kernel in reverse order.
+The test-support fixture path is reserved for pre-existing system modules.
+
 Use `KernelState::loaded_modules()` for inspection. Publish, reorder, attach
 and release modules through the kernel registry. Use the mapped base for
 dependency edges and attach callbacks, and the public handle for retention.
@@ -164,6 +169,12 @@ and the full dependency sequence in DEPTEST.TXT, including direct/ordinal
 imports, shared and explicit references, rejected attach and cycles.
 
 ## Guest memory, exceptions and callbacks
+
+A synchronous window creation stores its thread, guest SP, HWND and stage
+in `WindowCreation`. Select the current thread before interpreting a return.
+Both normal completion and non-local unwind call `leave`, which frees the
+current CREATESTRUCT and restores its parent. A thread switch must keep the
+buffer alive. The same guest SP can occur on different threads.
 
 The dispatcher runs the call filter before choosing a route. Keep handler
 precedence and error propagation in [dispatch_policy.rs](../crates/pocket-winceapi/src/dispatch_policy.rs).
@@ -505,6 +516,13 @@ size negotiation. Successful identity retrieval clears the probe error.
 [Per-game identity settings](OPTIONS.md#misc-and-device-identity)
 
 ## Snapshots and validation
+
+Runtime grouping does not define the snapshot format. Keep the serialized
+field tags stable when changing `LaunchQueue`, `DisplaySync`, `StreamFlags`
+or `WindowCreation`. A suspended child takes precedence over a queued launch.
+Restore the active draw owner and guest counters, but discard pending host
+upload work. A successful FILE seek drops the pushback byte and EOF while
+preserving the sticky error. Closing the handle clears all three.
 
 Run `python3 tools/check-jni.py` after changing NativeBridge. It compares
 static Kotlin declarations with JNI exports, including arguments and returns.

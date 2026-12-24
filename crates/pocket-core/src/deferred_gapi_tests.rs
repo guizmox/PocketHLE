@@ -67,7 +67,7 @@ fn native_gapi_swap_defers_real_arm_and_hle_access_and_preserves_gdi_changes() {
             let mut process = Process::map_into(image(), &mut cpu, &|_, _| None, &d).unwrap();
             let k = &mut process.state;
             k.framebuffer.resize(3, 2);
-            k.gapi_column_major = columns;
+            k.display_sync.use_columns(columns);
             pocket_winceapi::gles::with_shared_context_source(Some(source), || {
                 pocket_winceapi::gles::with_shared_frame_export(
                     Arc::new(AtomicBool::new(true)),

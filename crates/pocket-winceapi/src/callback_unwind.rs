@@ -1,7 +1,7 @@
 //! Nonlocal returns retire abandoned continuations through their existing
 //! owners. Older scopes and other threads must survive unchanged.
 use crate::{guest_callbacks, CallCtx};
-use pocket_kernel::{CreateStage, KernelError};
+use pocket_kernel::KernelError;
 /// Validate abandoned continuation and borrowed-resource owners before loader
 /// rollback starts invoking guest DllMain callbacks. Apply revalidates afterward.
 pub(crate) fn preflight(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError> {
@@ -55,17 +55,8 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
     while k.dialog_callbacks.frame.is_some_and(|f| f.sp <= sp) {
         k.dialog_callbacks.leave();
     }
-    while k.create_frame.is_some_and(|f| younger(f.thread, f.sp)) {
-        crate::coredll::release_window_create_scratch(k);
-        if let Some((f, stage, hwnd)) = k.create_frame_stack.pop() {
-            k.create_frame = Some(f);
-            k.create_stage = stage;
-            k.create_frame_hwnd = hwnd;
-        } else {
-            k.create_frame = None;
-            k.create_frame_hwnd = 0;
-            k.create_stage = CreateStage::Idle;
-        }
+    while k.creation.frame().is_some_and(|f| younger(f.thread, f.sp)) {
+        k.creation.leave(&mut k.heap);
     }
     k.dialog_callbacks
         .defaults

@@ -3175,7 +3175,9 @@ pub(crate) fn finish_window_present(ctx: &mut CallCtx<'_>) -> Result<(), KernelE
                 .pixels,
         )?;
     }
-    ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
+    ctx.kernel
+        .display_sync
+        .mark_pushed(ctx.kernel.framebuffer.frame_counter);
     ctx.kernel.framebuffer.directdraw.last_present = Some(std::time::Instant::now());
     ctx.kernel.framebuffer.presentation_stats.record_present();
     Ok(())

@@ -14,7 +14,7 @@ pub(super) struct ImportSetupDraft {
     error: Option<String>,
 }
 impl ImportSetupDraft {
-    fn new(config: &LauncherConfig, platform: Platform) -> Self {
+    pub(super) fn new(config: &LauncherConfig, platform: Platform) -> Self {
         let supersampling = config.gpu_renderer && config.gles_internal_resolution > 1;
         Self {
             platform,
@@ -35,24 +35,13 @@ impl PocketLauncher {
         if self.screen != Screen::Library
             || self.library_busy
             || self.rename_draft.is_some()
-            || self.imports.demo.is_some()
-            || self.imports.pending.is_some()
+            || self.imports.demo().is_some()
+            || self.imports.pending().is_some()
             || self.add_data.is_some()
         {
             return false;
         }
-        if self.imports.current_setup.is_none() {
-            while let Some(kind) = self.imports.setups.pop_front() {
-                if matches!(kind, Platform::Gizmondo | Platform::WindowsCe)
-                    && !self.library.config().first_import_setup.contains(kind)
-                {
-                    self.imports.current_setup =
-                        Some(ImportSetupDraft::new(self.library.config(), kind));
-                    break;
-                }
-            }
-        }
-        let Some(mut draft) = self.imports.current_setup.take() else {
+        let Some(mut draft) = self.imports.next_setup(self.library.config()) else {
             return false;
         };
         self.deck_nav_repeat = None;
@@ -128,11 +117,11 @@ impl PocketLauncher {
                 Err(error) => {
                     draft.error = Some(format!("Could not save choices: {error}"));
                     draft.skip = false;
-                    self.imports.current_setup = Some(draft);
+                    self.imports.defer_setup(draft);
                 }
             }
         } else {
-            self.imports.current_setup = Some(draft);
+            self.imports.defer_setup(draft);
         }
         self.controller_ui.show(ctx);
         true

@@ -14,7 +14,7 @@ impl Presentation {
     pub(super) fn new(state: &KernelState) -> Self {
         Self {
             presented_frame: state.framebuffer.frame_counter,
-            direct_frames: state.direct_fb_frames,
+            direct_frames: state.display_sync.direct_frames,
             ..Self::default()
         }
     }
@@ -77,8 +77,8 @@ impl Presentation {
         if self.readback_due(
             now,
             counter,
-            process.state.direct_fb_frames,
-            process.state.pending_process_launch.is_some(),
+            process.state.display_sync.direct_frames,
+            process.state.launches.pending.is_some(),
         ) {
             self.last_present = Some(now);
             sync_guest_framebuffer(cpu, &mut process.state);

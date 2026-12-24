@@ -71,7 +71,7 @@ impl NativeLaunch<'_> {
         let process = emu
             .process_mut()
             .ok_or_else(|| LaunchError::new(Failure::Image, "No loaded guest process"))?;
-        process.state.process_launch_enabled = true;
+        process.state.launches.enable();
         let pid = process.state.object_handles.process_id();
         if let Some(child) = startup {
             emu.set_startup_command_line(&child.command_line)

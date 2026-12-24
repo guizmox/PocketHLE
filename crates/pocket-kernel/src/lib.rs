@@ -52,6 +52,7 @@ pub mod com;
 pub mod com_error;
 pub mod console;
 pub mod controls;
+mod creation;
 pub mod crypto;
 pub mod desktop_services;
 pub mod device_identity;
@@ -63,8 +64,14 @@ pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
 mod initial_state;
+mod io_state;
+mod launch_queue;
+pub use creation::WindowCreation;
+pub use launch_queue::LaunchQueue;
 mod module_registry;
+pub use module_registry::ModuleCheckpoint;
 mod runtime_tables;
+pub use io_state::{DisplaySync, StreamFlags};
 pub use runtime_tables::{FileSearches, ModuleSlots};
 pub mod keyboard_hook;
 mod process_mapping;
@@ -1436,18 +1443,11 @@ pub struct KernelState {
     /// nonsense like `\\Programdata.pak`. Frontends set this to the
     /// install path the CAB would have used on a device.
     pub module_path: String,
-    /// Only frontends with foreground handoff support may expose SD launch.
-    pub process_launch_enabled: bool,
-    pub pending_process_launch: Option<ProcessLaunch>,
-    /// Synchronous foreground child already launched; the caller's CPU stays
-    /// at its checkpoint continuation until that process has torn down.
-    pub suspended_process_launch: Option<ProcessLaunch>,
-    pub scheduled_process_launches: HashMap<String, (std::time::SystemTime, String)>,
+    pub launches: LaunchQueue,
     pub command_line_cache: Option<u32>,
     pub command_line: Option<String>,
-    pub process_launch_results: HashMap<(usize, u32, u32), Result<u32, u32>>,
     pub child_processes: HashMap<u32, ChildProcess>,
-    pub next_process_id: u32,
+    next_process_id: u32,
     pub process_exit_code: Option<u32>,
     pub main_thread: MainThreadState,
     /// Closed aliases remain as tombstones to reject stale handles.
@@ -1496,7 +1496,7 @@ pub struct KernelState {
     /// order. Contains resource satellites and executable companion DLLs;
     /// HLE system DLLs use fixed synthetic handles.
     modules: Vec<LoadedModule>,
-    pub module_slots: ModuleSlots,
+    module_slots: ModuleSlots,
     pub image_metadata: image_metadata::State,
     /// Host directories searched for a runtime-loaded module, most
     /// specific first. Normally just the directory the EXE came from
@@ -1510,17 +1510,7 @@ pub struct KernelState {
     pub fb_mapped: bool,
     /// Scanline pitch in the guest's raw framebuffer mapping. Zero means the canonical tightly packed stride.
     pub guest_fb_pitch: u32,
-    /// How many frames the guest has presented by writing the raw
-    /// framebuffer with a `memcpy` we caught synchronously, rather
-    /// than with the plain stores that only the polling read-back in
-    /// `sync_guest_framebuffer` can notice. Read by the run loop to
-    /// decide how often that poll is worth running; see
-    /// `PRESENT_POLL_BACKOFF`.
-    pub direct_fb_frames: u64,
-    /// Host publication pending after CPU scanline copies. Guest bytes and the
-    /// current CPU image already contain the changes. A cold frontend publishes
-    /// its first restored image independently, so this is not guest snapshot state.
-    pub pending_gapi_copy: bool,
+    pub display_sync: DisplaySync,
     /// Pre-allocated scratch buffer the GAPI flush uses when copying
     /// the guest-mapped framebuffer back into [`Framebuffer::pixels`].
     /// Sized to `FB_BYTES` once on first use so there is no
@@ -1531,8 +1521,6 @@ pub struct KernelState {
     pub gx_previous_readback: Vec<u8>,
     /// Raw column-major GAPI display memory for legacy PocketPC panels.
     pub gx_layout_scratch: Vec<u8>,
-    /// Physical GAPI panel layout; false preserves the linear display profile.
-    pub gapi_column_major: bool,
     /// Reusable scratch buffer for guest-side bulk-memory ops
     /// (`memcpy`, `memmove`, `memcmp`, `memset`). Derby and similar
     /// games drive blits row-by-row through guest `memcpy`, hitting
@@ -1558,29 +1546,9 @@ pub struct KernelState {
     /// Reusable scratch buffer for reading raw guest-side DIB pixels
     /// before decoding them into the bitmap's RGB565 cache.
     pub dib_decode_scratch: Vec<u8>,
-    /// Frame counter snapshot taken the last time `GXEndDraw`
-    /// finished pushing pixels into the host framebuffer. If
-    /// `framebuffer.frame_counter` still equals this when the next
-    /// `GXBeginDraw` runs, we know no GDI handler has touched the
-    /// host fb in the meantime, and we can skip the
-    /// host-fb -> guest-fb copy that primes the back-buffer.
-    pub gx_last_pushed_counter: u64,
-    /// GXBeginDraw owns guest pixels until GXEndDraw publishes the frame.
-    /// Raw framebuffer polling must not expose an unfinished GAPI draw.
-    pub gx_draw_active: bool,
-    /// GAPI suspension preserves the mapping and any retained draw pointer.
-    pub gx_suspended: bool,
-    pub gx_input_open: bool,
     /// Explicit AllKeys request, independent of GAPI input ownership.
     pub all_keys: bool,
     pub hardware_keyboard_disabled: bool,
-    /// Thread that acquired the active GAPI display pointer. Another thread
-    /// yielding cannot declare its unfinished draw complete.
-    pub gx_draw_thread: usize,
-    /// This display session has declared explicit GXEndDraw frame boundaries.
-    pub gx_explicit_present: bool,
-    /// Signature of sampled guest framebuffer rows from the last sync.
-    pub gx_guest_signature: Option<u64>,
     /// Guest addresses of the strings `glGetString` / `eglQueryString`
     /// have handed out, keyed by the string itself. GL promises the
     /// returned pointer stays valid for the life of the context, and
@@ -1679,20 +1647,7 @@ pub struct KernelState {
     /// the synchronous `CreateWindowExW` / `ShowWindow` sequence only
     /// runs it once.
     pub synthetic_size_sent: bool,
-    /// Registers of the `CreateWindowExW` / `ShowWindow` call we
-    /// interrupted to run the guest's `WndProc` synchronously. See
-    /// [`CreateStage`].
-    pub create_frame: Option<WindowCallbackFrame>,
-    /// HWND being initialized by the current synchronous WM_CREATE callback.
-    pub create_frame_hwnd: u32,
-    /// Suspended outer window callbacks when a WM_CREATE creates another window.
-    /// Each entry preserves the outer API continuation, callback kind and HWND.
-    pub create_frame_stack: Vec<(WindowCallbackFrame, CreateStage, u32)>,
-    /// CREATESTRUCT buffers owned by synchronous (thread, saved SP, HWND) callbacks.
-    pub window_create_scratch: HashMap<(usize, u32, u32), u32>,
-    /// Which leg of the synchronous window-creation message sequence is
-    /// in flight inside the guest `WndProc`.
-    pub create_stage: CreateStage,
+    pub creation: WindowCreation,
     /// Registers of the `CreateDialogIndirectParamW` call we interrupted
     /// to deliver `WM_INITDIALOG` to the guest's `DialogProc`. Same
     /// round-trip idiom as [`create_frame`](Self::create_frame): the
@@ -1933,12 +1888,7 @@ pub struct KernelState {
     /// loads every map asset through these imports.
     pub gz_files: crate::gz::GzFiles,
     pub zlib_streams: crate::zlib::ZlibStreams,
-    /// One-byte CRT pushback, separate from raw Win32 file I/O.
-    pub crt_pushback: HashMap<u32, u8>,
-    /// Sticky CRT FILE error indicators; EOF is not an I/O error.
-    pub crt_stream_errors: std::collections::HashSet<u32>,
-    /// FILE streams that attempted to read beyond the last byte.
-    pub crt_stream_eof: std::collections::HashSet<u32>,
+    pub stream_flags: StreamFlags,
     pub sdl: crate::sdl::SdlState,
     /// Messages posted with `PostMessageW` (and the `MM_WOM_DONE`
     /// notifications we synthesise for `waveOut`), waiting to be
@@ -2005,7 +1955,7 @@ impl KernelState {
     }
 
     pub fn captures_all_keys(&self) -> bool {
-        self.all_keys || (self.gx_input_open && !self.gx_suspended)
+        self.all_keys || (self.display_sync.input_open && !self.display_sync.suspended)
     }
 
     /// The selected platform identity is process-local and survives snapshots.
@@ -2120,10 +2070,10 @@ impl KernelState {
     /// wrote new pixels. Raw framebuffer polling must remain enabled when the
     /// guest buffer was current; a pending real host draw must stay pending.
     pub fn invalidate_presentation(&mut self) {
-        let guest_current = self.gx_last_pushed_counter == self.framebuffer.frame_counter;
+        let guest_current = self.display_sync.pushed_revision == self.framebuffer.frame_counter;
         self.framebuffer.mark_dirty();
         if guest_current {
-            self.gx_last_pushed_counter = self.framebuffer.frame_counter;
+            self.display_sync.pushed_revision = self.framebuffer.frame_counter;
         }
     }
 
@@ -2135,10 +2085,10 @@ impl KernelState {
             Some(crate::registry::RegistryValue::Dword(level)) => level,
             _ => 11,
         };
-        let guest_current = self.gx_last_pushed_counter == self.framebuffer.frame_counter;
+        let guest_current = self.display_sync.pushed_revision == self.framebuffer.frame_counter;
         self.framebuffer.set_backlight_level(level);
         if guest_current {
-            self.gx_last_pushed_counter = self.framebuffer.frame_counter;
+            self.display_sync.pushed_revision = self.framebuffer.frame_counter;
         }
     }
 
@@ -2191,9 +2141,13 @@ impl KernelState {
         }
         Ok(self.object_handles.services.suspended_generation() != 0)
     }
+    /// Advance the snapshot cursor only after PROCESS_INFORMATION reached guest memory.
+    pub fn commit_process_id(&mut self, id: u32) {
+        self.next_process_id = id + 1;
+    }
     pub fn take_process_launch(&mut self) -> Option<ProcessLaunch> {
-        if self.pending_process_launch.is_some() {
-            return self.pending_process_launch.take();
+        if self.launches.pending.is_some() {
+            return self.launches.pending.take();
         }
         if self.object_handles.services.has_notifications() {
             for _ in 0..64 {
@@ -2214,7 +2168,7 @@ impl KernelState {
                     }
                     continue;
                 }
-                if !self.process_launch_enabled {
+                if !self.launches.enabled {
                     break;
                 }
                 let Some(executable) = self.vfs.resolve(&guest_path).filter(|p| p.is_file()) else {
@@ -2245,7 +2199,7 @@ impl KernelState {
                 });
             }
         }
-        if self.scheduled_process_launches.is_empty() {
+        if self.launches.scheduled.is_empty() {
             return None;
         }
         let now = match self.object_handles.services.utc_now() {
@@ -2272,13 +2226,7 @@ impl KernelState {
         &mut self,
         now: std::time::SystemTime,
     ) -> Option<ProcessLaunch> {
-        let (key, _) = self
-            .scheduled_process_launches
-            .iter()
-            .filter(|(_, (deadline, _))| *deadline <= now)
-            .min_by_key(|(key, (deadline, _))| (*deadline, *key))?;
-        let key = key.clone();
-        let (_, guest_path) = self.scheduled_process_launches.remove(&key)?;
+        let guest_path = self.launches.take_due(now)?;
         if let Some(name) = ce_services::Context::named_event(&guest_path) {
             self.signal_notification_event(name);
             return None;
@@ -2547,13 +2495,14 @@ impl KernelState {
 
     fn retire_launch_results(&mut self, finished: impl Fn(usize) -> bool) {
         let dead_calls: Vec<_> = self
-            .process_launch_results
+            .launches
+            .replies
             .keys()
             .copied()
             .filter(|(thread, _, _)| finished(*thread))
             .collect();
         for key in dead_calls {
-            if let Some(Ok(handle)) = self.process_launch_results.remove(&key) {
+            if let Some(Ok(handle)) = self.launches.replies.remove(&key) {
                 if let Some(table) = self.object_handles.child(handle) {
                     table.terminate_remote_process(table.process_id(), 0xc0000001);
                     table.allow_start();
@@ -2620,9 +2569,7 @@ impl KernelState {
 
     /// Drop per-stream state on both local and cross-process handle closure.
     pub fn forget_crt_stream(&mut self, handle: u32) {
-        self.crt_pushback.remove(&handle);
-        self.crt_stream_errors.remove(&handle);
-        self.crt_stream_eof.remove(&handle);
+        self.stream_flags.close(handle);
     }
 
     pub fn sync_transferred_handles(&mut self) {
@@ -5310,7 +5257,7 @@ impl<F: FnMut(&mut KernelState) -> FrameAction> FrameHook for F {
 
 /// Whether the selected emulated display uses physical columns rather than scanlines.
 pub fn gapi_uses_columns(state: &KernelState) -> bool {
-    state.gapi_column_major && state.framebuffer.bpp == 16
+    state.display_sync.column_major && state.framebuffer.bpp == 16
 }
 
 /// Convert physical columns (positive X, negative Y) to/from host scanlines.
@@ -5332,19 +5279,19 @@ pub fn gapi_copy_columns(width: usize, height: usize, src: &[u8], dst: &mut [u8]
 fn sync_guest_framebuffer(cpu: &mut dyn Cpu, state: &mut KernelState) {
     // Internal polling is not a guest read. Leave untouched GPU pixels deferred.
     if cpu.deferred_memory_pending(SYNTHETIC_FRAMEBUFFER_BASE) {
-        state.pending_gapi_copy = false;
+        state.display_sync.pending_copy = false;
         return;
     }
     if !state.fb_mapped
-        || state.gx_suspended
-        || state.gx_draw_active
+        || state.display_sync.suspended
+        || state.display_sync.drawing
         || !state.framebuffer.directdraw.primary_locks.is_empty()
     {
         return;
     }
-    let host_changed = state.framebuffer.frame_counter != state.gx_last_pushed_counter;
+    let host_changed = state.framebuffer.frame_counter != state.display_sync.pushed_revision;
     if host_changed
-        && (state.gx_explicit_present
+        && (state.display_sync.explicit_present
             || state.framebuffer.gpu_source().is_some()
             || state.gx_readback_scratch.is_empty())
     {
@@ -5409,14 +5356,14 @@ fn sync_guest_framebuffer(cpu: &mut dyn Cpu, state: &mut KernelState) {
         }
     }
     if host_changed && state.gx_readback_scratch == state.gx_previous_readback {
-        if std::mem::take(&mut state.pending_gapi_copy) {
+        if std::mem::take(&mut state.display_sync.pending_copy) {
             // Known HLE copies already updated the CPU image in API order.
             // Publish that image, including any later GDI drawing, without
             // replaying unchanged guest storage over the newer host pixels.
             if let Ok(frame) = state.framebuffer.cpu_mut() {
                 frame.mark_dirty();
                 if frame.pixels == state.gx_readback_scratch {
-                    state.gx_last_pushed_counter = frame.frame_counter;
+                    state.display_sync.pushed_revision = frame.frame_counter;
                 }
             }
         }
@@ -5433,14 +5380,14 @@ fn sync_guest_framebuffer(cpu: &mut dyn Cpu, state: &mut KernelState) {
             return;
         }
     };
-    let pending_copy = state.pending_gapi_copy;
-    state.pending_gapi_copy = false;
+    let pending_copy = state.display_sync.pending_copy;
+    state.display_sync.pending_copy = false;
     if state.gx_readback_scratch != frame.pixels || pending_copy {
         // The image is resident, so this second access cannot invoke a reader.
         if let Ok(frame) = state.framebuffer.cpu_mut() {
             frame.pixels.copy_from_slice(&state.gx_readback_scratch);
             frame.mark_dirty();
-            state.gx_last_pushed_counter = frame.frame_counter;
+            state.display_sync.pushed_revision = frame.frame_counter;
         }
     }
 }
@@ -5632,7 +5579,7 @@ mod tests {
         state.fb_mapped = true;
         state.guest_fb_pitch = 6;
         state.gx_readback_scratch = vec![0; 12];
-        state.gx_last_pushed_counter = state.framebuffer.frame_counter;
+        state.display_sync.pushed_revision = state.framebuffer.frame_counter;
         cpu.map_region(SYNTHETIC_FRAMEBUFFER_BASE, 0x1000, Prot::READ | Prot::WRITE)
             .unwrap();
         cpu.write_mem(SYNTHETIC_FRAMEBUFFER_BASE, &[0x5a; 12])
@@ -5644,11 +5591,11 @@ mod tests {
             .unwrap()
             .pixels
             .copy_from_slice(&[0x5a; 12]);
-        state.pending_gapi_copy = true;
+        state.display_sync.pending_copy = true;
         assert_eq!(state.framebuffer.frame_counter, before);
         sync_guest_framebuffer(&mut cpu, state);
         assert_eq!(state.framebuffer.frame_counter, before + 1);
-        assert!(!state.pending_gapi_copy);
+        assert!(!state.display_sync.pending_copy);
         assert_eq!(state.framebuffer.presentation_stats.completed(), 0);
         sync_guest_framebuffer(&mut cpu, state);
         assert_eq!(state.framebuffer.frame_counter, before + 1);
@@ -5672,14 +5619,14 @@ mod tests {
         cpu.write_mem(SYNTHETIC_FRAMEBUFFER_BASE, &[0x5a; 12])
             .unwrap();
         state.gx_readback_scratch = vec![0x5a; 12];
-        state.gx_last_pushed_counter = state.framebuffer.frame_counter;
+        state.display_sync.pushed_revision = state.framebuffer.frame_counter;
         state
             .framebuffer
             .cpu_mut()
             .unwrap()
             .pixels
             .copy_from_slice(&[0x5a; 12]);
-        state.pending_gapi_copy = true;
+        state.display_sync.pending_copy = true;
         // A real GDI operation follows the row copies, before the display poll.
         let frame = state.framebuffer.cpu_mut().unwrap();
         frame.pixels[..2].copy_from_slice(&[0x7f; 2]);
@@ -5689,7 +5636,7 @@ mod tests {
         assert_eq!(&state.framebuffer.cpu().unwrap().pixels[..2], &[0x7f; 2]);
         assert_eq!(&state.framebuffer.cpu().unwrap().pixels[2..], &[0x5a; 10]);
         assert_eq!(state.framebuffer.frame_counter, before + 1);
-        assert!(!state.pending_gapi_copy);
+        assert!(!state.display_sync.pending_copy);
         sync_guest_framebuffer(&mut cpu, state);
         assert_eq!(state.framebuffer.frame_counter, before + 1);
     }
@@ -5730,7 +5677,7 @@ mod tests {
         assert!(k.framebuffer.gpu_source().is_some());
         assert_eq!(source.reads.load(Ordering::Relaxed), 1);
         k.fb_mapped = true;
-        k.gx_last_pushed_counter = revision;
+        k.display_sync.pushed_revision = revision;
         cpu.map_region(SYNTHETIC_FRAMEBUFFER_BASE, 0x1000, Prot::READ | Prot::WRITE)
             .unwrap();
         cpu.write_mem(
@@ -5772,9 +5719,9 @@ mod tests {
         .unwrap();
         let k = &mut process.state;
         k.framebuffer.resize(3, 2);
-        k.gapi_column_major = true;
+        k.display_sync.column_major = true;
         k.fb_mapped = true;
-        k.gx_last_pushed_counter = k.framebuffer.frame_counter;
+        k.display_sync.pushed_revision = k.framebuffer.frame_counter;
         cpu.map_region(SYNTHETIC_FRAMEBUFFER_BASE, 0x1000, Prot::READ | Prot::WRITE)
             .unwrap();
         cpu.write_mem(
@@ -5805,7 +5752,7 @@ mod tests {
             .unwrap();
         k.fb_mapped = true;
         k.guest_fb_pitch = k.framebuffer.stride_bytes();
-        k.gx_last_pushed_counter = k.framebuffer.frame_counter;
+        k.display_sync.pushed_revision = k.framebuffer.frame_counter;
         let before = k.framebuffer.frame_counter;
         k.invalidate_presentation();
         assert_ne!(k.framebuffer.frame_counter, before);
@@ -5831,10 +5778,10 @@ mod tests {
         );
         // A real host/GDI draw still owns unsynchronized pixels. A rotation
         // must not allow stale guest memory to overwrite that drawing.
-        let last_guest = k.gx_last_pushed_counter;
+        let last_guest = k.display_sync.pushed_revision;
         k.framebuffer.fill(0x07e0);
         k.invalidate_presentation();
-        assert_eq!(k.gx_last_pushed_counter, last_guest);
+        assert_eq!(k.display_sync.pushed_revision, last_guest);
         sync_guest_framebuffer(&mut cpu, k);
         assert_eq!(
             &k.framebuffer.resident_cpu().unwrap().pixels[..2],
@@ -6138,17 +6085,17 @@ mod tests {
         .unwrap();
         k.fb_mapped = true;
         k.guest_fb_pitch = k.framebuffer.stride_bytes();
-        k.gx_last_pushed_counter = k.framebuffer.frame_counter;
+        k.display_sync.pushed_revision = k.framebuffer.frame_counter;
         let before = k.framebuffer.resident_cpu().unwrap().pixels.clone();
         let counter = k.framebuffer.frame_counter;
-        k.gx_draw_active = true;
+        k.display_sync.drawing = true;
         cpu.write_mem(SYNTHETIC_FRAMEBUFFER_BASE, &0xf800u16.to_le_bytes())
             .unwrap();
         sync_guest_framebuffer(&mut cpu, k);
         assert_eq!(k.framebuffer.resident_cpu().unwrap().pixels, before);
         assert_eq!(k.framebuffer.frame_counter, counter);
         // Direct framebuffer users outside a GX draw retain polling support.
-        k.gx_draw_active = false;
+        k.display_sync.drawing = false;
         sync_guest_framebuffer(&mut cpu, k);
         assert_eq!(
             &k.framebuffer.resident_cpu().unwrap().pixels[..2],
@@ -7227,7 +7174,7 @@ mod tests {
             );
             let event = match calls {
                 0 => {
-                    state.direct_fb_frames += 1;
+                    state.display_sync.direct_frames += 1;
                     InputEvent::KeyDown { vk: 0x27 }
                 }
                 1 => InputEvent::KeyUp { vk: 0x27 },

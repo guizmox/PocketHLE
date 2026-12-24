@@ -80,26 +80,11 @@ impl PocketLauncher {
         self.add_data = Some(DataPrompt::Notice { title, message });
     }
 
-    pub(super) fn finish_shell_data(&mut self, result: Result<usize, String>) {
-        self.startup.data_importing = false;
-        self.startup.data_notice = Some(match result {
-            Ok(count) => format!("Imported or updated {count} records."),
-            Err(error) => format!("Import failed: {error}"),
-        });
-    }
-
     pub(super) fn finish_shell_card(&mut self, result: Result<std::path::PathBuf, String>) {
-        self.startup.data_importing = false;
-        self.startup.data_notice = Some(match result {
-            Ok(card) => {
-                self.reload_library();
-                if let Some((game, _)) = self.startup.shell.as_mut() {
-                    game.settings.storage_card_dir = Some(card);
-                }
-                "SD card imported.".into()
-            }
-            Err(error) => format!("SD card import failed: {error}"),
-        });
+        if result.is_ok() {
+            self.reload_library();
+        }
+        self.startup.finish_shell_card(result);
     }
 
     pub(super) fn finish_backup(&mut self, result: Result<String, String>) {
@@ -121,10 +106,7 @@ impl PocketLauncher {
 
     pub(super) fn finish_colors_unlock(&mut self, result: Result<String, String>) {
         self.library_busy = false;
-        self.startup.colors_notice = Some((
-            "Unlock Turf Wars + Tag Editor".into(),
-            result.unwrap_or_else(|error| format!("Could not unlock Colors menus: {error}")),
-        ));
+        self.startup.finish_colors_unlock(result);
     }
 
     pub(super) fn request_import_confirmation(
@@ -133,7 +115,7 @@ impl PocketLauncher {
         pending: PreparedImport,
     ) {
         self.executable_picker.reset();
-        self.imports.pending = Some(pending);
+        self.imports.review(pending);
         self.deck_library_actions.clear();
         self.controller_ui.stop_repeat();
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -146,16 +128,8 @@ impl PocketLauncher {
     }
 
     pub(super) fn finish_import(&mut self, games: ImportedGames) {
-        let ImportedGames {
-            entries,
-            pocketpc_import_options,
-            first_import_setups,
-        } = games;
-        self.imports.setups.extend(first_import_setups);
-        self.imports.options.extend(pocketpc_import_options);
+        let (entries, updated) = self.imports.complete(games);
         self.library_busy = false;
-        let updated = self.imports.updating;
-        self.imports.updating = false;
         self.status = format!(
             "{} {} game(s).",
             if updated {
@@ -181,7 +155,7 @@ impl PocketLauncher {
             };
             self.selected_game = Some(id.clone());
             if !updated && entries.len() == 1 && self.library.is_demo_card(&id) {
-                self.imports.demo = Some((id, name));
+                self.imports.offer_demo(id, name);
             } else {
                 self.queue_import_names(&entries);
             }
@@ -189,7 +163,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn fail_import(&mut self, e: String) {
-        self.imports.updating = false;
+        self.imports.commit_failed();
         self.library_busy = false;
         self.status = format!("Import failed: {e}");
         if e != "cancelled" {

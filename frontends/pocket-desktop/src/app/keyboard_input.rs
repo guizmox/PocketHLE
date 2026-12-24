@@ -7,7 +7,7 @@ impl PocketLauncher {
         let keys = crate::host_shortcuts::take(ctx);
         let mut fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         for key in keys {
-            if let Some(editor) = self.stylus.editor.as_mut().filter(|e| e.waiting.is_some()) {
+            if let Some(editor) = self.stylus.editor_mut().filter(|e| e.waiting.is_some()) {
                 editor.reserved_input_attempt();
                 continue;
             }
@@ -38,7 +38,7 @@ impl PocketLauncher {
                     self.config_draft = None;
                     self.game_settings_draft = None;
                     self.file_dialog = None;
-                    self.stylus.editor = None;
+                    self.stylus.close_editor();
                     self.information_game = None;
                     self.rename_draft = None;
                     self.game_menu = None;
@@ -61,7 +61,7 @@ impl PocketLauncher {
                 }
                 egui::Key::F10
                     if self.screen != Screen::InputSettings
-                        && self.presentation.snapshot.is_some() =>
+                        && self.presentation.frame().is_some() =>
                 {
                     self.capture_screenshot()
                 }
@@ -100,11 +100,7 @@ impl PocketLauncher {
         }
         let text_input = self.screen == Screen::Run
             && !self.running_is_gizmondo
-            && self
-                .presentation
-                .snapshot
-                .as_ref()
-                .is_some_and(|f| f.text_input);
+            && self.presentation.frame().is_some_and(|f| f.text_input);
         if self.screen == Screen::Run && self.direct_keyboard {
             self.handle_direct_keyboard(ctx, text_input);
             return;
@@ -220,9 +216,9 @@ impl PocketLauncher {
                     })
             {
                 if pressed {
-                    self.stylus.keyboard.insert(key.name().into());
+                    self.stylus.press_key(key.name().into());
                 } else {
-                    self.stylus.keyboard.remove(key.name());
+                    self.stylus.release_key(key.name());
                 }
                 continue;
             }

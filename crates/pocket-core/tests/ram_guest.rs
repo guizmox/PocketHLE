@@ -168,7 +168,7 @@ fn run_guest(executable: &[u8], expected_code: u32) {
         state.vfs.mount_save_dir("\\Flash Disk\\", &flash);
         state.module_path = "\\SD Card\\GZHD999989\\ram\\AUTORUN.EXE".into();
         state.synthetic_message_budget = 0;
-        state.process_launch_enabled = true;
+        state.launches.enable();
     }
     let mut children = Vec::new();
     let mut acknowledge = |state: &mut KernelState| {
@@ -308,7 +308,7 @@ fn launch_pending(
     flash: &PathBuf,
     children: &mut Vec<std::thread::JoinHandle<()>>,
 ) {
-    let Some(request) = state.pending_process_launch.take() else {
+    let Some(request) = state.launches.take_pending() else {
         return;
     };
     assert!(request.concurrent);
@@ -341,7 +341,7 @@ fn launch_pending(
             state.vfs.mount_save_dir("\\Flash Disk\\", &flash);
             state.module_path = request.guest_path;
             state.synthetic_message_budget = 0;
-            state.process_launch_enabled = true;
+            state.launches.enable();
             emu.max_slices = 3_000_000;
             emu.set_halt_on_unimplemented(true);
             Ok(emu)
@@ -383,7 +383,7 @@ fn launch_pending(
             Some(code)
         );
     }));
-    state.process_launch_results.insert(
+    state.launches.reply(
         key,
         rx.recv_timeout(std::time::Duration::from_secs(30))
             .unwrap()
@@ -445,7 +445,7 @@ fn native_arm_vfs_diagnostic_covers_both_card_modes_and_restores_device_ram() {
         state.vfs.mount_save_dir("\\Flash Disk\\", &flash);
         state.module_path = "\\SD Card\\GZHD999989\\vfs\\AUTORUN.EXE".into();
         state.synthetic_message_budget = 0;
-        state.process_launch_enabled = true;
+        state.launches.enable();
         let mut children = Vec::new();
         let mut hook = |state: &mut KernelState| {
             launch_pending(state, &files.0, &flash, &mut children);

@@ -794,7 +794,7 @@ pub(super) fn sd_create_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     let command = ctx.arg_u32(1)?;
     let flags = ctx.arg_u32(2)?;
     let process_info = ctx.arg_u32(3)?;
-    if !ctx.kernel.process_launch_enabled || application == 0 || command == 0 || process_info == 0 {
+    if !ctx.kernel.launches.enabled() || application == 0 || command == 0 || process_info == 0 {
         log::warn!("SDCreateProcess: foreground handoff unavailable or invalid arguments");
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -857,7 +857,7 @@ pub(super) fn sd_create_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
         child_table.mark_inactive();
         return Err(error.into());
     }
-    ctx.kernel.next_process_id = id + 1;
+    ctx.kernel.commit_process_id(id);
     ctx.kernel
         .object_handles
         .bind(process_handle, HandleObject::ChildProcess(process_handle));
@@ -882,7 +882,7 @@ pub(super) fn sd_create_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
             },
         );
     }
-    ctx.kernel.pending_process_launch = Some(pocket_kernel::ProcessLaunch {
+    ctx.kernel.launches.enqueue(pocket_kernel::ProcessLaunch {
         executable: path,
         guest_path: name,
         process_handle,
@@ -958,10 +958,10 @@ pub(super) fn ce_run_app_at_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     }
     let key = name.to_lowercase();
     if time == 0 {
-        ctx.kernel.scheduled_process_launches.remove(&key);
+        ctx.kernel.launches.cancel(&key);
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
-    if event.is_none() && !ctx.kernel.process_launch_enabled {
+    if event.is_none() && !ctx.kernel.launches.enabled() {
         set_thread_error(ctx, ERROR_NOT_SUPPORTED);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -993,9 +993,7 @@ pub(super) fn ce_run_app_at_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     } else {
         deadline
     };
-    ctx.kernel
-        .scheduled_process_launches
-        .insert(key, (deadline, name));
+    ctx.kernel.launches.schedule(key, deadline, name);
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -1005,7 +1003,7 @@ pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         ctx.thunk.thunk_va,
         ctx.cpu.read_reg(ArmReg::Sp)?,
     );
-    if let Some(result) = ctx.kernel.process_launch_results.remove(&key) {
+    if let Some(result) = ctx.kernel.launches.take_reply(&key) {
         let handle = match result {
             Ok(handle) => handle,
             Err(error) => {
@@ -1061,7 +1059,7 @@ pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     let app = ctx.arg_u32(0)?;
     let command = ctx.arg_u32(1)?;
     let flags = ctx.arg_u32(5)?;
-    if !ctx.kernel.process_launch_enabled {
+    if !ctx.kernel.launches.enabled() {
         set_thread_error(ctx, ERROR_NOT_SUPPORTED);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -1188,7 +1186,7 @@ pub(super) fn queue_child_launch(
             .change_remote_suspend(table.process_id(), 0, true)
             .unwrap();
     }
-    ctx.kernel.pending_process_launch = Some(pocket_kernel::ProcessLaunch {
+    ctx.kernel.launches.enqueue(pocket_kernel::ProcessLaunch {
         executable: path,
         guest_path: name,
         process_handle: handle,

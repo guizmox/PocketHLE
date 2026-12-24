@@ -191,7 +191,7 @@ fn load_library(
     if let Some(policy) = builtin::resolve(&basename, &name, || {
         legacy_native_winsock(ctx.kernel, &name)
     }) {
-        let handle = policy.handle(ctx.kernel.process_launch_enabled, |id| {
+        let handle = policy.handle(ctx.kernel.launches.enabled(), |id| {
             ctx.kernel.dynamic_exports.contains_key(&id)
         });
         if handle == 0 {
@@ -897,7 +897,7 @@ pub(super) fn map_resource_module_mode(
         forwarders: Default::default(),
         paths: Default::default(),
     };
-    let slots = ctx.kernel.module_slots.clone();
+    let checkpoint = ctx.kernel.module_checkpoint();
     let mut result = map_resource_module_inner(ctx, host_path, request, true, &mut graph);
     if matches!(result, Ok(Some(_))) {
         // The loader needs each entry page for the attach transaction. Preflight
@@ -928,10 +928,8 @@ pub(super) fn map_resource_module_mode(
         result = Ok(None);
     }
     if !matches!(result, Ok(Some(_))) {
-        for base in graph.new.iter().rev() {
-            ctx.kernel.unload_runtime_module(ctx.cpu, *base)?;
-        }
-        ctx.kernel.module_slots = slots;
+        ctx.kernel
+            .rollback_modules(ctx.cpu, checkpoint, &graph.new)?;
     } else {
         ctx.kernel.order_new_modules(&graph.new, &graph.order);
     }
@@ -951,6 +949,7 @@ pub(super) fn map_resource_module_inner(
     let Some(reservation) = reserve_module(ctx, &plan, graph.mode) else {
         return Ok(None);
     };
+    ctx.kernel.check_module_identity(plan.base, plan.base)?;
     let image_entry = install_module(ctx, &plan, &reservation, graph.mode)?;
     let ModulePlan {
         slot,
@@ -963,9 +962,6 @@ pub(super) fn map_resource_module_inner(
         ..
     } = plan;
     let resident = reservation.resident;
-    if !ctx.kernel.module_slots.commit(slot) {
-        return Err(KernelError::Loader("stale DLL mapping plan".into()));
-    }
     let name = module_file_name(request);
     log::info!(
         "loaded module {name} from {} at 0x{base:08x} ({} sections, {} resources)",
@@ -979,20 +975,23 @@ pub(super) fn map_resource_module_inner(
             .ce_function_tables
             .insert(base, table);
     }
-    ctx.kernel.publish_module(LoadedModule {
-        dependencies: Vec::new(),
-        attached: false,
-        satellites: Vec::new(),
-        resident_regions: resident,
-        handle: base,
-        name,
-        guest_path: guest_path.clone(),
-        base,
-        image_size: image.size_of_image,
-        image_entry,
-        resources: image.resources,
-        refcount: u32::from(explicit),
-    });
+    ctx.kernel.publish_mapping(
+        slot,
+        LoadedModule {
+            dependencies: Vec::new(),
+            attached: false,
+            satellites: Vec::new(),
+            resident_regions: resident,
+            handle: base,
+            name,
+            guest_path: guest_path.clone(),
+            base,
+            image_size: image.size_of_image,
+            image_entry,
+            resources: image.resources,
+            refcount: u32::from(explicit),
+        },
+    )?;
     graph.new.push(base);
     ctx.kernel.image_metadata.versions.insert(
         base,
@@ -1130,7 +1129,7 @@ fn prepare_module(
             .entry(dll.clone())
             .or_insert_with(|| table.clone());
     }
-    let Some(slot) = ctx.kernel.module_slots.candidate() else {
+    let Some(slot) = ctx.kernel.module_slots().candidate() else {
         log::warn!("LoadLibraryW({request:?}): module region exhausted");
         set_thread_error(ctx, 8);
         return Ok(None);

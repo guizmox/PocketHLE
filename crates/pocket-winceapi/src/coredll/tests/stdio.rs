@@ -153,7 +153,7 @@ fn stdio_ferror_is_sticky_and_distinct_from_eof() {
     assert_eq!(api!("ferror", &[writer]), DispatchOutcome::ReturnedR0(1));
     assert_eq!(api!("ferror", &[reader]), DispatchOutcome::ReturnedR0(0));
     api!("fclose", &[writer]);
-    assert!(!k.crt_stream_errors.contains(&writer));
+    assert!(!k.stream_flags.failed(writer));
 }
 
 #[test]
@@ -227,14 +227,14 @@ fn stdio_ungetc_preserves_files_and_works_with_reads_scans_and_positioning() {
     assert_eq!(cpu.read_mem(0x2000, 5).unwrap(), b"Xab\n\0");
     invoke(&mut cpu, &mut k, &mut d, "ungetc", &[b'Z' as u32, h]);
     invoke(&mut cpu, &mut k, &mut d, "fseek", &[h, 0, 1]);
-    assert!(!k.crt_pushback.contains_key(&h));
+    assert!(!k.stream_flags.has_byte(h));
     k.vfs.seek(h, 0, SeekKind::Begin);
     let mut bytes = [0; 8];
     k.vfs.read(h, &mut bytes);
     assert_eq!(&bytes, b"ab\n12 34");
     invoke(&mut cpu, &mut k, &mut d, "ungetc", &[b'Z' as u32, h]);
     invoke(&mut cpu, &mut k, &mut d, "fclose", &[h]);
-    assert!(!k.crt_pushback.contains_key(&h));
+    assert!(!k.stream_flags.has_byte(h));
 }
 
 #[test]

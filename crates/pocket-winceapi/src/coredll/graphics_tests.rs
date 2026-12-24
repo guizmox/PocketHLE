@@ -1088,16 +1088,19 @@ fn visible_native_child_gets_an_initial_paint_after_its_size_notification() {
     kernel.window_procs.insert(hwnd, 0x2300);
     kernel.window_visibility.insert(hwnd, true);
     kernel.window_parents.insert(hwnd, FAKE_HWND);
-    kernel.create_stage = CreateStage::Create;
-    kernel.create_frame_hwnd = hwnd;
-    kernel.create_frame = Some(pocket_kernel::WindowCallbackFrame {
-        frame: GuestCallFrame {
-            args: [0, 0, 0, 0],
-            sp: cpu.read_reg(ArmReg::Sp).unwrap(),
-            lr: 0x4444,
+    kernel.creation.enter(
+        pocket_kernel::WindowCallbackFrame {
+            frame: GuestCallFrame {
+                args: [0; 4],
+                sp: cpu.read_reg(ArmReg::Sp).unwrap(),
+                lr: 0x4444,
+            },
+            thread: kernel.current_thread,
         },
-        thread: kernel.current_thread,
-    });
+        CreateStage::Create,
+        hwnd,
+        None,
+    );
     cpu.write_reg(ArmReg::R0, 0).unwrap();
     let thunk = thunk_at(0x70000100);
     let mut ctx = CallCtx {
@@ -4011,7 +4014,7 @@ fn process_launch_without_information_releases_unreturned_handles_and_starts_chi
             thunk.thunk_va,
             cpu.read_reg(ArmReg::Sp).unwrap(),
         );
-        kernel.process_launch_results.insert(key, Ok(handle));
+        kernel.launches.reply(key, Ok(handle));
         let mut ctx = CallCtx {
             cpu: &mut cpu,
             kernel: &mut kernel,
@@ -4050,7 +4053,7 @@ fn process_launch_without_information_releases_unreturned_handles_and_starts_chi
 fn neutral_startup_info_reaches_process_lookup_and_real_options_are_rejected() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
-    kernel.process_launch_enabled = true;
+    kernel.launches.enable();
     write_wide_str(&mut cpu, 0x1000, 100, "\\missing.exe").unwrap();
     cpu.write_mem(0x1800, &[0; 68]).unwrap();
     cpu.write_mem(0x1800, &68u32.to_le_bytes()).unwrap();
@@ -4088,7 +4091,7 @@ fn neutral_startup_info_reaches_process_lookup_and_real_options_are_rejected() {
         0
     );
     assert_eq!(ctx.kernel.recorded_error(0), Some(ERROR_NOT_SUPPORTED));
-    assert!(ctx.kernel.pending_process_launch.is_none());
+    assert!(ctx.kernel.launches.pending().is_none());
 }
 
 #[test]
@@ -4262,7 +4265,7 @@ fn display_escape_queries_match_available_framebuffer_layouts() {
         (320, 240, true, 1),
     ] {
         ctx.kernel.framebuffer.resize(width, height);
-        ctx.kernel.gapi_column_major = columns;
+        ctx.kernel.display_sync.use_columns(columns);
         ctx.cpu.write_mem(INPUT, &GETGXINFO.to_le_bytes()).unwrap();
         assert_eq!(
             call(&mut ctx, ext_escape, &[0, 8, 4, INPUT, 0, 0]),

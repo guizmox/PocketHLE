@@ -618,7 +618,7 @@ pub(super) fn present(
         fb.mark_dirty();
         if kernel.fb_mapped {
             cpu.write_mem(pocket_kernel::SYNTHETIC_FRAMEBUFFER_BASE, &fb.pixels)?;
-            kernel.gx_last_pushed_counter = fb.frame_counter;
+            kernel.display_sync.mark_pushed(fb.frame_counter);
         }
     }
     Ok(())

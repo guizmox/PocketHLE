@@ -588,7 +588,7 @@ impl Emulator {
     /// Select the physical GAPI LCD layout. Host pixels remain ordinary scanlines.
     pub fn set_pocketpc_gapi_columns(&mut self, enabled: bool) {
         if let Some(process) = self.process.as_mut() {
-            process.state.gapi_column_major = enabled;
+            process.state.display_sync.use_columns(enabled);
         }
     }
 

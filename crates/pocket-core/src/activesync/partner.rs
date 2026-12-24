@@ -200,7 +200,7 @@ impl Device {
             .as_mut()
             .context("Missing replication agent")?
             .state;
-        state.process_launch_enabled = true;
+        state.launches.enable();
         // A stripped resource directory makes the guest abort the connection
         // when asked to show a dialog. Keep background replication available.
         let has_dialogs = state
@@ -293,7 +293,7 @@ impl Device {
                         false
                     };
                     if let Some(key) = req.call_key {
-                        s.process_launch_results.insert(
+                        s.launches.reply(
                             key,
                             if accepted {
                                 Ok(req.process_handle)

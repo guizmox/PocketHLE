@@ -106,7 +106,7 @@ pub(crate) fn before_resume(
             )?;
         }
     }
-    state.gx_last_pushed_counter = state.framebuffer.frame_counter;
+    state.display_sync.pushed_revision = state.framebuffer.frame_counter;
     Ok(())
 }
 

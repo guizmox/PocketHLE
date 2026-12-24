@@ -317,7 +317,7 @@ pub(super) fn crt_fflush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     let success = ctx.kernel.vfs.flush(h).is_ok();
     if !success {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
     }
     Ok(DispatchOutcome::ReturnedR0(if success {
         0
@@ -331,7 +331,7 @@ pub(super) fn crt_fflush(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 fn read_stream(ctx: &mut CallCtx<'_>, h: u32, bytes: &mut [u8]) -> Option<usize> {
     let n = read_stdio_raw(ctx, h, bytes)?;
     if n < bytes.len() && ctx.kernel.vfs.console_open(h).is_none() {
-        ctx.kernel.crt_stream_eof.insert(h);
+        ctx.kernel.stream_flags.reach_end(h);
     }
     Some(n)
 }
@@ -361,7 +361,7 @@ pub(super) fn read_stdio_raw(
         ctx.kernel.vfs.read_stdio(handle, bytes)
     };
     if result.is_none() {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
     }
     result
 }
@@ -373,7 +373,7 @@ pub(super) fn write_stdio_raw(ctx: &mut CallCtx<'_>, stream: u32, bytes: &[u8]) 
         ctx.kernel.vfs.write(handle, bytes)
     };
     if result.is_none_or(|written| written < bytes.len()) {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
     }
     result
 }
@@ -381,8 +381,8 @@ pub(super) fn crt_ferror(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     let stream = ctx.arg_u32(0)?;
     let target = console::standard_id(stream).and_then(|i| ctx.kernel.console.streams[i]);
     Ok(DispatchOutcome::ReturnedR0(u32::from(
-        ctx.kernel.crt_stream_errors.contains(&stream)
-            || target.is_some_and(|h| ctx.kernel.crt_stream_errors.contains(&h)),
+        ctx.kernel.stream_flags.failed(stream)
+            || target.is_some_and(|h| ctx.kernel.stream_flags.failed(h)),
     )))
 }
 
@@ -395,7 +395,7 @@ pub(super) fn read_stdio_bytes(ctx: &mut CallCtx<'_>, h: u32, output: &mut [u8])
     if output.is_empty() {
         return 0;
     }
-    let mut written = if let Some(byte) = ctx.kernel.crt_pushback.remove(&h) {
+    let mut written = if let Some(byte) = ctx.kernel.stream_flags.take_byte(h) {
         output[0] = byte;
         1
     } else {
@@ -446,7 +446,7 @@ pub(super) fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     let stream = ctx.arg_u32(3)?;
     let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     let Some(requested) = size.checked_mul(count) else {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
     let mut total = requested;
@@ -459,20 +459,20 @@ pub(super) fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
         // Fathammer's loaders request a full block for the final partial one.
         let remaining = ctx.kernel.vfs.size(h).zip(ctx.kernel.vfs.position(h));
         let Some((length, position)) = remaining.filter(|_| buf != 0) else {
-            ctx.kernel.crt_stream_errors.insert(stream);
+            ctx.kernel.stream_flags.fail(stream);
             return Ok(DispatchOutcome::ReturnedR0(0));
         };
-        let pushback = u64::from(ctx.kernel.crt_pushback.contains_key(&h));
+        let pushback = u64::from(ctx.kernel.stream_flags.has_byte(h));
         total = length
             .saturating_sub(position)
             .saturating_add(pushback)
             .min(u64::from(total)) as u32;
         if total == 0 {
-            ctx.kernel.crt_stream_eof.insert(h);
+            ctx.kernel.stream_flags.reach_end(h);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
         if !vfs_probe_output(ctx, buf, total) {
-            ctx.kernel.crt_stream_errors.insert(stream);
+            ctx.kernel.stream_flags.fail(stream);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
     }
@@ -482,7 +482,7 @@ pub(super) fn crt_fread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     let mut tmp = vec![0u8; total as usize];
     let n = read_stdio_bytes(ctx, h, &mut tmp);
     if total < requested && n == total as usize {
-        ctx.kernel.crt_stream_eof.insert(h);
+        ctx.kernel.stream_flags.reach_end(h);
     }
     if buf != 0 && n > 0 {
         ctx.cpu.write_mem(buf, &tmp[..n])?;
@@ -509,14 +509,14 @@ pub(super) fn crt_fwrite(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     let stream = ctx.arg_u32(3)?;
     let h = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     let Some(total) = size.checked_mul(count) else {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
     if !console::stream_is_open(ctx.kernel, h) || total == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if buf == 0 || ctx.cpu.check_guest_access(buf, total, Prot::READ).is_err() {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let bytes = ctx.cpu.read_mem(buf, total)?;
@@ -539,11 +539,10 @@ pub(super) fn crt_fseek(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
         // become a successful SEEK_SET that changes its current position.
         _ => return Ok(DispatchOutcome::ReturnedR0(u32::MAX)),
     };
-    let adjustment = i64::from(whence == 1 && ctx.kernel.crt_pushback.contains_key(&h));
+    let adjustment = i64::from(whence == 1 && ctx.kernel.stream_flags.has_byte(h));
     let r = ctx.kernel.vfs.seek(h, off - adjustment, kind);
     if r.is_some() {
-        ctx.kernel.crt_pushback.remove(&h);
-        ctx.kernel.crt_stream_eof.remove(&h);
+        ctx.kernel.stream_flags.reposition(h);
     }
     log::trace!("fseek(0x{h:08x}, {off}, {whence}) -> {r:?}");
     Ok(DispatchOutcome::ReturnedR0(if r.is_some() {
@@ -556,7 +555,7 @@ pub(super) fn crt_fseek(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 pub(super) fn crt_ftell(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
     let pos = ctx.kernel.vfs.position(h).unwrap_or(0);
-    let pos = pos.saturating_sub(u64::from(ctx.kernel.crt_pushback.contains_key(&h)));
+    let pos = pos.saturating_sub(u64::from(ctx.kernel.stream_flags.has_byte(h)));
     Ok(DispatchOutcome::ReturnedR0(pos as u32))
 }
 
@@ -579,7 +578,7 @@ pub(super) fn crt_fgetpos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     let Some(pos) = ctx.kernel.vfs.position(h) else {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     };
-    let pos = pos.saturating_sub(u64::from(ctx.kernel.crt_pushback.contains_key(&h)));
+    let pos = pos.saturating_sub(u64::from(ctx.kernel.stream_flags.has_byte(h)));
     if out != 0 {
         ctx.cpu.write_mem(out, &pos.to_le_bytes())?;
     }
@@ -601,8 +600,7 @@ pub(super) fn crt_fsetpos(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     let pos = u32::from_le_bytes(buf);
     match ctx.kernel.vfs.seek(h, pos as i64, SeekKind::Begin) {
         Some(_) => {
-            ctx.kernel.crt_pushback.remove(&h);
-            ctx.kernel.crt_stream_eof.remove(&h);
+            ctx.kernel.stream_flags.reposition(h);
             Ok(DispatchOutcome::ReturnedR0(0))
         }
         None => Ok(DispatchOutcome::ReturnedR0(u32::MAX)),
@@ -619,20 +617,20 @@ pub(super) fn crt_feof(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .at_eof()
-                && !ctx.kernel.crt_pushback.contains_key(&h),
+                && !ctx.kernel.stream_flags.has_byte(h),
         )));
     }
     Ok(DispatchOutcome::ReturnedR0(u32::from(
-        ctx.kernel.crt_stream_eof.contains(&h),
+        ctx.kernel.stream_flags.at_end(h),
     )))
 }
 
 pub(super) fn crt_clearerr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let stream = ctx.arg_u32(0)?;
-    ctx.kernel.crt_stream_errors.remove(&stream);
+    ctx.kernel.stream_flags.clear_error(stream);
     if let Some(h) = console::stream_handle(ctx, stream) {
-        ctx.kernel.crt_stream_errors.remove(&h);
-        ctx.kernel.crt_stream_eof.remove(&h);
+        ctx.kernel.stream_flags.clear_error(h);
+        ctx.kernel.stream_flags.clear_end(h);
     }
     Ok(DispatchOutcome::ReturnedR0(0))
 }
@@ -640,10 +638,9 @@ pub(super) fn crt_clearerr(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
 pub(super) fn crt_rewind(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     use pocket_kernel::vfs::SeekKind;
     let h = ctx.arg_u32(0)?;
-    ctx.kernel.crt_stream_errors.remove(&h);
+    ctx.kernel.stream_flags.clear_error(h);
     if ctx.kernel.vfs.seek(h, 0, SeekKind::Begin).is_some() {
-        ctx.kernel.crt_pushback.remove(&h);
-        ctx.kernel.crt_stream_eof.remove(&h);
+        ctx.kernel.stream_flags.reposition(h);
     }
     Ok(DispatchOutcome::ReturnedR0(0))
 }
@@ -655,12 +652,11 @@ pub(super) fn crt_ungetc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     let handle = console::stream_handle(ctx, stream).unwrap_or(INVALID_HANDLE_VALUE);
     if character == u32::MAX
         || !console::stream_is_open(ctx.kernel, handle)
-        || ctx.kernel.crt_pushback.contains_key(&handle)
+        || ctx.kernel.stream_flags.has_byte(handle)
     {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
-    ctx.kernel.crt_stream_eof.remove(&handle);
-    ctx.kernel.crt_pushback.insert(handle, character as u8);
+    ctx.kernel.stream_flags.unget(handle, character as u8);
     Ok(DispatchOutcome::ReturnedR0(character & 0xff))
 }
 
@@ -670,7 +666,7 @@ pub(super) fn crt_fgetc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     if !console::stream_is_open(ctx.kernel, h) {
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
-    if !ctx.kernel.crt_pushback.contains_key(&h) {
+    if !ctx.kernel.stream_flags.has_byte(h) {
         if let Some(outcome) = console::wait_input(ctx, h)? {
             return Ok(outcome);
         }
@@ -701,7 +697,7 @@ pub(super) fn crt_fputc(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 
 fn read_stdio_line(ctx: &mut CallCtx<'_>, h: u32, max: usize, text_mode: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(max);
-    if let Some(byte) = ctx.kernel.crt_pushback.remove(&h) {
+    if let Some(byte) = ctx.kernel.stream_flags.take_byte(h) {
         out.push(byte);
         if byte == b'\n' || out.len() + 1 >= max {
             return out;
@@ -751,10 +747,10 @@ pub(super) fn crt_fgets(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if !vfs_probe_output(ctx, buf, n) {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if !ctx.kernel.crt_pushback.contains_key(&h) {
+    if !ctx.kernel.stream_flags.has_byte(h) {
         if let Some(outcome) = console::wait_input(ctx, h)? {
             return Ok(outcome);
         }
@@ -781,11 +777,11 @@ pub(super) fn crt_fgetws(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let Some(bytes) = n.checked_mul(2) else {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
     if !vfs_probe_output(ctx, buf, bytes) {
-        ctx.kernel.crt_stream_errors.insert(stream);
+        ctx.kernel.stream_flags.fail(stream);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let text_mode = ctx.kernel.vfs.is_text_mode(h);

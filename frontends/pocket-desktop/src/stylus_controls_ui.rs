@@ -93,7 +93,7 @@ impl PocketLauncher {
         })
     }
     fn send_grid_action(&self, action: TouchAction) {
-        let Some(frame) = self.presentation.snapshot.as_ref() else {
+        let Some(frame) = self.presentation.frame() else {
             return;
         };
         let (x, y) = match action {
@@ -113,7 +113,7 @@ impl PocketLauncher {
         });
     }
     pub(super) fn cancel_grid(&mut self) {
-        if let Some(action) = self.grid.router.cancel() {
+        if let Some(action) = self.grid.cancel() {
             self.send_grid_action(action);
         }
     }
@@ -128,16 +128,16 @@ impl PocketLauncher {
         };
         // A physical touch owns the stylus until it is released. Assigned buttons
         // remain muted; they need a fresh press afterwards to begin a new stroke.
-        if self.stylus.pointer_down_at.is_some() {
+        if self.stylus.primary_held() {
             return grid
                 .cell_for(&input, self.library.config().gamepad_fullscreen.as_deref())
                 .is_some();
         }
-        if let Some(frame) = &self.presentation.snapshot {
+        if let Some(frame) = self.presentation.frame() {
             let quarter_turn = !rotation_turns(self.game_rotation).is_multiple_of(2);
             grid.orient((frame.height > frame.width) ^ quarter_turn);
         }
-        let (consumed, action) = self.grid.router.input(
+        let (consumed, action) = self.grid.route(
             &grid,
             input,
             down,
@@ -145,7 +145,7 @@ impl PocketLauncher {
         );
         if let Some(action) = action {
             if matches!(action, TouchAction::Down(..)) {
-                self.stylus.pointer.cancel_click();
+                self.stylus.cancel_click();
             }
             self.send_grid_action(action);
         }
@@ -154,19 +154,8 @@ impl PocketLauncher {
     pub(super) fn grid_modifier_edges(&mut self, ctx: &egui::Context) -> Vec<(HostInput, bool)> {
         let mods = ctx.input(|i| i.modifiers);
         let now = [mods.shift, mods.ctrl, mods.alt, mods.mac_cmd];
-        let previous = if let Some(editor) = self.stylus.editor.as_mut() {
-            &mut editor.modifiers
-        } else {
-            &mut self.grid.modifiers
-        };
-        let mut edges = Vec::new();
-        for (i, name) in ["Shift", "Ctrl", "Alt", "Command"].iter().enumerate() {
-            if now[i] != previous[i] {
-                edges.push((HostInput::Keyboard((*name).into()), now[i]));
-            }
-        }
-        *previous = now;
-        edges
+        let editor = self.stylus.editor_mut().map(|editor| &mut editor.modifiers);
+        self.grid.modifier_edges(now, editor)
     }
     pub(super) fn route_grid_axis(&mut self, right: bool, horizontal: bool, value: f32) {
         let prefix = if right { "RightStick" } else { "LeftStick" };
@@ -183,12 +172,7 @@ impl PocketLauncher {
         edges.sort_by(|a, b| a.1.total_cmp(&b.1));
         for (name, strength) in edges {
             let input = HostInput::Controller(name);
-            let down = strength
-                >= if self.grid.router.held(&input) {
-                    0.14
-                } else {
-                    0.18
-                };
+            let down = self.grid.axis_pressed(&input, strength);
             self.route_grid(input, down);
         }
     }
@@ -199,7 +183,7 @@ impl PocketLauncher {
         horizontal: bool,
         value: f32,
     ) -> bool {
-        let Some(editor) = self.stylus.editor.as_mut() else {
+        let Some(editor) = self.stylus.editor_mut() else {
             return false;
         };
         let prefix = if right { "RightStick" } else { "LeftStick" };
@@ -223,7 +207,7 @@ impl PocketLauncher {
         let consume = !editor.testing || right;
         if editor.waiting.is_some() {
             if let Some(name) = pressed {
-                if let Some(editor) = self.stylus.editor.as_mut() {
+                if let Some(editor) = self.stylus.editor_mut() {
                     editor.captured_until_up.insert(name.clone());
                 }
                 self.stylus_editor_input(HostInput::Controller(name), true);
@@ -233,7 +217,7 @@ impl PocketLauncher {
         consume
     }
     fn stylus_editor_input(&mut self, input: HostInput, down: bool) -> bool {
-        let Some(mut editor) = self.stylus.editor.take() else {
+        let Some(mut editor) = self.stylus.take_editor() else {
             return false;
         };
         if editor.testing {
@@ -255,7 +239,7 @@ impl PocketLauncher {
                 if matches!(&input,HostInput::Keyboard(key) if self.library.config().stylus_keyboard_reserved(key))
                 {
                     editor.message="This key is currently assigned to the stylus. Reassign it in Keyboard bindings before using it in a grid.".into();
-                    self.stylus.editor = Some(editor);
+                    self.stylus.open_editor(editor);
                     return true;
                 }
                 match grid.bind(
@@ -266,32 +250,33 @@ impl PocketLauncher {
                     Ok(()) => {
                         editor.waiting = None;
                         editor.message = "Assigned.".into();
-                        self.grid.dirty = true;
+                        self.grid.mark_dirty();
                     }
                     Err(error) => editor.message = error.into(),
                 }
             }
         }
-        self.stylus.editor = Some(editor);
+        self.stylus.open_editor(editor);
         true
     }
     pub(super) fn stylus_editor_keyboard(&mut self, ctx: &egui::Context) -> bool {
-        if self.screen != Screen::GameSettings && !(self.grid.live && self.screen == Screen::Run) {
-            self.stylus.editor = None;
+        if self.screen != Screen::GameSettings && !(self.grid.live() && self.screen == Screen::Run)
+        {
+            self.stylus.close_editor();
             return false;
         }
-        if self.screen == Screen::GameSettings && self.grid.preview {
+        if self.screen == Screen::GameSettings && self.grid.preview() {
             if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                self.grid.preview = false;
+                self.grid.show_preview(false);
                 self.controller_ui.stop_repeat();
             }
             return true;
         }
-        if self.stylus.editor.is_none() {
+        if self.stylus.editor().is_none() {
             return false;
         }
         if !ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
-            if let Some(e) = self.stylus.editor.as_mut() {
+            if let Some(e) = self.stylus.editor_mut() {
                 e.preview.cancel();
                 e.axes = (0, 0);
                 e.modifiers = [false; 4];
@@ -301,8 +286,7 @@ impl PocketLauncher {
         }
         let swallow = self
             .stylus
-            .editor
-            .as_ref()
+            .editor()
             .is_some_and(|e| e.waiting.is_some() || e.testing);
         for (input, down) in self.grid_modifier_edges(ctx) {
             self.stylus_editor_input(input, down);
@@ -320,20 +304,15 @@ impl PocketLauncher {
                 }
                 if key == egui::Key::Escape {
                     if pressed {
-                        if self
-                            .stylus
-                            .editor
-                            .as_ref()
-                            .is_some_and(|e| e.waiting.is_some())
-                        {
-                            if let Some(e) = self.stylus.editor.as_mut() {
+                        if self.stylus.editor().is_some_and(|e| e.waiting.is_some()) {
+                            if let Some(e) = self.stylus.editor_mut() {
                                 e.waiting = None;
                                 e.message = "Assignment cancelled.".into();
                             }
-                        } else if self.grid.live && self.screen == Screen::Run {
+                        } else if self.grid.live() && self.screen == Screen::Run {
                             self.toggle_live_grid();
                         } else {
-                            self.stylus.editor = None;
+                            self.stylus.close_editor();
                         }
                     }
                 } else {
@@ -359,7 +338,7 @@ impl PocketLauncher {
         control: &str,
         down: bool,
     ) -> bool {
-        let Some(editor) = self.stylus.editor.as_ref() else {
+        let Some(editor) = self.stylus.editor() else {
             return false;
         };
         if !down {
@@ -367,7 +346,7 @@ impl PocketLauncher {
         }
         if editor.waiting.is_some() || editor.testing {
             if down && control == "East" && editor.testing {
-                self.stylus.editor = None;
+                self.stylus.close_editor();
             } else {
                 self.stylus_editor_input(HostInput::Controller(control.into()), down);
             }
@@ -375,7 +354,7 @@ impl PocketLauncher {
             if control == "East" {
                 self.toggle_live_grid();
             } else if matches!(control, "Start" | "Select" | "Mode" | "Misc1") {
-                if let Some(e) = self.stylus.editor.as_mut() {
+                if let Some(e) = self.stylus.editor_mut() {
                     e.message = "Reserved PocketHLE-Reborn input.".into();
                 }
             } else {
@@ -388,13 +367,13 @@ impl PocketLauncher {
         true
     }
     fn live_grid_portrait(&self) -> bool {
-        self.presentation.snapshot.as_ref().is_some_and(|frame| {
+        self.presentation.frame().is_some_and(|frame| {
             (frame.height > frame.width) ^ self.game_rotation.is_quarter_turn()
         })
     }
 
     fn save_live_grid(&mut self) -> bool {
-        if !self.grid.dirty {
+        if !self.grid.dirty() {
             return true;
         }
         let Some(game) = self.running_game.as_ref() else {
@@ -410,30 +389,30 @@ impl PocketLauncher {
             self.status = format!("Could not save touch grid: {error}");
             return false;
         }
-        self.grid.dirty = false;
+        self.grid.mark_saved();
         true
     }
 
     fn toggle_live_grid(&mut self) {
-        if self.stylus.editor.is_some() {
+        if self.stylus.editing() {
             if !self.save_live_grid() {
-                if let Some(editor) = self.stylus.editor.as_mut() {
+                if let Some(editor) = self.stylus.editor_mut() {
                     editor.message.clone_from(&self.status);
                 }
                 return;
             }
-            self.stylus.editor = None;
+            self.stylus.close_editor();
             self.controller_ui.stop_repeat();
-            self.stylus.pointer_down_at = None;
+            self.stylus.take_primary();
             return;
         }
         self.release_all_keys();
-        if let Some((x, y)) = self.stylus.pointer_down_at.take() {
+        if let Some((x, y)) = self.stylus.take_primary() {
             self.send_input(InputEvent::PointerUp { x, y });
         }
         let portrait = self.live_grid_portrait();
         self.running_stylus_grid.orient(portrait);
-        self.stylus.editor = Some(StylusEditor::new(false, portrait));
+        self.stylus.open_editor(StylusEditor::new(false, portrait));
     }
 
     fn resize_live_grid(&mut self, columns: u8, rows: u8) {
@@ -447,8 +426,8 @@ impl PocketLauncher {
         }
         self.cancel_grid();
         self.running_stylus_grid.resize(columns, rows);
-        self.grid.dirty = true;
-        if let Some(editor) = self.stylus.editor.as_mut() {
+        self.grid.mark_dirty();
+        if let Some(editor) = self.stylus.editor_mut() {
             editor.selected = None;
             editor.waiting = None;
             editor.message = "Grid size changed. Assignments cleared.".into();
@@ -467,11 +446,9 @@ impl PocketLauncher {
             "RightThumb" => 5,
             _ => return false,
         };
-        let was_down = self.grid.chords[index];
-        self.grid.chords[index] = down;
-        if down && !was_down && self.grid.chords[index ^ 1] {
+        if self.grid.chord_pressed(index, down) {
             if index >= 4 {
-                if let Some(cell) = self.stylus.editor.as_mut().and_then(|editor| {
+                if let Some(cell) = self.stylus.editor_mut().and_then(|editor| {
                     editor.waiting = None;
                     editor.message = "Assignment cleared.".into();
                     editor.selected
@@ -479,7 +456,7 @@ impl PocketLauncher {
                     self.running_stylus_grid
                         .bindings
                         .retain(|binding| binding.cell != cell);
-                    self.grid.dirty = true;
+                    self.grid.mark_dirty();
                 }
             } else if index >= 2 {
                 self.toggle_live_grid();
@@ -508,7 +485,7 @@ impl PocketLauncher {
         if (self.running_stylus_grid.columns < self.running_stylus_grid.rows) != portrait {
             self.cancel_grid();
             self.running_stylus_grid.orient(portrait);
-            if let Some(editor) = self.stylus.editor.as_mut() {
+            if let Some(editor) = self.stylus.editor_mut() {
                 editor.selected = None;
                 editor.waiting = None;
             }
@@ -517,7 +494,7 @@ impl PocketLauncher {
             self.running_stylus_grid.columns,
             self.running_stylus_grid.rows,
         );
-        let editing = self.stylus.editor.is_some();
+        let editing = self.stylus.editing();
         if editing {
             ui.painter()
                 .rect_filled(rect, 0.0, Color32::from_black_alpha(153));
@@ -569,8 +546,7 @@ impl PocketLauncher {
                             if response.has_focus()
                                 || self
                                     .stylus
-                                    .editor
-                                    .as_ref()
+                                    .editor()
                                     .is_some_and(|editor| editor.selected == Some(cell))
                             {
                                 ui.painter().rect_stroke(
@@ -580,7 +556,7 @@ impl PocketLauncher {
                                 );
                             }
                             if response.clicked() {
-                                if let Some(editor) = self.stylus.editor.as_mut() {
+                                if let Some(editor) = self.stylus.editor_mut() {
                                     editor.selected = Some(cell);
                                     editor.waiting = Some(cell);
                                     editor.message = "Press an input to assign it.".into();
@@ -630,8 +606,8 @@ impl PocketLauncher {
                             .clicked()
                         {
                             self.running_stylus_grid.bindings.clear();
-                            self.grid.dirty = true;
-                            if let Some(editor) = self.stylus.editor.as_mut() {
+                            self.grid.mark_dirty();
+                            if let Some(editor) = self.stylus.editor_mut() {
                                 editor.waiting = None;
                                 editor.message = "Grid cleared.".into();
                             }
@@ -641,7 +617,7 @@ impl PocketLauncher {
                 });
                 ui.vertical_centered(|ui| {
                     ui.small("L1 + R1  Grid size  ·  L2 + R2  Edit  ·  L3 + R3  Clear selected");
-                    if let Some(editor) = self.stylus.editor.as_ref() {
+                    if let Some(editor) = self.stylus.editor() {
                         ui.label(&editor.message);
                     }
                 });
@@ -705,11 +681,11 @@ impl PocketLauncher {
                     });
                 });
             });
-        self.grid.preview = open && !done;
+        self.grid.show_preview(open && !done);
     }
 
     pub(super) fn ui_stylus_editor(&mut self, ctx: &egui::Context) {
-        let Some(editor) = self.stylus.editor.as_ref() else {
+        let Some(editor) = self.stylus.editor() else {
             return;
         };
         let mut open = true;
@@ -763,7 +739,7 @@ impl PocketLauncher {
                 });
             });
         if !open || done {
-            self.stylus.editor = None;
+            self.stylus.close_editor();
             self.controller_ui.stop_repeat();
         }
     }

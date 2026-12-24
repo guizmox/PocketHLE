@@ -138,14 +138,15 @@ pub(crate) fn ensure_fb_mapped(ctx: &mut CallCtx<'_>) -> Result<(), KernelError>
             .map_err(KernelError::Dispatch)?
             .pixels,
     );
-    ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
+    ctx.kernel
+        .display_sync
+        .mark_pushed(ctx.kernel.framebuffer.frame_counter);
     ctx.kernel.fb_mapped = true;
     Ok(())
 }
 
 fn gx_open_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.gx_suspended = false;
-    ctx.kernel.gx_explicit_present = false;
+    ctx.kernel.display_sync.reset_display();
     ensure_fb_mapped(ctx)?;
     if ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN {
         ctx.kernel.controls.direct_surface_hwnd = ctx.arg_u32(0)?;
@@ -182,10 +183,9 @@ fn gx_open_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 }
 
 fn gx_close_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.gx_draw_active = false;
+    ctx.kernel.display_sync.end_draw();
     ctx.kernel.framebuffer.presentation_stats.reset();
-    ctx.kernel.gx_suspended = false;
-    ctx.kernel.gx_explicit_present = false;
+    ctx.kernel.display_sync.reset_display();
     ctx.kernel.controls.direct_surface_hwnd = 0;
     ctx.kernel.gdi.shell_menus.gx_fullscreen = false;
     Ok(DispatchOutcome::ReturnedR0(1))
@@ -264,7 +264,7 @@ fn merge_fullscreen_window_backing(ctx: &mut CallCtx<'_>) -> Result<bool, Kernel
 }
 
 fn gx_begin_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if ctx.kernel.gx_suspended {
+    if ctx.kernel.display_sync.suspended() {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     ensure_fb_mapped(ctx)?;
@@ -280,7 +280,7 @@ fn gx_begin_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     // here means somebody else dirtied the host fb and we have to
     // re-prime the guest mapping.
     if merged_gdi
-        || ctx.kernel.framebuffer.frame_counter != ctx.kernel.gx_last_pushed_counter
+        || ctx.kernel.framebuffer.frame_counter != ctx.kernel.display_sync.pushed_revision()
             && !ctx
                 .kernel
                 .framebuffer
@@ -322,10 +322,13 @@ fn gx_begin_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
                 .map_err(KernelError::Dispatch)?
                 .pixels,
         );
-        ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
+        ctx.kernel
+            .display_sync
+            .mark_pushed(ctx.kernel.framebuffer.frame_counter);
     }
-    ctx.kernel.gx_draw_active = true;
-    ctx.kernel.gx_draw_thread = ctx.kernel.current_thread;
+    ctx.kernel
+        .display_sync
+        .begin_draw(ctx.kernel.current_thread);
     let origin = if pocket_kernel::gapi_uses_columns(ctx.kernel) {
         SYNTHETIC_FB_BASE + ctx.kernel.framebuffer.height.saturating_sub(1) * 2
     } else {
@@ -336,7 +339,7 @@ fn gx_begin_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
 }
 
 fn gx_end_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if ctx.kernel.gx_suspended {
+    if ctx.kernel.display_sync.suspended() {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if !ctx.kernel.fb_mapped {
@@ -350,7 +353,7 @@ fn gx_end_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         .is_some_and(|frame| frame.message == 0x000f);
     if repaint {
         readback_framebuffer(ctx)?;
-        ctx.kernel.gx_draw_active = false;
+        ctx.kernel.display_sync.end_draw();
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
     // GXEndDraw presents to the same modeled LCD as DirectDraw and EGL.
@@ -366,8 +369,7 @@ fn gx_end_draw(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     ctx.kernel.framebuffer.presentation_stats.record_present();
     // Explicit presentation takes precedence over the retained-pointer bulk-copy
     // fallback. A whole-screen background copy need not be the finished frame.
-    ctx.kernel.gx_explicit_present = true;
-    ctx.kernel.gx_draw_active = false;
+    ctx.kernel.display_sync.publish_draw();
     ctx.kernel.framebuffer.directdraw.last_present = Some(std::time::Instant::now());
     Ok(DispatchOutcome::ReturnedR0(1))
 }
@@ -403,11 +405,11 @@ fn retained_primary(ctx: &mut CallCtx<'_>) -> bool {
 pub(crate) fn publish_held_framebuffer(
     ctx: &mut CallCtx<'_>,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
-    if ctx.kernel.gx_suspended || !ctx.kernel.fb_mapped {
+    if ctx.kernel.display_sync.suspended() || !ctx.kernel.fb_mapped {
         return Ok(None);
     }
-    let held = if ctx.kernel.gx_draw_active {
-        ctx.kernel.gx_draw_thread == ctx.kernel.current_thread
+    let held = if ctx.kernel.display_sync.drawing() {
+        ctx.kernel.display_sync.owner() == ctx.kernel.current_thread
     } else {
         retained_primary(ctx)
     };
@@ -494,7 +496,7 @@ pub(crate) fn read_guest_framebuffer(ctx: &mut CallCtx<'_>) -> Result<(), Kernel
 }
 
 fn publish_readback(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
-    ctx.kernel.pending_gapi_copy = false;
+    ctx.kernel.display_sync.discard_copy();
     let signature = sample_signature(
         &ctx.kernel.gx_readback_scratch,
         ctx.kernel.framebuffer.stride_bytes() as usize,
@@ -514,8 +516,9 @@ fn publish_readback(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
             .pixels
             .copy_from_slice(&ctx.kernel.gx_readback_scratch);
         ctx.kernel.framebuffer.mark_dirty();
-        ctx.kernel.gx_guest_signature = Some(signature);
-        ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
+        ctx.kernel
+            .display_sync
+            .readback(signature, ctx.kernel.framebuffer.frame_counter);
     }
     Ok(())
 }
@@ -532,22 +535,22 @@ fn sample_signature(bytes: &[u8], stride_bytes: usize) -> u64 {
 }
 
 fn gx_suspend(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.gx_suspended = true;
+    ctx.kernel.display_sync.suspend();
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 fn gx_resume(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.gx_suspended = false;
+    ctx.kernel.display_sync.resume();
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 fn gx_open_input(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.gx_input_open = true;
+    ctx.kernel.display_sync.open_input();
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
 fn gx_close_input(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.gx_input_open = false;
+    ctx.kernel.display_sync.close_input();
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -655,7 +658,7 @@ pub(crate) mod tests {
             .unwrap();
         let mut kernel = fresh_kernel();
         // No executable-name recognition: this works for any guest.
-        kernel.gapi_column_major = true;
+        kernel.display_sync.use_columns(true);
         kernel.framebuffer =
             pocket_kernel::framebuffer::deferred::DeferredFramebuffer::new(Framebuffer::new(3, 2))
                 .unwrap();
@@ -829,7 +832,10 @@ pub(crate) mod tests {
         gx_open_display(&mut ctx).unwrap();
         gx_begin_draw(&mut ctx).unwrap();
         // A title may switch from explicit menu frames to a retained pointer.
-        ctx.kernel.gx_explicit_present = true;
+        gx_end_draw(&mut ctx).unwrap();
+        gx_begin_draw(&mut ctx).unwrap();
+        assert!(ctx.kernel.display_sync.explicit_present());
+        assert!(ctx.kernel.display_sync.drawing());
         ctx.cpu.write_mem(SYNTHETIC_FB_BASE, &[0x1f, 0xf8]).unwrap();
         let before = ctx.kernel.framebuffer.cpu().unwrap().pixels.clone();
         ctx.kernel.current_thread = 1;
@@ -841,14 +847,14 @@ pub(crate) mod tests {
             &ctx.kernel.framebuffer.cpu().unwrap().pixels[..2],
             &[0x1f, 0xf8]
         );
-        assert!(ctx.kernel.gx_draw_active);
+        assert!(ctx.kernel.display_sync.drawing());
         ctx.cpu.write_mem(SYNTHETIC_FB_BASE, &[0x00, 0x07]).unwrap();
         assert_eq!(publish_held_framebuffer(&mut ctx).unwrap(), None);
         assert_eq!(
             &ctx.kernel.framebuffer.cpu().unwrap().pixels[..2],
             &[0x00, 0x07]
         );
-        assert!(ctx.kernel.gx_draw_active);
+        assert!(ctx.kernel.display_sync.drawing());
     }
 
     #[test]
@@ -898,7 +904,7 @@ pub(crate) mod tests {
         assert_eq!(publish_held_framebuffer(&mut ctx).unwrap(), None);
         assert_eq!(ctx.kernel.framebuffer.directdraw.last_present, last);
         assert!(ctx.kernel.framebuffer.directdraw.pending.is_empty());
-        assert!(ctx.kernel.gx_draw_active);
+        assert!(ctx.kernel.display_sync.drawing());
     }
 
     #[test]
@@ -945,7 +951,7 @@ pub(crate) mod tests {
                 DispatchOutcome::ReturnedR0(SYNTHETIC_FB_BASE)
             );
         }
-        assert!(kernel.gx_draw_active);
+        assert!(kernel.display_sync.drawing());
         // Guest writes a magenta pixel at (0,0): RGB565 0xF81F (LE: 1F F8).
         cpu.write_mem(SYNTHETIC_FB_BASE, &[0x1f, 0xf8]).unwrap();
         // Set sp to a sane value so arg_u32 doesn't trip.
@@ -960,7 +966,7 @@ pub(crate) mod tests {
             pre_counter = c.kernel.framebuffer.frame_counter;
             assert_eq!(gx_end_draw(&mut c).unwrap(), DispatchOutcome::ReturnedR0(1));
         }
-        assert!(!kernel.gx_draw_active);
+        assert!(!kernel.display_sync.drawing());
         // The host framebuffer must have observed those pixels and
         // bumped its dirty counter.
         assert_eq!(kernel.framebuffer.resident_cpu().unwrap().pixels[0], 0x1f);

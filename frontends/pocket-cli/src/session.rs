@@ -122,7 +122,7 @@ impl ProcessHook {
     fn start_child(&mut self, state: &mut KernelState, request: ProcessLaunch) {
         let result = self.spawn_child(state, &request);
         if let Some(key) = request.call_key {
-            state.process_launch_results.insert(key, result);
+            state.launches.reply(key, result);
         } else if let Ok(handle) = result {
             if let Some(table) = state.object_handles.child(handle) {
                 table.allow_start();
@@ -353,7 +353,8 @@ fn run_child(
         emu.process_mut()
             .context("CE child process is not loaded")?
             .state
-            .process_launch_enabled = true;
+            .launches
+            .enable();
         emu.set_startup_command_line(&request.command_line)?;
         if let Some(path) = &context.trace {
             let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -646,7 +647,7 @@ pub(super) fn run(mut emu: Emulator, mut config: Config) -> Result<()> {
     host.scheduled.pending.extend(events);
     let table = state.object_handles.clone();
     table.defer_process_exit();
-    state.process_launch_enabled = true;
+    state.launches.enable();
     let shared = Arc::new(Shared {
         control: pocket_session::Control::default(),
         environment: pocket_session::ce::Environment::new(config.image.clone()),

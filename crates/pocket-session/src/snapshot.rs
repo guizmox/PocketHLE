@@ -246,11 +246,7 @@ pub fn wait_for_child(
     point: ResumePoint,
 ) {
     host.snapshots().synchronous_launch = false;
-    let restoring = process.state.suspended_process_launch.is_some();
-    if !restoring {
-        process.state.suspended_process_launch = process.state.pending_process_launch.take();
-    }
-    let Some(request) = process.state.suspended_process_launch.clone() else {
+    let Some((request, restoring)) = process.state.launches.claim_foreground() else {
         return;
     };
     let control = host.control();
@@ -348,7 +344,7 @@ pub fn wait_for_child(
     }
     if let Some(code) = table.exit_code(child_pid, None) {
         crate::launch::child::signal_exit(state, &request, code);
-        state.suspended_process_launch = None;
+        state.launches.finish_foreground();
         let current = control.foreground.load(Ordering::Acquire);
         if current == child_pid || !table.is_active(current) {
             let _ = control.foreground.compare_exchange(

@@ -163,7 +163,7 @@ impl DueFrame<'_> {
         if matches!(display, Display::Android { .. }) {
             self.commit(!black);
         }
-        if !state.gx_explicit_present && changed {
+        if !state.display_sync.explicit_present() && changed {
             state.framebuffer.observe_ips();
         }
         let presentation = state

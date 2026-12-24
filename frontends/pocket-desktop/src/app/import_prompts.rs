@@ -5,7 +5,7 @@ impl PocketLauncher {
         if let Some(advice) = self.library.get(id).and_then(|game| {
             pocket_library::gpu_profile::ImportAdvice::for_game(game, self.library.root())
         }) {
-            self.imports.options.push_back((id.to_owned(), advice));
+            self.imports.offer_options(id.to_owned(), advice);
             true
         } else {
             false
@@ -16,11 +16,11 @@ impl PocketLauncher {
         if self.screen != Screen::Library || self.rename_draft.is_some() {
             return false;
         }
-        let Some((id, advice)) = self.imports.options.front() else {
+        let Some((id, advice)) = self.imports.options() else {
             return false;
         };
         let Some(game) = self.library.get(id) else {
-            self.imports.options.pop_front();
+            self.imports.dismiss_options();
             ctx.request_repaint();
             return false;
         };
@@ -102,7 +102,7 @@ impl PocketLauncher {
                 self.screen = Screen::GameSettings;
             }
             ctx.data_mut(|data| data.remove::<Draft>(draft_id));
-            self.imports.options.pop_front();
+            self.imports.dismiss_options();
             ctx.request_repaint();
         } else {
             ctx.data_mut(|data| data.insert_temp(draft_id, (screen, profile, error)));
@@ -112,7 +112,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn ui_demo_import(&mut self, ctx: &egui::Context) {
-        let Some((id, name)) = self.imports.demo.clone() else {
+        let Some((id, name)) = self.imports.demo().cloned() else {
             return;
         };
         let actions = std::mem::take(&mut self.deck_library_actions);
@@ -136,10 +136,10 @@ impl PocketLauncher {
                 ).clicked();
             });
         if keep {
-            self.imports.demo = None;
+            self.imports.dismiss_demo();
             self.rename_draft = Some((id, name, true));
         } else if split {
-            self.imports.demo = None;
+            self.imports.dismiss_demo();
             self.library_busy = true;
             self.status = "Separating demo card games…".into();
             let profile = self.library.profile();
@@ -155,21 +155,13 @@ impl PocketLauncher {
     }
 
     pub(super) fn queue_import_names(&mut self, entries: &[GameEntry]) {
-        self.imports.names.extend(
-            entries
-                .iter()
-                .map(|entry| (entry.id.clone(), entry.display_name.clone())),
-        );
+        self.imports.queue_names(entries);
         self.advance_import_name();
     }
 
     pub(super) fn advance_import_name(&mut self) {
         if self.rename_draft.is_none() {
-            self.rename_draft = self
-                .imports
-                .names
-                .pop_front()
-                .map(|(id, name)| (id, name, true));
+            self.rename_draft = self.imports.next_name();
         }
     }
 

@@ -511,7 +511,9 @@ impl Renderer {
                 &ctx.kernel.framebuffer.cpu().map_err(error)?.pixels,
             )?;
         }
-        ctx.kernel.gx_last_pushed_counter = ctx.kernel.framebuffer.frame_counter;
+        ctx.kernel
+            .display_sync
+            .mark_pushed(ctx.kernel.framebuffer.frame_counter);
         ctx.kernel.framebuffer.directdraw.last_present = Some(std::time::Instant::now());
         ctx.kernel.framebuffer.presentation_stats.record_present();
         Ok(())

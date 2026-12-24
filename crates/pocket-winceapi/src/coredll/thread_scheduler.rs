@@ -655,7 +655,7 @@ fn poll_worker(
     // bounded scheduling points even when no waveOut API is called afterwards.
     refresh_wave_loops(ctx)?;
     if ctx.kernel.wave_out.function_frame.is_some()
-        || ctx.kernel.create_frame.is_some()
+        || ctx.kernel.creation.frame().is_some()
         || !ctx.kernel.vector_iter_stack.is_empty()
         || !ctx.kernel.qsort_frames.is_empty()
         || !ctx.kernel.module_attach_frames.is_empty()
@@ -807,8 +807,8 @@ pub(crate) fn sleep(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     let ms = ctx.arg_u32(0)?;
     if ms != 0
         && (ctx.kernel.current_thread == 0
-            || (ctx.kernel.gx_draw_active
-                && ctx.kernel.gx_draw_thread == ctx.kernel.current_thread))
+            || (ctx.kernel.display_sync.drawing()
+                && ctx.kernel.display_sync.owner() == ctx.kernel.current_thread))
     {
         let key = (
             ctx.kernel.current_thread,

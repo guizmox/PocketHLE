@@ -31,7 +31,7 @@ impl KernelSnapshot {
         if self.crt_stream_eof.iter().any(|&h| !state.vfs.is_open(h)) {
             return Err("invalid saved CRT EOF stream".into());
         }
-        state.crt_stream_eof = self.crt_stream_eof;
+        state.stream_flags.eof = self.crt_stream_eof;
         self.cedb.restore(&mut state.cedb, &mut state.vfs)?;
         self.typed_cedb
             .restore(&mut state.cedb.generic, &mut state.vfs)?;
@@ -112,7 +112,7 @@ impl KernelSnapshot {
             next: self.next_device_notification,
         };
         state.module_path = self.module_path;
-        state.process_launch_enabled = self.process_launch_enabled;
+        state.launches.enabled = self.process_launch_enabled;
         self.family.install(state)?;
         move_fields!(self => state;
             command_line_cache, command_line, next_process_id, random_seed, resources,
@@ -125,23 +125,34 @@ impl KernelSnapshot {
         state
             .object_handles
             .set_process_version(state.image_metadata.process_version)?;
+        state.creation = crate::WindowCreation {
+            frame: self.create_frame,
+            hwnd: self.create_frame_hwnd,
+            stack: self.create_frame_stack,
+            scratch: self.window_create_scratch,
+            stage: self.create_stage,
+        };
+        // A cold host has no outstanding upload, even if the guest was drawing.
+        state.display_sync = crate::DisplaySync {
+            pending_copy: false,
+            direct_frames: self.direct_fb_frames,
+            column_major: self.gapi_column_major,
+            pushed_revision: self.gx_last_pushed_counter,
+            drawing: self.gx_draw_active,
+            suspended: self.gx_suspended,
+            input_open: self.gx_input_open,
+            owner: self.gx_draw_thread,
+            explicit_present: self.gx_explicit_present,
+            signature: self.gx_guest_signature,
+        };
         move_fields!(self => state;
-            fb_mapped, guest_fb_pitch, direct_fb_frames,
-        );
-        // A cold frontend publishes the captured CPU image before observing
-        // subsequent guest writes. Pending host upload work is not guest state.
-        state.pending_gapi_copy = false;
-        move_fields!(self => state;
-            gapi_column_major, gx_last_pushed_counter, gx_suspended, gx_input_open, all_keys,
-            hardware_keyboard_disabled, gx_draw_active, gx_draw_thread, gx_explicit_present,
-            gx_guest_signature, gles_strings, wnd_proc, window_class_procs, window_background,
+            fb_mapped, guest_fb_pitch, all_keys, hardware_keyboard_disabled, gles_strings, wnd_proc, window_class_procs, window_background,
             window_background_erase_pending, pending_create, pending_startup,
             window_procs, window_userdata, window_classes, window_titles,
             window_class_controls, control_class_prototypes, window_styles, window_parents,
             window_threads, window_input_contexts, input_contexts, paint_regions, window_rects,
             window_dcs, window_visibility, window_user_data, synthetic_create_sent,
-            synthetic_size_sent, create_frame, create_frame_hwnd, create_frame_stack,
-            window_create_scratch, create_stage, active_window,
+            synthetic_size_sent, active_window,
             window_ids, scroll_info,
         );
         migrate_window_adapters(
@@ -331,20 +342,21 @@ fn restore_toolbars(
 impl ProcessFamily {
     fn install(self, state: &mut KernelState) -> Result<(), String> {
         state.child_processes = self.children;
-        state.pending_process_launch = self.pending;
-        state.suspended_process_launch = self.suspended;
+        state.launches.pending = self.pending;
+        state.launches.suspended = self.suspended;
         for request in state
-            .pending_process_launch
+            .launches
+            .pending
             .iter_mut()
-            .chain(state.suspended_process_launch.iter_mut())
+            .chain(state.launches.suspended.iter_mut())
         {
             request.executable = state
                 .vfs
                 .resolve(&request.guest_path)
                 .ok_or("saved pending process executable is missing")?;
         }
-        state.scheduled_process_launches = self.scheduled;
-        state.process_launch_results = self.results;
+        state.launches.scheduled = self.scheduled;
+        state.launches.replies = self.results;
         Ok(())
     }
 }

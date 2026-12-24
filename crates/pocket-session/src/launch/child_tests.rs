@@ -46,13 +46,13 @@ fn scheduled_launch_releases_child_but_create_process_waits_for_guest_commit() {
     publish_launch(&mut state, &req, Ok(req.process_handle));
     assert!(!table.start_allowed());
     assert_eq!(
-        state.process_launch_results.remove(&req.call_key.unwrap()),
+        state.launches.take_reply(&req.call_key.unwrap()),
         Some(Ok(req.process_handle))
     );
     req.call_key = None;
     publish_launch(&mut state, &req, Ok(req.process_handle));
     assert!(table.start_allowed());
-    assert!(state.process_launch_results.is_empty());
+    assert!(state.launches.replies().is_empty());
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn invalid_handle_returns_access_denied_without_starting_worker() {
     let key = req.call_key.unwrap();
     let mut host = Host::default();
     dispatch(&mut host, &mut state, req, 1, Arc::new(AtomicU32::new(1)));
-    assert_eq!(state.process_launch_results[&key], Err(5));
+    assert_eq!(state.launches.replies()[&key], Err(5));
     assert!(host.jobs.is_empty());
     assert_eq!(host.resets, 0);
 }
@@ -225,7 +225,7 @@ fn synchronous_checkpoint_preserves_the_request_until_consumed() {
     let (mut req, _) = request(&mut state);
     req.concurrent = false;
     let handle = req.process_handle;
-    state.pending_process_launch = Some(req);
+    state.launches.enqueue(req);
     let (mut launched, mut deferred) = (false, false);
     assert!(take_pending(&mut state, &mut launched, Some(&mut deferred)).is_none());
     assert!(launched && deferred);
@@ -242,7 +242,7 @@ fn concurrent_requests_and_inline_fallback_are_dispatched_once() {
         let mut state = fresh_kernel();
         let (mut req, _) = request(&mut state);
         req.concurrent = concurrent;
-        state.pending_process_launch = Some(req);
+        state.launches.enqueue(req);
         let (mut launched, mut deferred) = (false, false);
         let flag = concurrent.then_some(&mut deferred);
         let ready = take_pending(&mut state, &mut launched, flag).unwrap();
