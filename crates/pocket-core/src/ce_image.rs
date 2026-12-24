@@ -233,7 +233,22 @@ impl WindowsCeImage {
                     rom_data_start = Some(rom_data_start.map_or(start, |old: u32| old.min(start)));
                 }
             }
-            if [
+            if matches!(name.as_str(), "ws2.dll" | "btd.dll") {
+                // Optional drivers must not prevent boot. Never fill gaps in a
+                // shifted table with unrelated ordinals from another SDK.
+                match read(&path)
+                    .and_then(|bytes| pocket_pe::export_ordinals(&bytes).map_err(Into::into))
+                {
+                    Ok(names) => {
+                        if !names.is_empty()
+                            && !pocket_winceapi::ordinals::matches_bundled(&name, &names)
+                        {
+                            ordinals.insert(name, names);
+                        }
+                    }
+                    Err(error) => log::warn!("Skipping CE exports {}: {error}", path.display()),
+                }
+            } else if [
                 "coredll.dll",
                 "commctrl.dll",
                 "aygshell.dll",
@@ -558,6 +573,23 @@ mod tests {
         assert!(old.delete_value(home, "StartPage"));
         image.complete_application_defaults(&mut old).unwrap();
         assert!(old.value(home, "StartPage").is_none());
+    }
+
+    #[test]
+    fn damaged_optional_drivers_do_not_block_image_loading() {
+        let root = tempfile::tempdir().unwrap();
+        let windows = root.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        let pe = include_bytes!("../../pocket-winceapi/tests/data/gles-export-metadata.pe");
+        std::fs::write(windows.join("coredll.dll"), pe).unwrap();
+        std::fs::write(windows.join("Ws2.DLL"), b"broken").unwrap();
+        std::fs::File::create(windows.join("btd.dll"))
+            .unwrap()
+            .set_len(MAX_METADATA + 1)
+            .unwrap();
+        let image = WindowsCeImage::load(root.path(), (6, 0, 0)).unwrap();
+        assert_eq!(image.ordinals.len(), 1);
+        assert!(image.ordinals.contains_key("coredll.dll"));
     }
 
     #[test]

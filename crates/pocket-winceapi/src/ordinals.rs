@@ -1,16 +1,7 @@
-//! Ordinal → name resolution for system DLLs that export by ordinal.
-//!
-//! On Pocket PC 2002 / 2003 / Windows Mobile 5/6, `coredll.dll` and
-//! `aygshell.dll` export every public function as both a name and an
-//! ordinal but the SDK link libraries strip the names by default to
-//! save space, so applications import by ordinal. To make logs
-//! readable we keep an ordinal table per DLL keyed by lowercase DLL
-//! name and ordinal.
-//!
-//! The default tables are loaded from JSON files in `data/`. They are
-//! deliberately incomplete — they cover the subset of APIs encountered
-//! while bringing up the JumpyBall test ROM, plus a few neighbours.
-//! Submit additions via PR.
+//! Bundled ordinal defaults for standalone applications and system DLLs.
+//! An SDK import can omit the name, and a different DLL build can reuse
+//! the same number for another symbol. CE image overrides take precedence
+//! at load and dispatch time. A name alone does not imply HLE support.
 
 use std::collections::HashMap;
 
@@ -93,6 +84,11 @@ pub fn lookup_for_arch(dll: &str, ordinal: u16, arch: pocket_cpu::Arch) -> Optio
         }
     }
     lookup(dll, ordinal)
+}
+
+/// Avoid installing a redundant image override for an identical SDK table.
+pub fn matches_bundled(dll: &str, names: &HashMap<u16, String>) -> bool {
+    ORDINAL_TABLES.get(&dll.to_ascii_lowercase()) == Some(names)
 }
 
 /// Number of ordinal entries for `dll` — used by tests.

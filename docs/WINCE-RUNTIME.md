@@ -101,6 +101,14 @@ including supported forwarders. The resolver rejects repeated forwarder targets
 and bounds each chain. ARM EXE imports into native DLL data bind and attach before
 entry; function-only imports retain lazy dispatch.
 
+For `ws2.dll` and `btd.dll`, a nonempty named export table that differs from
+the bundled SDK table replaces it as a whole. Missing, unreadable or empty
+tables leave the defaults in place. Never fill gaps from another SDK.
+With a WS2 override, the virtual module publishes only registered socket APIs
+and their image aliases. Static imports cannot add unsupported exports.
+Bluetooth driver code still binds natively, independently of `btdrt.dll`
+discovery hooks. Export metadata alone adds no Bluetooth functionality.
+
 `LoadedModule.dependencies` stores native edges. The refcount counts explicit
 loads, so an import-only module starts at zero and a later explicit load adds
 one. FreeLibrary collects modules unreachable from explicit or main-image roots,

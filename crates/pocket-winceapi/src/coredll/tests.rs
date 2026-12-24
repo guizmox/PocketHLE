@@ -5124,6 +5124,37 @@ fn native_import_binds_function_and_data_iat_as_one_runtime() {
 }
 
 #[test]
+fn image_socket_lookup_is_scoped_for_both_get_proc_address_variants() {
+    use crate::bluetooth::tests::{call, setup};
+    use pocket_kernel::{OLE32_MODULE_HANDLE, WS2_MODULE_HANDLE};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    kernel
+        .gles_local_ordinals
+        .insert("ws2.dll".into(), [(71, "listen".into())].into());
+    kernel
+        .dynamic_exports
+        .insert(WS2_MODULE_HANDLE, [("#71".into(), 0x70001000)].into());
+    kernel
+        .dynamic_exports
+        .insert(OLE32_MODULE_HANDLE, [("#11".into(), 0x70002000)].into());
+    for api in ["GetProcAddressA", "GetProcAddressW"] {
+        for (ordinal, expected) in [(71, 0x70001000), (11, 0)] {
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut kernel,
+                    &mut dispatcher,
+                    "coredll.dll",
+                    api,
+                    &[WS2_MODULE_HANDLE, ordinal]
+                ),
+                DispatchOutcome::ReturnedR0(expected)
+            );
+        }
+    }
+}
+
+#[test]
 fn runtime_module_attach_restores_caller_and_scopes_exports() {
     for success in [false, true] {
         let mut cpu = StubCpu::new();

@@ -33,7 +33,7 @@ PocketHLE-Reborn can currently:
 * run Explorer and native applications from [extracted ARM Windows CE
   2.11, 3, 4, 5 and 6 filesystems](docs/WINDOWS-CE.md), using supported DLLs
   from the image;
-* provide ordinal-to-name resolution for `coredll.dll` and `aygshell.dll`;
+* resolve ordinal imports using bundled tables and [CE image exports](docs/WINCE-RUNTIME.md);
 * emulate core windowing, GDI, GAPI, registry, filesystem, timing, input and audio paths;
 * present GDI and GAPI software framebuffers, use host OpenGL by default for GLES 1.x with a PocketHLE-Reborn software fallback, and use host OpenGL for GLES 2.0;
 * keep supported OpenGL ES frames on the GPU from rendering through desktop presentation, avoiding CPU pixel readback and re-upload;

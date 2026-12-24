@@ -61,8 +61,10 @@ the app to run. Add/Replace Data performs file import, with no installer
 execution.
 
 Device snapshots include supported state from child processes and are
-checked against the image and device profile. Use library backup for
-persistent device files. [Snapshot behavior](SNAPSHOTS.md)
+checked against the image and device profile. If the saved `ws2.dll` or
+`btd.dll` ordinal mappings differ, start the image normally and create a
+new snapshot. Use library backup for persistent device files.
+[Snapshot behavior](SNAPSHOTS.md)
 
 ## CLI
 

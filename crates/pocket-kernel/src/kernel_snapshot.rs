@@ -743,6 +743,18 @@ impl KernelSnapshot {
     pub fn omit_device_wait_objects(&mut self) {
         self.schedule.omit_device_objects();
     }
+    /// Check saved thunk bindings before replacing the running CPU.
+    pub fn validate_driver_ordinals(&self, state: &KernelState) -> Result<(), String> {
+        for dll in ["ws2.dll", "btd.dll"] {
+            if self.gles_local_ordinals.get(dll) != state.gles_local_ordinals.get(dll) {
+                return Err(format!(
+                    "Snapshot uses different {dll} ordinals. Restart the CE image."
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_device_process(&self) -> bool {
         self.handles.is_device_process()
     }

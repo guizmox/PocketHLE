@@ -307,14 +307,12 @@ Unresolved lookups fall back to `ignored_dll` → `ignored_dll_stub`.
 `IGNORED_DLLS` in `crates/pocket-winceapi/src/lib.rs` currently holds only the `fmodce` prefix, with a
 `FSOUND_GetVersion` → `0x4070_0000` override so version checks pass.
 
-WinCE `coredll`, `aygshell` and the GLES libraries are frequently imported
-**by ordinal**, with no name in the import directory at all. The ordinal →
-name tables are JSON data files, not code:
-`crates/pocket-winceapi/data/coredll-ordinals.json`,
-`aygshell-ordinals.json`, and `crates/pocket-gles/data/`
-`libgles_cl-ordinals.json` / `libgles_cm-ordinals.json`. A game whose
-imports all show as `ord NNN` in the trace is missing an entry here, not a
-handler.
+WinCE applications often import **by ordinal**. Check the effective DLL
+table before adding a handler. Standalone defaults live in
+`crates/pocket-winceapi/data/` and `crates/pocket-gles/data/`.
+CE images supply selected system tables through `WindowsCeImage::load`.
+GLES companion tables are local to the importer. An unresolved ordinal
+can indicate an unnamed export or a gap in the selected table.
 
 One module per emulated DLL in `crates/pocket-winceapi/src/`: `aygshell`,
 `commctrl`, `coredll`, `ddraw`, `dlgtemplate`, `game_dlls`, `gles`, `gx`,

@@ -271,6 +271,22 @@ impl Emulator {
             use sha2::{Digest as _, Sha256};
             process.executable_fingerprint = Some(Sha256::digest(&raw).into());
         }
+        // Static IAT thunks also seed GetProcAddress. For image-specific WS2,
+        // only publish the dispatcher's dynamic entries, never unresolved imports.
+        if gles_tables.contains_key("ws2.dll") {
+            if let Some(exports) = process
+                .state
+                .dynamic_exports
+                .get_mut(&pocket_kernel::WS2_MODULE_HANDLE)
+            {
+                exports.retain(|_, va| {
+                    process
+                        .thunk_by_va
+                        .get(va)
+                        .is_some_and(|&index| process.thunks[index].iat_va == 0)
+                });
+            }
+        }
         process.state.gles_local_ordinals = gles_tables;
         if let Some(ce) = &self.ce_image {
             ce.configure_process(&mut process.state)?;

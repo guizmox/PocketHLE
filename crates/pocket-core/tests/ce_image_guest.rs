@@ -137,6 +137,43 @@ impl FrameHook for Boot {
     }
 }
 #[test]
+#[ignore = "Requires extracted CE4 and CE6 ROMs under POCKETHLE_TEST_IMAGES"]
+fn image_socket_and_bluetooth_ordinals() -> anyhow::Result<()> {
+    let base = PathBuf::from(std::env::var("POCKETHLE_TEST_IMAGES")?);
+    let sdk = WindowsCeImage::load(&base.join("ce4"), (4, 20, 0))?;
+    for dll in ["ws2.dll", "btd.dll"] {
+        assert!(!sdk.ordinals.contains_key(dll));
+    }
+    let root = base.join("ce6").canonicalize()?;
+    let image = WindowsCeImage::load(&root, (6, 0, 0))?;
+    let ws = &image.ordinals["ws2.dll"];
+    assert_eq!(ws[&71], "listen");
+    assert_eq!(ws[&74], "recv");
+    let bt = &image.ordinals["btd.dll"];
+    assert_eq!(bt[&27], "BthAuthenticate");
+    assert_eq!(bt[&29], "COM_Close");
+    let mut emu = Emulator::with_unicorn_cpu()?;
+    emu.set_windows_ce_image(Arc::new(image))?;
+    // This executable statically imports WSAControl, which is not an HLE export.
+    emu.load_pe(root.join("Windows/ipconfig.exe"))?;
+    let exports = &emu.process().unwrap().state.dynamic_exports[&pocket_kernel::WS2_MODULE_HANDLE];
+    for name in ["listen", "#71", "ord:74", "recv", "#82"] {
+        assert!(exports.contains_key(name), "{name}");
+    }
+    for name in [
+        "WSAControl",
+        "#11",
+        "WSANSPIoctl",
+        "#26",
+        "in6addr_any",
+        "#66",
+    ] {
+        assert!(!exports.contains_key(name), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires an original extracted ARM CE6 filesystem in POCKETHLE_CE_IMAGE"]
 fn original_explorer_starts_with_a_fresh_device() -> anyhow::Result<()> {
     let root = PathBuf::from(std::env::var("POCKETHLE_CE_IMAGE")?);

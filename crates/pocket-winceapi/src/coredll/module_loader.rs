@@ -1752,11 +1752,15 @@ pub(super) fn get_proc_address_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 }
 
 pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str) -> u32 {
-    if ctx
-        .kernel
-        .modules
-        .iter()
-        .any(|loaded| loaded.handle == module)
+    // Image WS2 ordinals and native exports are module-local. In particular,
+    // a missing ordinal must not resolve to an unrelated OLE32 export.
+    if (module == pocket_kernel::WS2_MODULE_HANDLE
+        && ctx.kernel.gles_local_ordinals.contains_key("ws2.dll"))
+        || ctx
+            .kernel
+            .modules
+            .iter()
+            .any(|loaded| loaded.handle == module)
     {
         return ctx
             .kernel

@@ -458,6 +458,11 @@ impl Emulator {
             "cannot restore over an active outbound SMS"
         );
 
+        saved
+            .kernel
+            .validate_driver_ordinals(&process.state)
+            .map_err(anyhow::Error::msg)?;
+
         // Release resident bootstrap image pages before charging the restored
         // image and heap to the configured guest RAM pool.
         self.cpu = Box::new(StubCpu::new());
@@ -2527,6 +2532,23 @@ pub(crate) mod tests {
 
         drop(checkpoint);
         drop(source);
+
+        for dll in ["ws2.dll", "btd.dll"] {
+            let mut other = fixture(3);
+            other.cpu.write_reg(ArmReg::R0, 42).unwrap();
+            other
+                .process_mut()
+                .unwrap()
+                .state
+                .gles_local_ordinals
+                .insert(dll.into(), Default::default());
+            let err = other
+                .restore_snapshot(SessionSnapshot::read(file.as_slice()).unwrap())
+                .err()
+                .unwrap();
+            assert!(err.to_string().contains(dll));
+            assert_eq!(other.cpu.read_reg(ArmReg::R0).unwrap(), 42);
+        }
 
         let mut different = fixture(7);
         let mismatch = different.restore_snapshot(SessionSnapshot::read(file.as_slice()).unwrap());

@@ -642,6 +642,13 @@ impl Dispatcher for WinCeDispatcher {
             .collect();
         if let Some(table) = self.system_ordinals.get(&dll_key) {
             for (&ordinal, name) in table {
+                // The virtual socket module only exposes callable HLE APIs.
+                // PE names also include data and unimplemented providers.
+                if dll_key == "ws2.dll"
+                    && !self.by_name.contains_key(&(dll_key.clone(), name.clone()))
+                {
+                    continue;
+                }
                 names.extend([
                     name.clone(),
                     format!("ord:{ordinal}"),
@@ -1118,6 +1125,31 @@ mod tests {
         let names = dispatcher.dynamic_names("coredll.dll");
         assert!(names.contains(&"ord:32766".into()));
         assert!(!names.contains(&"ord:4095".into()));
+    }
+
+    #[test]
+    fn shifted_socket_exports_do_not_publish_data_or_stale_aliases() {
+        let mut d = WinCeDispatcher::capability_registry();
+        let ordinal = ImportBinding::Ordinal;
+        assert!(d.supports_import("ws2.dll", &ordinal(52)));
+        d.set_system_ordinals(std::sync::Arc::new(HashMap::from([(
+            "ws2.dll".into(),
+            HashMap::from([(55, "gethostname".into()), (66, "in6addr_any".into())]),
+        )])));
+        let names = d.dynamic_names("WS2.DLL");
+        for number in [52, 55, 66] {
+            let supported = number == 55;
+            assert_eq!(d.supports_import("ws2.dll", &ordinal(number)), supported);
+            for alias in [format!("#{number}"), format!("ord:{number}")] {
+                assert_eq!(names.contains(&alias), supported);
+                assert_eq!(
+                    d.supports_import("ws2.dll", &ImportBinding::Name(alias)),
+                    supported
+                );
+            }
+        }
+        assert!(names.contains(&"gethostname".into()));
+        assert!(!names.contains(&"in6addr_any".into()));
     }
 
     #[test]
