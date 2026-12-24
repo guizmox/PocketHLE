@@ -3,14 +3,18 @@
 
 use pocket_core::child_jobs::{self, ChildJob};
 use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaStatus};
+#[cfg(test)]
 use pocket_session::pacing::presentation_phase;
-use pocket_session::presentation::{self, Display, FrameHistory, Source};
+use pocket_session::presentation::IMPLICIT_FRAME_INTERVAL;
+use pocket_session::presentation::{self, FrameHistory, FramePoll, Source, Target};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use pocket_core::kernel::{FrameAction, FrameHook, InputEvent, KernelState};
 #[cfg(all(test, feature = "arm-diagnostics"))]
@@ -21,8 +25,6 @@ use pocket_session::launch::{
     release_process, EntryPoint, Frontend, GuestProgram, LaunchError, NativeLaunch, ProcessStartup,
 };
 
-/// Dirty GDI operations have no completed-frame boundary. Bound their snapshots
-/// independently of Unlimited, rather than converting every intermediate blit.
 #[cfg(feature = "unicorn")]
 #[path = "runner/snapshots.rs"]
 mod snapshots;
@@ -31,8 +33,6 @@ use pocket_session::snapshot::resolve_program as resolve_snapshot_program;
 #[cfg(all(test, feature = "unicorn"))]
 #[path = "runner/snapshot_tests.rs"]
 mod snapshot_tests;
-
-const IMPLICIT_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 fn frame_interval(limit: Option<u32>) -> Option<Duration> {
     match limit {
@@ -923,51 +923,34 @@ impl pocket_session::launch::child::ChildHost for RunHook {
 
 impl RunHook {
     fn publish_native(&mut self, state: &mut KernelState, stop_requested: bool) -> FrameAction {
-        if !self.frame_send_failed && self.foreground.load(Ordering::Acquire) == self.pid {
-            if let Some(tx) = &self.frame_tx {
-                let overlay = match state.presentation_overlay_stamp() {
-                    Ok(value) => value,
-                    Err(error) => return presentation::fail(state, &mut self.runtime_error, error),
-                };
-                let completed = state.framebuffer.presentation_stats.completed();
-                let limit = self.frame_interval;
-                if let Some(due) = self.frames.due(
-                    state.framebuffer.frame_counter,
-                    overlay,
-                    completed,
-                    false,
-                    |last, explicit| {
-                        let interval =
-                            limit.or_else(|| (!explicit).then_some(IMPLICIT_FRAME_INTERVAL));
-                        presentation_phase(last, Instant::now(), interval)
-                    },
-                ) {
-                    let shared = Display::Desktop.shared_frame(state, true);
-                    let result =
-                        due.capture(state, Display::Desktop, shared, |source| match source {
-                            Source::Shared(fb, image) => FrameSnapshot::from_shared(fb, image),
-                            Source::Cpu(fb) => {
-                                Ok(FrameSnapshot::fill_from_framebuffer(fb, &mut self.scratch))
-                            }
-                        });
-                    match result {
-                        Ok(Some(mut snapshot)) => {
-                            snapshot.text_input = state.accepts_text_input();
-                            self.frame_send_failed = tx.send(snapshot).is_err();
-                        }
-                        Ok(None) => return presentation::next_action(state, stop_requested, true),
-                        Err(error) => {
-                            log::error!("{error}");
-                            return presentation::fail(state, &mut self.runtime_error, error);
-                        }
-                    }
-                }
-            }
-        }
-        presentation::next_action(
-            state,
+        let Some(tx) = self.frame_tx.as_ref().filter(|_| !self.frame_send_failed) else {
+            return presentation::next_action(
+                state,
+                stop_requested,
+                self.foreground.load(Ordering::Acquire) == self.pid,
+            );
+        };
+        let target = Target::Desktop {
+            interval: self.frame_interval,
+        };
+        FramePoll {
+            history: &mut self.frames,
+            runtime_error: &mut self.runtime_error,
+            foreground: &self.foreground,
+            pid: self.pid,
             stop_requested,
-            self.foreground.load(Ordering::Acquire) == self.pid,
+        }
+        .publish(
+            state,
+            target,
+            |source| match source {
+                Source::Shared(fb, image) => FrameSnapshot::from_shared(fb, image),
+                Source::Cpu(fb) => Ok(FrameSnapshot::fill_from_framebuffer(fb, &mut self.scratch)),
+            },
+            |mut snapshot, state| {
+                snapshot.text_input = state.accepts_text_input();
+                self.frame_send_failed = tx.send(snapshot).is_err();
+            },
         )
     }
 
@@ -1779,69 +1762,9 @@ mod internal_resolution_tests {
 #[cfg(test)]
 mod deferred_read_tests {
     use super::*;
-    use pocket_core::kernel::framebuffer::deferred::{CpuPixelSource, MaterializedPixels};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    #[derive(Debug)]
-    struct Image {
-        reads: AtomicUsize,
-        fail: AtomicBool,
-    }
-    impl CpuPixelSource for Image {
-        fn logical_size(&self) -> (u32, u32) {
-            (3, 2)
-        }
-        fn native_size(&self) -> (u32, u32) {
-            (3, 2)
-        }
-        fn materialize(&self) -> Result<MaterializedPixels, String> {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            if self.fail.load(Ordering::Relaxed) {
-                return Err("test read failure".into());
-            }
-            Ok(MaterializedPixels {
-                logical_size: (3, 2),
-                native_size: (3, 2),
-                rgb565: vec![0, 0xf8, 0, 0xf8, 0, 0xf8, 0, 0xf8, 0, 0xf8, 0, 0xf8],
-                native_rgba: None,
-            })
-        }
-    }
-    fn process() -> pocket_core::kernel::Process {
-        use pocket_core::{
-            cpu::stub::StubCpu,
-            pe::{LoadedImage, LoadedSection},
-        };
-        let mut cpu = StubCpu::new();
-        let image = LoadedImage {
-            source_path: "hook-test".into(),
-            machine: pocket_core::pe::machine::ARM,
-            subsystem: pocket_core::pe::subsystem::WINDOWS_CE_GUI,
-            subsystem_version: (4, 0),
-            ce_entry_thumb: None,
-            image_base: 0x10000,
-            stack_reserve: 0x10000,
-            size_of_image: 0x2000,
-            entry_point: 0x1000,
-            sections: vec![LoadedSection {
-                name: ".text".into(),
-                virtual_address: 0x1000,
-                virtual_size: 0x1000,
-                characteristics: 0x60000020,
-                data: vec![0; 0x1000],
-            }],
-            imports: vec![],
-            exports: Default::default(),
-            resources: vec![],
-            managed_runtime: None,
-        };
-        pocket_core::kernel::Process::map_into(
-            image,
-            &mut cpu,
-            &|_, _| None,
-            &pocket_core::kernel::NullDispatcher,
-        )
-        .unwrap()
-    }
+    type TestHook = RunHook;
+    include!("../../tests/deferred_read.rs");
+
     #[test]
     #[ignore = "requires native UI sharing and an execution thread"]
     fn shutdown_materializes_the_final_gpu_frame_before_closing_ui_source() {
@@ -2097,28 +2020,7 @@ mod deferred_read_tests {
     fn throttled_frames_never_read_gpu_and_due_read_failures_stop_without_stale_pixels() {
         let (tx, rx) = crate::latest_frame::channel();
         let mut hook = RunHook::new(Some(tx), None);
-        let mut process = process();
-        let kernel = &mut process.state;
-        kernel.framebuffer.resize(3, 2);
-        let source = Arc::new(Image {
-            reads: AtomicUsize::new(0),
-            fail: AtomicBool::new(true),
-        });
-        kernel.framebuffer.publish_gpu(source.clone()).unwrap();
-        hook.frames.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
-        assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
-        assert_eq!(source.reads.load(Ordering::Relaxed), 0);
-        assert!(!kernel.framebuffer.cpu_resident());
-        hook.frames.last_emit_at = None;
-        assert!(matches!(hook.on_frame(kernel), FrameAction::Stop));
-        assert!(kernel.should_stop);
-        assert_eq!(source.reads.load(Ordering::Relaxed), 1);
-        assert!(!kernel.framebuffer.cpu_resident());
-        kernel.should_stop = false;
-        source.fail.store(false, Ordering::Relaxed);
-        assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
-        assert_eq!(source.reads.load(Ordering::Relaxed), 2);
-        assert!(kernel.framebuffer.cpu_resident());
+        check_readback(&mut hook);
         assert_eq!(
             &rx.try_recv().unwrap().cpu_rgba().unwrap()[..4],
             &[255, 0, 0, 255]

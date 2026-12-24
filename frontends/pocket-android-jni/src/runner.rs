@@ -29,12 +29,13 @@
 
 use pocket_core::child_jobs::{self, ChildJob};
 use pocket_core::kernel::{memory_division::MemoryDivision, ProcessHandleContext};
-use pocket_session::presentation::{self, Display, FrameHistory, Source};
+use pocket_session::presentation::{self, FrameHistory, FramePoll, Source, Target};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -52,10 +53,13 @@ use pocket_session::launch::{
 #[path = "runner_snapshots.rs"]
 mod snapshots;
 
-const FRAME_PUSH_INTERVAL: Duration = Duration::from_millis(16);
-
+#[cfg(test)]
 fn presentation_phase(last: Option<Instant>, now: Instant) -> Option<Instant> {
-    pocket_session::pacing::presentation_phase(last, now, Some(FRAME_PUSH_INTERVAL))
+    pocket_session::pacing::presentation_phase(
+        last,
+        now,
+        Some(presentation::ANDROID_FRAME_INTERVAL),
+    )
 }
 
 /// Snapshot of the guest framebuffer plus the dimensions Kotlin
@@ -1093,75 +1097,42 @@ impl pocket_session::launch::child::ChildHost for SessionHook {
 
 impl SessionHook {
     fn publish_native(&mut self, kernel: &mut KernelState, stop_requested: bool) -> FrameAction {
-        let overlay = match kernel.presentation_overlay_stamp() {
-            Ok(value) => value,
-            Err(error) => return presentation::fail(kernel, &mut self.runtime_error, error),
-        };
         let bridge = self.state.presentation.as_ref();
-        let refresh = bridge.is_some_and(|p| p.cpu_refresh.load(Ordering::Acquire));
-        if self.foreground.load(Ordering::Acquire) == self.pid {
-            if let Some(due) = self.frames.due(
-                kernel.framebuffer.frame_counter,
-                overlay,
-                0,
-                refresh,
-                |last, _| presentation_phase(last, Instant::now()),
-            ) {
-                // Leave the refresh pending until the frame is actually due.
-                let forced_cpu_refresh =
-                    bridge.is_some_and(|p| p.cpu_refresh.swap(false, Ordering::AcqRel));
-                let export = bridge.is_some_and(|p| p.enabled.load(Ordering::Acquire));
-                let display = Display::Android {
-                    forced_refresh: forced_cpu_refresh,
-                };
-                let shared = display.shared_frame(kernel, export);
-                let is_shared = shared.is_some();
-                if self.last_shared != Some(is_shared) {
-                    log::info!(
-                        "PRESENTATION={} (Android)",
-                        if is_shared {
-                            "GPU_SHARED"
-                        } else {
-                            "CPU_UPLOAD"
-                        }
-                    );
-                    self.last_shared = Some(is_shared);
-                }
-                let result = due.capture(kernel, display, shared, |source| {
-                    Ok(match source {
-                        Source::Shared(fb, image) => {
-                            let size = image.size();
-                            FrameSnapshot {
-                                presentation_stats: fb.presentation_stats.clone(),
-                                width: fb.width,
-                                height: fb.height,
-                                texture_width: size.0,
-                                texture_height: size.1,
-                                rgba: Vec::new(),
-                                rgb565: false,
-                                backlight: fb.backlight_level(),
-                                shared: Some(image),
-                            }
-                        }
-                        Source::Cpu(fb) => {
-                            FrameSnapshot::from_framebuffer_into(fb, &mut self.scratch)
-                        }
-                    })
-                });
-                match result {
-                    Ok(Some(frame)) => push_frame(&self.state, frame),
-                    Ok(None) => return presentation::next_action(kernel, stop_requested, true),
-                    Err(error) => {
-                        log::error!("{error}");
-                        return presentation::fail(kernel, &mut self.runtime_error, error);
-                    }
-                }
-            }
-        }
-        presentation::next_action(
-            kernel,
+        let target = Target::Android {
+            refresh: bridge.map(|p| &p.cpu_refresh),
+            export: bridge.map(|p| p.enabled.as_ref()),
+            last_shared: &mut self.last_shared,
+        };
+        FramePoll {
+            history: &mut self.frames,
+            runtime_error: &mut self.runtime_error,
+            foreground: &self.foreground,
+            pid: self.pid,
             stop_requested,
-            self.foreground.load(Ordering::Acquire) == self.pid,
+        }
+        .publish(
+            kernel,
+            target,
+            |source| {
+                Ok(match source {
+                    Source::Shared(fb, image) => {
+                        let size = image.size();
+                        FrameSnapshot {
+                            presentation_stats: fb.presentation_stats.clone(),
+                            width: fb.width,
+                            height: fb.height,
+                            texture_width: size.0,
+                            texture_height: size.1,
+                            rgba: Vec::new(),
+                            rgb565: false,
+                            backlight: fb.backlight_level(),
+                            shared: Some(image),
+                        }
+                    }
+                    Source::Cpu(fb) => FrameSnapshot::from_framebuffer_into(fb, &mut self.scratch),
+                })
+            },
+            |frame, _| push_frame(&self.state, frame),
         )
     }
 
@@ -1619,69 +1590,9 @@ mod internal_resolution_tests {
 #[cfg(test)]
 mod deferred_read_tests {
     use super::*;
-    use pocket_core::kernel::framebuffer::deferred::{CpuPixelSource, MaterializedPixels};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    #[derive(Debug)]
-    struct Image {
-        reads: AtomicUsize,
-        fail: AtomicBool,
-    }
-    impl CpuPixelSource for Image {
-        fn logical_size(&self) -> (u32, u32) {
-            (3, 2)
-        }
-        fn native_size(&self) -> (u32, u32) {
-            (3, 2)
-        }
-        fn materialize(&self) -> Result<MaterializedPixels, String> {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            if self.fail.load(Ordering::Relaxed) {
-                return Err("test read failure".into());
-            }
-            Ok(MaterializedPixels {
-                logical_size: (3, 2),
-                native_size: (3, 2),
-                rgb565: vec![0, 0xf8, 0, 0xf8, 0, 0xf8, 0, 0xf8, 0, 0xf8, 0, 0xf8],
-                native_rgba: None,
-            })
-        }
-    }
-    fn process() -> pocket_core::kernel::Process {
-        use pocket_core::{
-            cpu::stub::StubCpu,
-            pe::{LoadedImage, LoadedSection},
-        };
-        let mut cpu = StubCpu::new();
-        let image = LoadedImage {
-            source_path: "hook-test".into(),
-            machine: pocket_core::pe::machine::ARM,
-            subsystem: pocket_core::pe::subsystem::WINDOWS_CE_GUI,
-            subsystem_version: (4, 0),
-            ce_entry_thumb: None,
-            image_base: 0x10000,
-            stack_reserve: 0x10000,
-            size_of_image: 0x2000,
-            entry_point: 0x1000,
-            sections: vec![LoadedSection {
-                name: ".text".into(),
-                virtual_address: 0x1000,
-                virtual_size: 0x1000,
-                characteristics: 0x60000020,
-                data: vec![0; 0x1000],
-            }],
-            imports: vec![],
-            exports: Default::default(),
-            resources: vec![],
-            managed_runtime: None,
-        };
-        pocket_core::kernel::Process::map_into(
-            image,
-            &mut cpu,
-            &|_, _| None,
-            &pocket_core::kernel::NullDispatcher,
-        )
-        .unwrap()
-    }
+    type TestHook = SessionHook;
+    include!("../../tests/deferred_read.rs");
+
     #[test]
     fn cpu_fallback_refreshes_a_static_image_without_new_guest_publication() {
         let (_tx, rx) = std::sync::mpsc::channel();
@@ -1719,28 +1630,7 @@ mod deferred_read_tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         let state = Arc::new(SessionState::new());
         let mut hook = SessionHook::new(state.clone(), rx);
-        let mut process = process();
-        let kernel = &mut process.state;
-        kernel.framebuffer.resize(3, 2);
-        let source = Arc::new(Image {
-            reads: AtomicUsize::new(0),
-            fail: AtomicBool::new(true),
-        });
-        kernel.framebuffer.publish_gpu(source.clone()).unwrap();
-        hook.frames.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
-        assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
-        assert_eq!(source.reads.load(Ordering::Relaxed), 0);
-        assert!(!kernel.framebuffer.cpu_resident());
-        hook.frames.last_emit_at = None;
-        assert!(matches!(hook.on_frame(kernel), FrameAction::Stop));
-        assert!(kernel.should_stop);
-        assert_eq!(source.reads.load(Ordering::Relaxed), 1);
-        assert!(!kernel.framebuffer.cpu_resident());
-        kernel.should_stop = false;
-        source.fail.store(false, Ordering::Relaxed);
-        assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
-        assert_eq!(source.reads.load(Ordering::Relaxed), 2);
-        assert!(kernel.framebuffer.cpu_resident());
+        check_readback(&mut hook);
         assert_eq!(
             &state.latest_frame.lock().unwrap().as_ref().unwrap().rgba[..4],
             &[0, 248, 0, 248]

@@ -203,11 +203,12 @@ from the same pinned configuration and image as the native launcher. Keep the
 Android receiver available for cold restore and preserve each host's stop and
 discard decisions.
 
-For native frames, check [publication history](../crates/pocket-session/src/presentation.rs)
+Route native frames through [FramePoll](../crates/pocket-session/src/presentation/publish.rs). Check [publication history](../crates/pocket-session/src/presentation.rs)
 before acquiring a shared GPU frame or reading pixels. An unchanged desktop
 present consumes the explicit boundary. A throttled draw stays pending. Android
 consumes a forced CPU refresh only when its slot is due. Keep CE composition
-and pixel transport in the frontends.
+and pixel transport in the frontends. Both adapters run the same
+[deferred readback checks](../frontends/tests/deferred_read.rs) before checking their own pixel formats.
 
 Poll live requests once with `take_pending` in the [child dispatcher](../crates/pocket-session/src/launch/child.rs).
 Pass the synchronous launch flag only when a checkpoint handler is installed.

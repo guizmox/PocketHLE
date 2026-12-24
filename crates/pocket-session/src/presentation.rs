@@ -1,5 +1,8 @@
 //! Native frame publication. The runners own transport, pixel formats and UI delivery.
 //! Only a due image may trigger GPU acquisition or CPU readback.
+mod publish;
+pub use publish::{FramePoll, Target, ANDROID_FRAME_INTERVAL, IMPLICIT_FRAME_INTERVAL};
+
 use pocket_core::{
     kernel::{framebuffer::deferred::DeferredFramebuffer, FrameAction, Framebuffer, KernelState},
     winceapi::gles::SharedFrame,
