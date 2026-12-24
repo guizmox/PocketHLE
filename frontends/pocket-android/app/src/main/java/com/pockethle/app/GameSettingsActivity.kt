@@ -68,25 +68,6 @@ class GameSettingsActivity : HostKeyActivity() {
                     saved
                 }
             }
-            if (current.windowsCe != null) {
-                val json = JSONArray(NativeBridge.windowsCeProfiles())
-                val profiles = List(json.length()) { json.getJSONObject(it) }
-                preferenceScreen.addPreference(ListPreference(requireContext()).apply {
-                    key = "windows_ce_profile"
-                    title = "Windows CE profile"
-                    entries = profiles.map { it.getString("label") }.toTypedArray()
-                    entryValues = profiles.map { it.getString("value") }.toTypedArray()
-                    isPersistent = false
-                    order = -1
-                    value = current.windowsCe
-                    summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
-                    setOnPreferenceChangeListener { _, selected ->
-                        current = current.copy(windowsCe = selected.toString())
-                        writeGameSettings()
-                        true
-                    }
-                })
-            }
             findPreference<androidx.preference.SwitchPreferenceCompat>("gizmondo_rotation")?.apply {
                 isVisible = isGizmondo
                 isChecked = current.screen == "qvga"
@@ -222,24 +203,36 @@ class GameSettingsActivity : HostKeyActivity() {
                     })
                 }
                 identityCategory.addPreference(ListPreference(requireContext()).apply {
-                    isVisible = current.windowsCe == null
                     order = 0
-                    key = "pocketpc_version"
-                    title = "Windows CE version"
                     isPersistent = false
-                    val choices = display?.optJSONArray("ce_versions") ?: JSONArray()
-                    val versions = Array(choices.length()) { choices.getString(it) }
-                    isEnabled = versions.isNotEmpty()
-                    entries = arrayOf("Default (5.2)", *versions)
-                    entryValues = arrayOf("default", *versions)
-                    value = current.pocketpcVersion ?: "default"
-                    summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
-                        if (it.value == "Automatic") "Automatic · Uses the launch EXE target or 5.2 at next launch."
-                        else "${it.entry} · Reported to this application at the next launch."
+                    val image = current.windowsCe != null
+                    if (image) {
+                        val json = JSONArray(NativeBridge.windowsCeProfiles())
+                        val profiles = List(json.length()) { json.getJSONObject(it) }
+                        key = "windows_ce_profile"
+                        title = "Windows CE profile"
+                        entries = profiles.map { it.getString("label") }.toTypedArray()
+                        entryValues = profiles.map { it.getString("value") }.toTypedArray()
+                        value = current.windowsCe
+                        summaryProvider = ListPreference.SimpleSummaryProvider.getInstance()
+                    } else {
+                        key = "pocketpc_version"
+                        title = "Windows CE version"
+                        val choices = display?.optJSONArray("ce_versions") ?: JSONArray()
+                        val versions = Array(choices.length()) { choices.getString(it) }
+                        isEnabled = versions.isNotEmpty()
+                        entries = arrayOf("Default (5.2)", *versions)
+                        entryValues = arrayOf("default", *versions)
+                        value = current.pocketpcVersion ?: "default"
+                        summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
+                            if (it.value == "Automatic") "Automatic · Uses the launch EXE target or 5.2 at next launch."
+                            else "${it.entry} · Reported to this application at the next launch."
+                        }
                     }
                     setOnPreferenceChangeListener { _, selected ->
                         val previous = current
-                        current = current.copy(pocketpcVersion = selected.toString().takeUnless { it == "default" })
+                        current = if (image) current.copy(windowsCe = selected.toString())
+                        else current.copy(pocketpcVersion = selected.toString().takeUnless { it == "default" })
                         val saved = writeGameSettings()
                         if (!saved) current = previous
                         saved

@@ -22,7 +22,8 @@ The native dialog also uses `commctrl.dll` and, on CE 6, `udp2tcp.exe`.
 3. Choose Explorer for the desktop, or select an application to launch
    directly. PocketHLE-Reborn suggests Explorer when available.
 4. Open the entry in **Windows CE**. To change the startup program, use
-   **Switch Launch Executable**. To change the CE profile, use **Settings**.
+   **Switch Launch Executable**. To change the CE profile, open the entry’s
+   settings and choose **Device Identity → Windows CE profile**.
 
 If import succeeds but the desktop fails to open, check that you kept
 Explorer's companion files. Import validates the image and launch target

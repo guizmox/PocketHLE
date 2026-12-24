@@ -3926,23 +3926,6 @@ impl PocketLauncher {
         let mut save_clicked = false;
         let mut cancel_clicked = false;
         ui.heading(format!("Settings: {display_name}"));
-        if is_windows_ce {
-            ui.horizontal(|ui| {
-                ui.label("Windows CE profile");
-                crate::controller_ui::ComboBox::from_id_source("game_ce_profile")
-                    .selected_text(draft.windows_ce.map_or("Choose a profile", |p| p.label()))
-                    .show_ui(ui, |ui| {
-                        for profile in pocket_library::windows_ce::Profile::ALL {
-                            crate::controller_ui::selectable_value(
-                                ui,
-                                &mut draft.windows_ce,
-                                Some(profile),
-                                profile.label(),
-                            );
-                        }
-                    });
-            });
-        }
         ui.add_space(8.0);
         ui.separator();
         ui.heading("Controls");
@@ -4198,7 +4181,21 @@ impl PocketLauncher {
                 .num_columns(2)
                 .spacing(Vec2::new(12.0, 8.0))
                 .show(ui, |ui| {
-                    if !is_windows_ce {
+                    if is_windows_ce {
+                        ui.label("Windows CE profile");
+                        crate::controller_ui::ComboBox::from_id_source("game_ce_profile")
+                            .selected_text(draft.windows_ce.map_or("Choose a profile", |p| p.label()))
+                            .show_ui(ui, |ui| {
+                                for profile in pocket_library::windows_ce::Profile::ALL {
+                                    crate::controller_ui::selectable_value(
+                                        ui,
+                                        &mut draft.windows_ce,
+                                        Some(profile),
+                                        profile.label(),
+                                    );
+                                }
+                            });
+                    } else {
                         use pocket_library::windows_ce::PocketPcVersion;
                         ui.label("Windows CE version");
                         crate::controller_ui::ComboBox::from_id_source("pocketpc_version")
@@ -4210,8 +4207,8 @@ impl PocketLauncher {
                                 }
                             })
                             .response.on_hover_text("Automatic uses the launch EXE target or falls back to 5.2. Restart the application to apply.");
-                        ui.end_row();
                     }
+                    ui.end_row();
                     ui.label("OEM model (readable text)");
                     crate::controller_ui::text_edit(ui, &mut draft.pocketpc_oem_info, "Default device identity");
                     ui.end_row();
