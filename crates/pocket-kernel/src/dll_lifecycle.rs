@@ -3,25 +3,7 @@ use crate::{KernelError, KernelState, THREAD_SCHEDULER_IDLE_VA};
 use pocket_cpu::{regs::ArmReg, Cpu};
 
 pub const DLL_NOTIFICATION_RETURN_VA: u32 = 0xf000_0008;
-const REGS: [ArmReg; 17] = [
-    ArmReg::R0,
-    ArmReg::R1,
-    ArmReg::R2,
-    ArmReg::R3,
-    ArmReg::R4,
-    ArmReg::R5,
-    ArmReg::R6,
-    ArmReg::R7,
-    ArmReg::R8,
-    ArmReg::R9,
-    ArmReg::R10,
-    ArmReg::R11,
-    ArmReg::R12,
-    ArmReg::Sp,
-    ArmReg::Lr,
-    ArmReg::Pc,
-    ArmReg::Cpsr,
-];
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum DllContinuation {
     Resume(u32),
@@ -75,10 +57,7 @@ impl KernelState {
                 "overlapping DLL lifecycle notifications".into(),
             ));
         }
-        let mut regs = [0; 17];
-        for (i, reg) in REGS.iter().enumerate() {
-            regs[i] = cpu.read_reg(*reg)?;
-        }
+        let regs = crate::guest_registers::capture(cpu)?;
         self.dll_notification_frame = Some(DllNotificationFrame {
             thread: self.current_thread,
             reason,
@@ -123,10 +102,7 @@ impl KernelState {
             return Ok(Some(entry));
         }
         let frame = self.dll_notification_frame.take().unwrap();
-        cpu.write_reg(ArmReg::Cpsr, frame.regs[16])?;
-        for (i, reg) in REGS.iter().enumerate() {
-            cpu.write_reg(*reg, frame.regs[i])?;
-        }
+        crate::guest_registers::restore(cpu, &frame.regs)?;
         cpu.write_fpscr(frame.fpscr)?;
         self.restore_thread_error(frame.thread, frame.error);
         match frame.continuation {

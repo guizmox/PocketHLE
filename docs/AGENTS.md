@@ -503,11 +503,23 @@ repeat, input ordering and the distinction between messages and key-state querie
 
 ## 9. Run loop
 
-`pocket-core` drives fixed slices of guest execution. Each slice: run the
-CPU until the slice budget is spent or a hook fires, refresh the User
-KData tick fields, then `sync_guest_framebuffer`. `--max-slices` bounds
-the run (checked at `crates/pocket-kernel/src/lib.rs`); `--max-frames`
-bounds the frames captured. A `Halt` outcome ends the loop immediately.
+The [kernel loop](../crates/pocket-kernel/src/run_loop.rs) checks
+`--max-slices` before applying process controls. The [CPU slice](../crates/pocket-kernel/src/run_loop/execution.rs)
+synchronizes TLS before DLL notifications and refreshes the tick page before
+running guest code. Check for a thread switch again before dispatching a stop.
+
+[Hooks](../crates/pocket-kernel/src/run_loop/hooks.rs) return one of three outcomes.
+`Stop` exits immediately. `Resume` starts the next slice without a host poll.
+`Present` allows waits, input and [presentation](../crates/pocket-kernel/src/run_loop/presentation.rs)
+after releasing the execution gate. An exhausted instruction budget takes this
+last path even when the guest made no API call. Only a checkpoint that requests
+the gate reacquires it during the callback. Keep input polling independent of
+framebuffer readback. The separate `--max-frames` limit bounds captured frames.
+
+Use the same [register order](../crates/pocket-kernel/src/guest_registers.rs)
+for DLL continuations, process controls and worker returns. Restore CPSR before
+the banked registers and again after PC. A worker returning a handle overrides
+R0 only after the saved context has been restored.
 
 Frame-indexed `--tap` / `--key` inputs stay queued until their target
 rendered frame. If the guest idles, the hook may release a press only when

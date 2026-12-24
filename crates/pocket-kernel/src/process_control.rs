@@ -1,25 +1,6 @@
 //! Cross-process requests are applied only by the owning CPU at a slice boundary.
 use crate::{Cpu, KernelError, KernelState, THREAD_SCHEDULER_IDLE_VA};
-use pocket_cpu::regs::ArmReg;
-const REGS: [ArmReg; 17] = [
-    ArmReg::R0,
-    ArmReg::R1,
-    ArmReg::R2,
-    ArmReg::R3,
-    ArmReg::R4,
-    ArmReg::R5,
-    ArmReg::R6,
-    ArmReg::R7,
-    ArmReg::R8,
-    ArmReg::R9,
-    ArmReg::R10,
-    ArmReg::R11,
-    ArmReg::R12,
-    ArmReg::Sp,
-    ArmReg::Lr,
-    ArmReg::Pc,
-    ArmReg::Cpsr,
-];
+
 impl KernelState {
     /// Ask all guest CPUs in this session to exit at their next control boundary.
     pub fn shut_down_ce_device(&mut self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
@@ -111,9 +92,7 @@ impl KernelState {
         if (dead || suspended) && *pc != THREAD_SCHEDULER_IDLE_VA {
             let mut saved = [0; 17];
             if !dead {
-                for (i, reg) in REGS.iter().enumerate() {
-                    saved[i] = cpu.read_reg(*reg)?;
-                }
+                saved = crate::guest_registers::capture(cpu)?;
                 saved[15] = *pc;
             }
             if owner == 0 {
@@ -135,10 +114,7 @@ impl KernelState {
                     && self.main_thread.suspend_count == 0
                     && self.main_thread.saved_regs.is_none()
                 {
-                    cpu.write_reg(ArmReg::Cpsr, main[16])?;
-                    for (i, reg) in REGS.iter().enumerate() {
-                        cpu.write_reg(*reg, main[i])?;
-                    }
+                    crate::guest_registers::restore(cpu, &main)?;
                     *pc = main[15];
                 } else {
                     *pc = THREAD_SCHEDULER_IDLE_VA;
