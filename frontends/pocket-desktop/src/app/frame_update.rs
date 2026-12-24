@@ -1,0 +1,295 @@
+//! Per-frame input, viewport transitions and asynchronous results.
+use super::*;
+
+impl PocketLauncher {
+    pub(super) fn update_frame_input(&mut self, ctx: &egui::Context) {
+        self.shader_library.inspector.poll_export(ctx);
+        if self.screen != Screen::Run {
+            self.shader_library.inspector.cancel_recording();
+        }
+        // A late preview reply must not keep an override alive after navigation.
+        if self.screen != Screen::Shaders {
+            self.shader_library.inspector.cancel_pending();
+        }
+        let released = self
+            .center_tap
+            .borrow_mut()
+            .release_due(self.input_gesture_clock.elapsed().as_millis() as u64);
+        if let Some((x, y)) = released {
+            self.dispatch_input(InputEvent::PointerUp { x, y });
+        }
+        let commands = std::mem::take(&mut *self.pending_binding_commands.borrow_mut());
+        for command in commands {
+            if matches!(
+                command,
+                pocket_library::keybindings::STYLUS_CLICK_COMMAND
+                    | pocket_library::keybindings::STYLUS_RELEASE_COMMAND
+            ) && !ctx.input(|i| i.viewport().focused.unwrap_or(true))
+            {
+                self.stylus_pointer.cancel_click();
+                continue;
+            }
+            match command {
+                pocket_library::keybindings::STYLUS_CLICK_COMMAND => self.stylus_button(true),
+                pocket_library::keybindings::STYLUS_RELEASE_COMMAND => self.stylus_button(false),
+                pocket_library::keybindings::SAVE_SNAPSHOT_COMMAND => self.save_game_snapshot(),
+                pocket_library::keybindings::TOGGLE_SHADER_COMMAND => self.toggle_shader(),
+                pocket_library::keybindings::LOAD_SNAPSHOT_COMMAND => self.restore_game_snapshot(),
+                pocket_library::keybindings::ROTATION_COMMAND => self.cycle_rotation(ctx),
+                pocket_library::keybindings::SCREENSHOT_COMMAND
+                    if self.last_frame_snapshot.is_some() =>
+                {
+                    self.capture_screenshot()
+                }
+                _ => {}
+            }
+        }
+        self.handle_host_keys(ctx);
+        if self.screen == Screen::InputSettings {
+            self.bindings_visual
+                .keyboard_shortcut(ctx, self.input_controller);
+        }
+        // Input-editor keystrokes are visual tests; the assistant and open popups retain events.
+        if self.screen == Screen::InputSettings
+            && !self.bindings_visual.quick_active()
+            && !ctx.memory(|memory| memory.any_popup_open())
+        {
+            ctx.input_mut(|input| {
+                input.events.retain(|event| {
+                    !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
+                })
+            });
+        }
+
+        if self.screen == Screen::Run && ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
+            let edges = self
+                .input_gestures
+                .tick(self.input_gesture_clock.elapsed().as_millis() as u64);
+            self.send_gesture_edges(edges);
+            if self.input_gestures.active() {
+                ctx.request_repaint_after(Duration::from_millis(10));
+            }
+        }
+    }
+
+    pub(super) fn prepare_viewport(&mut self, ctx: &egui::Context) {
+        // Observe the launcher before input/events can start a game. Freeze this
+        // state throughout the session, including a queued game-to-game launch.
+        let observed = LibraryViewport::capture(ctx);
+        if self.screen == Screen::Library
+            && self.running_game.is_none()
+            && self.library_restore_pending.is_none()
+        {
+            self.library_viewport = observed;
+        } else if self.library_viewport.size.is_none() {
+            self.library_viewport.size = observed.size;
+            self.library_viewport.position = observed.position;
+        }
+        // Apply startup mode after native restoration, then size a normal window
+        // using a fixed physical target capped to the actual monitor, never a game.
+        if let Some(fullscreen) = self.startup_window {
+            let target = LibraryViewport {
+                fullscreen,
+                maximized: false,
+                size: None,
+                position: None,
+            };
+            if target.restore(ctx) {
+                if fullscreen {
+                    self.startup_window = None;
+                } else {
+                    let geometry = ctx.input(|input| {
+                        let viewport = input.viewport();
+                        let monitor = viewport.monitor_size?;
+                        let borders = viewport
+                            .inner_rect
+                            .zip(viewport.outer_rect)
+                            .map_or(Vec2::ZERO, |(inner, outer)| outer.size() - inner.size());
+                        crate::launch_args::startup_window_size(
+                            [monitor.x, monitor.y],
+                            [borders.x, borders.y],
+                            input.pixels_per_point,
+                        )
+                    });
+                    if let Some(size) = geometry {
+                        let size = Vec2::from(size);
+                        let minimum = Vec2::new(640.0, 420.0) / ctx.pixels_per_point();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(
+                            minimum.min(size),
+                        ));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                        self.fullscreen_window_size = Some(size);
+                        self.library_viewport = LibraryViewport {
+                            size: Some(size),
+                            ..target
+                        };
+                        self.startup_window = None;
+                    } else {
+                        ctx.request_repaint_after(Duration::from_millis(16));
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn poll_reconstruction(&mut self, ctx: &egui::Context) {
+        if let Some(renderer) = self.reconstruction.as_ref() {
+            let mut state = renderer.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(message) = state.external.take_notice() {
+                // A failed preview can leave the previous shader active. Its
+                // sliders cannot edit that program or save the rejected preset.
+                if self
+                    .shader_library
+                    .tuner
+                    .as_ref()
+                    .is_some_and(|t| !t.is_material())
+                    && self
+                        .shader_library
+                        .draft
+                        .as_ref()
+                        .is_some_and(|d| !state.external.selected(&d.shader))
+                {
+                    self.shader_library.tuner = None;
+                    self.screen = Screen::Shaders;
+                }
+                self.control_notice = Some((message, Instant::now() + Duration::from_secs(5)));
+            }
+            if state.needs_session_cleanup() {
+                let renderer = renderer.clone();
+                ctx.layer_painter(egui::LayerId::background())
+                    .add(egui::PaintCallback {
+                        rect: ctx.screen_rect(),
+                        callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
+                            move |_, painter| {
+                                renderer
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .collect_session_resources(painter.gl());
+                            },
+                        )),
+                    });
+            }
+        }
+    }
+
+    pub(super) fn update_recording(&mut self) {
+        if self.screen != Screen::Run || self.last_frame_snapshot.is_none() {
+            let mut r = self.recording.lock().unwrap_or_else(|e| e.into_inner());
+            if r.active() {
+                r.stop();
+                if let Some(tx) = &self.input_tx {
+                    let _ = tx.send(InputCommand::RecordAudio(None));
+                }
+            }
+        }
+        let video_result = {
+            self.recording
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .poll()
+        };
+        if let Some(result) = video_result {
+            self.status = match result {
+                Ok(paths) => format!(
+                    "Video saved: {} ({} segment(s))",
+                    paths[0].display(),
+                    paths.len()
+                ),
+                Err(e) => format!("Video recording failed: {e}"),
+            };
+        }
+    }
+
+    pub(super) fn update_controller_holds(&mut self, ctx: &egui::Context) {
+        if self.screen == Screen::Run {
+            if let Some((_, pressed_at)) = self.deck_view_press {
+                if crate::deck_navigation::menu_action(pressed_at.elapsed(), false)
+                    == Some(crate::deck_navigation::MenuAction::ReturnToLibrary)
+                {
+                    self.deck_view_press = None;
+                    self.return_to_library(ctx);
+                }
+            }
+            let mut toggle_right_recording = false;
+            if let Some((_, pressed_at)) = self.deck_menu_press {
+                if crate::deck_navigation::right_fn_action(pressed_at.elapsed(), false)
+                    == Some(crate::deck_navigation::RightFnAction::ToggleRecording)
+                {
+                    self.deck_menu_press = None;
+                    toggle_right_recording = true;
+                }
+            }
+            if toggle_right_recording {
+                self.toggle_recording();
+            }
+        }
+        if self.screen != Screen::Library
+            || !ctx.input(|i| i.viewport().focused.unwrap_or(true))
+            || self.colors_startup_prompt.is_some()
+            || self.gtshell_startup.is_some()
+            || self.library_busy
+            || self.rename_draft.is_some()
+            || self.remove_game.is_some()
+            || self.demo_import.is_some()
+            || self.pending_import.is_some()
+        {
+            self.deck_nav_repeat = None;
+        } else if let Some((control, next)) = self.deck_nav_repeat.as_mut() {
+            if Instant::now() >= *next {
+                self.deck_library_actions.push(control.clone());
+                *next = Instant::now() + Duration::from_millis(120);
+            }
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    pub(super) fn update_screenshot(&mut self) {
+        if let Some(result) = self
+            .screenshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .completed
+            .take()
+        {
+            self.status = match result {
+                Ok(path) => format!("Screenshot saved: {}", path.display()),
+                Err(e) => format!("Screenshot failed: {e}"),
+            };
+        }
+        // A game can finish or leave the Run screen before the paint callback.
+        if self.screen != Screen::Run || self.last_frame_snapshot.is_none() {
+            let mut capture = self.screenshot.lock().unwrap_or_else(|e| e.into_inner());
+            if capture.pending.take().is_some() {
+                capture.busy = false;
+                self.status = "Screenshot cancelled: game screen is unavailable.".into();
+            }
+        }
+    }
+
+    pub(super) fn update_viewport(&mut self, ctx: &egui::Context) -> bool {
+        let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if fullscreen != self.display_fullscreen {
+            self.display_fullscreen = fullscreen;
+            if !fullscreen
+                && self.library_restore_pending.is_none()
+                && self.startup_window.is_none()
+            {
+                let size = self
+                    .fullscreen_window_size
+                    .take()
+                    .or(self.library_viewport.size)
+                    .unwrap_or(Vec2::new(1280.0, 800.0));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
+            if let Some(frame) = self.last_frame_snapshot.clone() {
+                self.refresh_frame_texture(ctx, &frame);
+            }
+        }
+        if let Some(saved) = self.library_restore_pending {
+            if saved.restore(ctx) {
+                self.library_restore_pending = None;
+            }
+        }
+        fullscreen && self.screen == Screen::Run
+    }
+}

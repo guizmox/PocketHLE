@@ -207,6 +207,15 @@ is terminal for this session. A restore may clear a temporary stop only while
 holding the same lock as the user stop. Keep joins, channel operations and
 frame cleanup outside that lock.
 
+The Desktop [update loop](../frontends/pocket-desktop/src/app.rs) drains worker
+events before dialog selection and again after keyboard and stylus input.
+Keep the two [dialog passes](../frontends/pocket-desktop/src/app/frame_dialogs.rs)
+on opposite sides of the normal gamepad pass. Blocking dialogs handle their
+own input. Startup and import prompts consume the actions already collected.
+After [viewport updates](../frontends/pocket-desktop/src/app/frame_update.rs),
+only a [completed frame](../frontends/pocket-desktop/src/app/frame_view.rs)
+can enable [image-driven redraws](../frontends/pocket-desktop/src/app/frame_policy.rs).
+
 On Desktop, keep [gamepad dispatch](../frontends/pocket-desktop/src/app/gamepad_input.rs)
 separate from [navigation](../frontends/pocket-desktop/src/app/gamepad_navigation.rs).
 Process capture and dialogs before ordinary bindings. Release bound keys even
