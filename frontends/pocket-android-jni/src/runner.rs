@@ -1089,6 +1089,66 @@ fn snapshot_failure(restore: bool, error: String) -> String {
     serde_json::json!({"action":"error", "diagnostic":diagnostic}).to_string()
 }
 
+impl pocket_session::launch::child::ChildHost for SessionHook {
+    type Context = LaunchContext;
+    type Output = String;
+    const FRONTEND: Frontend = Frontend::Android;
+
+    fn prepare_child(
+        &self,
+        request: &pocket_core::kernel::ProcessLaunch,
+    ) -> Result<(LaunchContext, GameEntry), String> {
+        let context = self
+            .launch_context
+            .as_ref()
+            .ok_or("missing runner context")?;
+        let executable = context.child_executable_reference(request)?;
+        let mut game = context.entry.clone();
+        game.executable = executable;
+        Ok((context.clone(), game))
+    }
+
+    fn new_child_hook(&self) -> Self {
+        self.child_hook()
+    }
+
+    fn run_child(
+        &mut self,
+        context: LaunchContext,
+        child: pocket_session::launch::child::ChildProcess,
+    ) -> (String, u32) {
+        run_process(
+            &context.library_root,
+            &child.game,
+            &context.card_root,
+            Some(&child.guest),
+            child.ram,
+            Some(child.handles),
+            child.startup,
+            self,
+        )
+    }
+
+    fn track_child(&mut self, job: ChildJob<(String, u32)>) {
+        self.children.push(job);
+    }
+
+    fn resume_parent(&mut self, child: &Self, output: String, code: u32) {
+        self.input_disconnected = child.input_disconnected;
+        if code != 0 {
+            log::warn!("child outcome: {output}");
+        }
+        self.last_frame = 0;
+        self.last_overlay = 0;
+        self.last_emit_at = None;
+        self.saw_non_black = false;
+    }
+
+    fn reset_child_input(&mut self) {
+        self.accelerometer_keys.reset();
+    }
+}
+
 impl SessionHook {
     fn has_managed_restore(&self) -> bool {
         #[cfg(feature = "unicorn")]
@@ -1179,182 +1239,9 @@ impl SessionHook {
             self.snapshots.synchronous_launch = true;
             return;
         }
-        let context = self.launch_context.clone();
-        let executable_reference = context
-            .as_ref()
-            .ok_or_else(|| "missing runner context".to_string())
-            .and_then(|context| context.child_executable_reference(&request));
-        if let Err(reason) = &executable_reference {
-            log::warn!(
-                "child launch refused: guest={:?}, executable={}, card_root={:?}: {reason}",
-                request.guest_path,
-                request.executable.display(),
-                context.as_ref().map(|context| &context.card_root),
-            );
-        }
-        if request.concurrent {
-            let result = if let (Some(context), Ok(executable_reference)) =
-                (context, executable_reference)
-            {
-                let mut child_game = context.entry.clone();
-                child_game.executable = executable_reference;
-                child_game.settings.screen = child_game
-                    .settings
-                    .screen
-                    .for_child_display(state.framebuffer.width, state.framebuffer.height);
-                let handle_context = state.child_handle_context(request.process_handle).unwrap();
-                let table = handle_context.table.clone();
-                let child_table = table.clone();
-                let parent_pid = self.pid;
-                let foreground = self.foreground.clone();
-                let mut child_hook = self.child_hook();
-                let ram = state.memory_division.clone();
-                let command_line = request.command_line.clone();
-                let guest_path = request.guest_path.clone();
-                let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-                let startup =
-                    ProcessStartup::new(child_table.clone(), command_line, Some(ready_tx));
-                let spawned = std::thread::Builder::new()
-                    .name(format!("pockethle-process-{}", table.process_id()))
-                    .spawn(move || {
-                        let result = run_process(
-                            &context.library_root,
-                            &child_game,
-                            &context.card_root,
-                            Some(&guest_path),
-                            ram,
-                            Some(handle_context),
-                            Some(startup),
-                            &mut child_hook,
-                        );
-                        child_table.complete_process_exit(result.1);
-                        if child_table
-                            .exit_code(child_table.process_id(), Some(0))
-                            .is_none()
-                        {
-                            child_table.set_exit(Some(0), result.1);
-                        }
-                        child_table.mark_inactive();
-                        let next = child_table.focus_after_exit(parent_pid);
-                        let _ = foreground.compare_exchange(
-                            child_table.process_id(),
-                            next,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        );
-                        result
-                    });
-                match spawned {
-                    Ok(thread) => {
-                        self.children.push(ChildJob {
-                            table: table.clone(),
-                            thread,
-                        });
-                        match ready_rx.recv_timeout(Duration::from_secs(30)) {
-                            Ok(Ok(())) => {
-                                self.foreground.store(table.process_id(), Ordering::Release);
-                                state.reset_foreground_input();
-                                self.accelerometer_keys.reset();
-                                Ok(request.process_handle)
-                            }
-                            Ok(Err(error)) => Err(error),
-                            Err(_) => {
-                                table.terminate_remote_process(table.process_id(), 0xc0000001);
-                                table.allow_start();
-                                Err(1460)
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        table.set_exit(None, 0xc0000017);
-                        table.mark_inactive();
-                        Err(8)
-                    }
-                }
-            } else {
-                if let Some(table) = state.object_handles.child(request.process_handle) {
-                    table.mark_inactive();
-                }
-                Err(5)
-            };
-            if let Some(key) = request.call_key {
-                state.process_launch_results.insert(key, result);
-            } else if let Ok(handle) = result {
-                if let Some(table) = state.object_handles.child(handle) {
-                    table.allow_start();
-                }
-            } else if let Err(error) = result {
-                log::warn!(
-                    "CeRunAppAtTime: guest launch failed for {:?}: {error}",
-                    request.guest_path
-                );
-            }
-            return;
-        }
-        #[cfg(not(feature = "unicorn"))]
-        {
-            let mut exit_code = 0xc0000135;
-            if let (Some(context), Ok(executable_reference)) = (context, executable_reference) {
-                let mut child_game = context.entry.clone();
-                child_game.executable = executable_reference;
-                child_game.settings.screen = child_game
-                    .settings
-                    .screen
-                    .for_child_display(state.framebuffer.width, state.framebuffer.height);
-                state.audio.suspend_output();
-                let saved = pocket_core::suspend_host_session();
-                let mut child_hook = self.child_hook();
-                let child_pid = state
-                    .object_handles
-                    .child_id(request.process_handle)
-                    .unwrap();
-                self.foreground.store(child_pid, Ordering::Release);
-                log::info!("parent suspended; entering child {}", request.guest_path);
-                let (outcome, code) = run_process(
-                    &context.library_root,
-                    &child_game,
-                    &context.card_root,
-                    Some(&request.guest_path),
-                    state.memory_division.clone(),
-                    state.child_handle_context(request.process_handle),
-                    None,
-                    &mut child_hook,
-                );
-                exit_code = code;
-                self.foreground.store(self.pid, Ordering::Release);
-                self.input_disconnected = child_hook.input_disconnected;
-
-                // run_process has dropped its child Emulator and its media first.
-                drop(saved);
-                state.audio.resume_output();
-                log::info!("child finished with code 0x{exit_code:08x}; resuming preserved parent");
-                if exit_code != 0 {
-                    log::warn!("child outcome: {}", outcome);
-                }
-                self.last_frame = 0;
-                self.last_overlay = 0;
-                self.last_emit_at = None;
-                self.saw_non_black = false;
-                // Repaint the preserved parent frame even if its counter is static.
-                state.framebuffer.frame_counter = state.framebuffer.frame_counter.wrapping_add(1);
-                state.reset_foreground_input();
-                self.accelerometer_keys.reset();
-            }
-            if let Some(table) = state.object_handles.child(request.process_handle) {
-                table.complete_process_exit(exit_code);
-                table.set_exit(Some(0), exit_code);
-                table.mark_inactive();
-            }
-            state.sync_transferred_handles();
-            if let Some(child) = state.child_processes.get_mut(&request.process_handle) {
-                child.exit_code = Some(exit_code);
-            }
-            for handle in [request.process_handle, request.thread_handle] {
-                if let Some(mut event) = state.events.get_mut(&handle) {
-                    event.signalled = true;
-                }
-            }
-        }
+        let parent = self.pid;
+        let foreground = self.foreground.clone();
+        pocket_session::launch::child::dispatch(self, state, request, parent, foreground);
     }
 
     fn finish_children(&mut self) {

@@ -16,7 +16,7 @@ use pocket_core::{
 use std::{
     path::PathBuf,
     sync::{atomic::Ordering, mpsc::Sender, Arc},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub type Reply = Sender<Result<u64, String>>;
@@ -113,27 +113,13 @@ pub fn spawn_job<T: Send + 'static>(
     control: Control,
     run: impl FnOnce() -> (T, u32) + Send + 'static,
 ) -> std::io::Result<pocket_core::child_jobs::ChildJob<(T, u32)>> {
-    let owned = table.clone();
-    let pid = table.process_id();
-    let clock = pocket_core::kernel::guest_clock::GuestClockSnapshot::capture();
-    let at = Instant::now();
-    let thread = std::thread::Builder::new()
-        .name(format!("pockethle-process-{pid}"))
-        .spawn(move || {
-            let result = clock.run_at(at, run);
-            owned.complete_process_exit(result.1);
-            if owned.exit_code(pid, Some(0)).is_none() {
-                owned.set_exit(Some(0), result.1);
-            }
-            owned.mark_inactive();
-            let next = owned.focus_after_exit(parent);
-            let _ =
-                control
-                    .foreground
-                    .compare_exchange(pid, next, Ordering::AcqRel, Ordering::Acquire);
-            result
-        })?;
-    Ok(pocket_core::child_jobs::ChildJob { table, thread })
+    crate::launch::child::spawn_job(
+        table,
+        parent,
+        control.foreground,
+        crate::launch::child::Clock::Inherit,
+        run,
+    )
 }
 
 pub fn restore(
@@ -428,15 +414,7 @@ pub fn wait_for_child(
         return;
     }
     if let Some(code) = table.exit_code(child_pid, None) {
-        state.sync_transferred_handles();
-        if let Some(child) = state.child_processes.get_mut(&request.process_handle) {
-            child.exit_code = Some(code);
-        }
-        for handle in [request.process_handle, request.thread_handle] {
-            if let Some(mut event) = state.events.get_mut(&handle) {
-                event.signalled = true;
-            }
-        }
+        crate::launch::child::signal_exit(state, &request, code);
         state.suspended_process_launch = None;
         let current = control.foreground.load(Ordering::Acquire);
         if current == child_pid || !table.is_active(current) {

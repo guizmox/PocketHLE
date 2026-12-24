@@ -184,6 +184,13 @@ After [execution](../crates/pocket-session/src/launch/execution.rs), present the
 final frame before classifying the exit. Release memory and publish process
 completion before joining children that may be waiting for the parent.
 
+Route live child requests through the [child dispatcher](../crates/pocket-session/src/launch/child.rs).
+Desktop inherits the parent clock. Android uses the host clock for live concurrent
+children. Both use the inherited clock for checkpoint jobs. Keep synchronous
+Unicorn requests parked at the snapshot rendezvous. A successful CreateProcess
+reply leaves the child held until the guest has received its handles. Scheduled
+launches have no caller to release them, so the dispatcher does that directly.
+
 Keep the [exit status and parent reply](../crates/pocket-session/src/launch/error.rs)
 separate. A missing parent override preserves the startup guard's error.
 Desktop permits a trace-only CPU fallback. Android requires Unicorn.

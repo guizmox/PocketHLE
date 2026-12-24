@@ -33,7 +33,7 @@ impl ProcessStartup {
         &mut self.error
     }
 
-    fn ready(&mut self, stop: &AtomicBool) -> bool {
+    pub(super) fn ready(&mut self, stop: &AtomicBool) -> bool {
         if let Some(reply) = self.ack.take() {
             let _ = reply.send(Ok(()));
         }

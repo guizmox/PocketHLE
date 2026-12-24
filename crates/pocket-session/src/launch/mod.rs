@@ -1,5 +1,6 @@
 //! Shared configuration for native desktop and Android processes.
 //! The runner owns presentation, host services and the lifetime of graphics packs.
+pub mod child;
 mod cpu;
 mod display;
 mod error;
