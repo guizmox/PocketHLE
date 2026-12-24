@@ -49,6 +49,9 @@ use pocket_session::launch::{
     release_process, EntryPoint, Frontend, GuestProgram, LaunchError, NativeLaunch, ProcessStartup,
 };
 
+#[path = "session_stop.rs"]
+mod session_stop;
+
 #[cfg(feature = "unicorn")]
 #[path = "runner_snapshots.rs"]
 mod snapshots;
@@ -123,7 +126,7 @@ pub(crate) struct SessionState {
     #[cfg(feature = "unicorn")]
     sync_listing: Mutex<Option<std::sync::mpsc::Receiver<String>>>,
     visual: pocket_session::visual::VisualState,
-    user_stop: Arc<AtomicBool>,
+    stop: session_stop::SessionStop,
     session_error: pocket_session::SessionFailure,
     restore_requested: AtomicBool,
     #[cfg(feature = "unicorn")]
@@ -137,7 +140,6 @@ pub(crate) struct SessionState {
     restore_notice: Mutex<Option<u64>>,
     presentation: Option<Arc<crate::graphics::Presentation>>,
     system_media: Mutex<Option<SystemMediaStatus>>,
-    stop_all: Arc<AtomicBool>,
     /// Latest framebuffer the guest produced. The polling loop on
     /// the UI thread drains this slot and paints it; a write
     /// overwrites whatever was there because the UI only ever
@@ -170,7 +172,7 @@ impl SessionState {
     }
     fn new() -> Self {
         Self {
-            user_stop: Arc::new(AtomicBool::new(false)),
+            stop: Default::default(),
             session_error: Default::default(),
             restore_requested: AtomicBool::new(false),
             #[cfg(feature = "unicorn")]
@@ -183,7 +185,6 @@ impl SessionState {
             snapshot_notices: Mutex::new(Default::default()),
             restore_notice: Mutex::new(None),
             presentation: None,
-            stop_all: Arc::new(AtomicBool::new(false)),
             latest_frame: Mutex::new(None),
             #[cfg(feature = "unicorn")]
             dock: Default::default(),
@@ -262,8 +263,7 @@ impl Session {
     }
 
     pub fn request_stop(&self) {
-        self.state.user_stop.store(true, Ordering::Release);
-        self.state.stop_all.store(true, Ordering::Release);
+        self.state.stop.request_user_stop();
         self.send_input(InputCommand::Stop);
     }
 
@@ -342,6 +342,7 @@ impl Session {
             return false;
         }
         if !cfg!(feature = "unicorn")
+            || self.state.stop.user_requested()
             || !self.is_running()
             || self
                 .state
@@ -381,9 +382,14 @@ impl Session {
                 self.state.preparation.lock().ok()?.take();
                 match result {
                     Ok(Some(prepared)) => {
-                        *self.state.prepared_restore.lock().ok()? = Some(prepared);
+                        // A worker exiting independently can observe the request
+                        // before the pause. Keep it from taking the snapshot until
+                        // both signals have been published to the old session.
+                        let mut slot = self.state.prepared_restore.lock().ok()?;
+                        *slot = Some(prepared);
                         self.state.restore_requested.store(true, Ordering::Release);
-                        self.state.stop_all.store(true, Ordering::Release);
+                        self.state.stop.pause_for_restore();
+                        drop(slot);
                     }
                     Ok(None) => {
                         self.state.snapshot_busy.store(false, Ordering::Release);
@@ -556,26 +562,19 @@ fn run_game_to_completion(
             )
         });
         #[cfg(feature = "unicorn")]
-        if state.restore_requested.swap(false, Ordering::AcqRel)
-            && !state.user_stop.load(Ordering::Acquire)
-        {
-            let next = state
-                .prepared_restore
-                .lock()
-                .unwrap()
-                .take()
-                .ok_or_else(|| "Missing validated snapshot".to_owned());
-            match next {
-                Ok(prepared) => {
-                    // All old CPU/native jobs have joined before resetting stop or
-                    // reusing the persistent Android presentation root.
+        if state.restore_requested.swap(false, Ordering::AcqRel) {
+            let prepared = state.prepared_restore.lock().unwrap().take();
+            match state.stop.resume_after_join(prepared, &state.session_error) {
+                Ok(Some(prepared)) => {
                     saved = Some(prepared);
                     receiver = hook.take_input_receiver();
                     state.latest_frame.lock().unwrap().take();
                     state.presentation_stats.lock().unwrap().take();
                     state.audio.lock().unwrap().take();
-                    state.session_error.reset_after_join(&state.stop_all);
                     continue;
+                }
+                Ok(None) => {
+                    state.snapshot_busy.store(false, Ordering::Release);
                 }
                 Err(error) => {
                     let diagnostic =
@@ -589,7 +588,7 @@ fn run_game_to_completion(
             .session_error
             .diagnostic(hook.runtime_error.as_deref());
         let diagnostic = pocket_library::session_diagnostic::classify(
-            state.user_stop.load(Ordering::Acquire),
+            state.stop.user_requested(),
             hook.started,
             code,
             hook.startup_exit,
@@ -1255,7 +1254,7 @@ impl SessionHook {
             #[cfg(feature = "unicorn")]
             snapshots: Default::default(),
             colors_random_gps: None,
-            stop_all: Arc::clone(&state.stop_all),
+            stop_all: state.stop.flag(),
             state,
             input_rx: Arc::new(Mutex::new(input_rx)),
             foreground: Arc::new(AtomicU32::new(1)),
@@ -1337,7 +1336,7 @@ impl FrameHook for SessionHook {
                     }
                     Ok(InputCommand::SystemMedia(command)) => self.controls.command(command),
                     Ok(InputCommand::Stop) => {
-                        self.state.user_stop.store(true, Ordering::Release);
+                        self.state.stop.request_user_stop();
                         stop_requested = true;
                     }
                     Ok(InputCommand::Snapshot { restore }) => self.snapshot_command(restore),
@@ -1426,6 +1425,32 @@ impl FrameHook for SessionHook {
         }
         self.publish_native(kernel, stop_requested)
     }
+}
+
+#[cfg(all(test, feature = "unicorn"))]
+#[test]
+fn session_stop_rejects_late_snapshots_and_preserves_cancellation() {
+    let (input_tx, input_rx) = channel();
+    let session = Session {
+        state: Arc::new(SessionState::new()),
+        input_tx,
+        worker: None,
+    };
+    let state = &session.state;
+    let worker_stop = state.stop.flag();
+    state.stop.pause_for_restore();
+    session.request_stop();
+    assert!(matches!(input_rx.try_recv(), Ok(InputCommand::Stop)));
+    assert_eq!(
+        state.stop.resume_after_join(Some(()), &state.session_error),
+        Ok(None)
+    );
+    assert!(worker_stop.load(Ordering::Acquire));
+    for restore in [false, true] {
+        assert!(!session.request_snapshot(restore));
+    }
+    assert!(matches!(input_rx.try_recv(), Err(TryRecvError::Empty)));
+    assert!(!state.snapshot_busy.load(Ordering::Acquire));
 }
 
 #[cfg(all(test, feature = "arm-diagnostics"))]

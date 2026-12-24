@@ -201,6 +201,11 @@ Use [SessionFailure](../crates/pocket-session/src/control.rs) to publish the
 first failure before signalling a stop. A local error takes precedence in
 that process's diagnostic. A user stop alone has no error. Reset the shared
 cause and stop flag only after every worker from the old session has joined.
+On Android, route user cancellation and the restart decision through
+[SessionStop](../frontends/pocket-android-jni/src/session_stop.rs). User stop
+is terminal for this session. A restore may clear a temporary stop only while
+holding the same lock as the user stop. Keep joins, channel operations and
+frame cleanup outside that lock.
 
 Keep [input routing](../crates/pocket-session/src/input/routing.rs) per process.
 Offer the physical key to the media player before phone conversion, including
