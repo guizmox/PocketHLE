@@ -28,10 +28,10 @@ does not by itself restrict export availability.
   also consult `HKLM\Explorer\Shell Folders` when a value is missing or empty.
 - At device startup, [application defaults](../crates/pocket-core/src/ce_image_defaults.rs)
   fill missing private registry values once per group. Existing values, including
-  empty ones, win. On first CE 2.11 use, Pocket IE needs `iexplore.exe`,
-  `asform.dll` and `webview.dll` for COM and HTML associations. Only the default
-  start page needs `blank.htm`. Older initialized devices with the full browser
-  and no Pocket IE marker keep their registry to preserve possible deletions.
+  empty ones, win. During built-in application setup, the presence of
+  `iexplore.exe`, `asform.dll` and `webview.dll` enables classic Pocket IE
+  COM and HTML defaults on any image. Only the fallback start page requires
+  `blank.htm`. Once initialized, profile changes and upgrades preserve deletions.
 - Optional TypeLib discovery scans up to 4,096 sorted EXE/DLL/OCX/CPL files
   (64 MiB each, 256 MiB total) once. Unreadable or oversized candidates are
   skipped with warnings. Invalid or oversized fonts are skipped independently
@@ -206,9 +206,12 @@ nonlocal return distinct when changing an owner.
 
 ## VFS and stores
 
-On CE 6, `IsValidLocale` checks the image's `\Windows\wince.nls` index for
-both installed and supported locales. Without a readable, valid CE 6 index,
-only the emulated default locale (en-US) is reported.
+For CE 3–6 images, `IsValidLocale` checks the guest `\Windows\wince.nls`
+index for both installed and supported locales. The reader accepts the
+five-DWORD header with fields 1 and 3 after the count and validates all
+LCID offsets. CE 2.11, standalone applications and missing or invalid
+indexes use en-US only. This check does not change the default language
+or provide localized formatting.
 
 The installed tree and writable overlay share a normalized guest
 namespace. Respect whiteouts, read-only overlays and the most specific

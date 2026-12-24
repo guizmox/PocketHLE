@@ -34,9 +34,6 @@ impl WindowsCeImage {
     pub(crate) fn complete_application_defaults(&self, registry: &mut Registry) -> Result<bool> {
         const WORD: &str = r"HKLM\Software\Microsoft\Pocket Word\Directories";
         let done = |name| registry.value(MARKER, name) == Some(RegistryValue::Dword(1));
-        let ce211 = matches!(self.version, (2, 11, _));
-        let ie_marker = registry.value(MARKER, "PocketIE");
-        let init_ie = ce211 && !done("PocketIE");
         const GROUPS: &[&str] = &[
             "BuiltInApplications",
             "ApplicationComClasses",
@@ -51,7 +48,7 @@ impl WindowsCeImage {
             "BrowserZoneDefaults",
             "BrowserCompatibilityDefaults",
         ];
-        if !init_ie && GROUPS.iter().all(|name| done(*name)) {
+        if GROUPS.iter().all(|name| done(*name)) {
             return Ok(false);
         }
         let files = std::fs::read_dir(&self.windows)?
@@ -66,11 +63,13 @@ impl WindowsCeImage {
         };
         let baseline = registry.isolated_copy();
         let mut staged = baseline.isolated_copy();
-        // A pre-marker device with the complete original browser was seeded
-        // at import. Do not revive values its owner may since have deleted.
-        let browser = has("iexplore.exe") && has("asform.dll") && has("webview.dll");
-        let imported_ie = ie_marker.is_none() && done("BuiltInApplications") && has("blank.htm");
-        if init_ie && browser && !imported_ie {
+        // Seed the classic Pocket IE stack with the other built-in apps.
+        // Never recreate deleted settings on upgrades or profile changes.
+        if !done("BuiltInApplications")
+            && has("iexplore.exe")
+            && has("asform.dll")
+            && has("webview.dll")
+        {
             if has("blank.htm") {
                 set_missing(
                     &mut staged,
@@ -98,13 +97,6 @@ impl WindowsCeImage {
                 "",
                 "iexplore.exe file:%1",
             )?;
-        }
-        // Zero records that a new device has not yet used the 2.11 profile.
-        if init_ie || ie_marker.is_none() {
-            anyhow::ensure!(
-                staged.set_value(MARKER, "PocketIE", RegistryValue::Dword(ce211.into())),
-                "CE Pocket IE marker failed"
-            );
         }
         if !done("BrowserCompatibilityDefaults") && has("mshtml.dll") {
             // An empty root allows normal class lookup without setting compatibility flags.

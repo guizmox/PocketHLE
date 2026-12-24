@@ -269,10 +269,10 @@ fn convert_default_locale(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     Ok(DispatchOutcome::ReturnedR0(resolved))
 }
 
-// CE 6 wince.nls starts with five DWORDs followed by (LCID, data offset)
-// pairs. Inspect the index only. Do not treat code-page entries as locales.
+// The observed CE 3/4/6 layout has five DWORDs followed by (LCID, offset)
+// pairs. Recognize the layout before interpreting the first table as locales.
 fn image_locale(kernel: &mut pocket_kernel::KernelState, locale: u32) -> Option<bool> {
-    if !kernel.is_ce6_image() {
+    if kernel.ce_version.is_none() || kernel.is_ce211_image() {
         return None;
     }
     let vfs = &mut kernel.vfs;
@@ -283,7 +283,10 @@ fn image_locale(kernel: &mut pocket_kernel::KernelState, locale: u32) -> Option<
     let found = (|| {
         let size = vfs.size(handle)?;
         let mut header = [0; 20];
-        if vfs.read(handle, &mut header)? != header.len() {
+        if vfs.read(handle, &mut header)? != header.len()
+            || header[4..8] != 1u32.to_le_bytes()
+            || header[8..12] != 3u32.to_le_bytes()
+        {
             return None;
         }
         let count = u32::from_le_bytes(header[..4].try_into().ok()?);

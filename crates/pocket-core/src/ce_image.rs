@@ -508,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn pocket_ie_follows_profile_once_and_blank_only_controls_start_page() {
+    fn pocket_ie_follows_components_once_and_blank_only_controls_start_page() {
         use pocket_kernel::registry::{Registry, RegistryValue};
         let root = tempfile::tempdir().unwrap();
         let windows = root.path().join("Windows");
@@ -530,9 +530,6 @@ mod tests {
         let mut registry = Registry::new();
         image.version = (3, 0, 0);
         image.complete_application_defaults(&mut registry).unwrap();
-        assert!(registry.value(server, "").is_none());
-        image.version = ce211;
-        image.complete_application_defaults(&mut registry).unwrap();
         assert_eq!(
             registry.value(server, ""),
             Some(RegistryValue::Sz("webview.dll".into()))
@@ -543,8 +540,6 @@ mod tests {
         );
         assert!(registry.value(home, "StartPage").is_none());
         assert!(registry.delete_value(server, ""));
-        image.version = (3, 0, 0);
-        image.complete_application_defaults(&mut registry).unwrap();
         image.version = ce211;
         assert!(!image.complete_application_defaults(&mut registry).unwrap());
         assert!(registry.value(server, "").is_none());
@@ -569,7 +564,12 @@ mod tests {
             old.value(home, "StartPage"),
             Some(RegistryValue::Sz("file:///windows/blank.htm".into()))
         );
-        assert!(old.delete_value(r"HKLM\Software\PocketHLE\ImageDefaults", "PocketIE"));
+        // A pre-upgrade CE 3 device had a zero profile marker.
+        old.set_value(
+            r"HKLM\Software\PocketHLE\ImageDefaults",
+            "PocketIE",
+            RegistryValue::Dword(0),
+        );
         assert!(old.delete_value(home, "StartPage"));
         image.complete_application_defaults(&mut old).unwrap();
         assert!(old.value(home, "StartPage").is_none());

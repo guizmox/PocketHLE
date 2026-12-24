@@ -16850,18 +16850,19 @@ fn destroy_dsa_accepts_null_and_releases_both_blocks_once() {
 }
 
 #[test]
-fn locale_validation_uses_ce6_image_and_checks_flags() {
+fn locale_validation_requires_an_image_and_a_valid_index() {
     use crate::bluetooth::tests::{call, setup};
     let (mut cpu, mut kernel, mut dispatcher) = setup();
     let dir = tempfile::tempdir().unwrap();
-    let table: Vec<_> = [1u32, 1, 3, 0, 0, 0x40c, 28, 0]
+    let path = dir.path().join("wince.nls");
+    let mut table: Vec<_> = [2u32, 1, 3, 0, 0, 0x40c, 36, 0x407, 40, 0, 0]
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();
-    std::fs::write(dir.path().join("wince.nls"), table).unwrap();
-    kernel.ce_version = Some((6, 0, 0));
+    std::fs::write(&path, &table).unwrap();
     kernel.vfs.mount_read_only(r"\Windows\", dir.path());
-    for (id, flags, expected) in [(0x40c, 1, 1), (0x40c, 2, 1), (0x409, 1, 0), (0x40c, 3, 0)] {
+    let mut check = |version, id, flags, expected| {
+        kernel.ce_version = version;
         assert_eq!(
             call(
                 &mut cpu,
@@ -16873,6 +16874,22 @@ fn locale_validation_uses_ce6_image_and_checks_flags() {
             ),
             DispatchOutcome::ReturnedR0(expected)
         );
+    };
+    for version in [(3, 0, 0), (4, 20, 0), (6, 0, 0)] {
+        for (id, flags, expected) in [(0x40c, 1, 1), (0x407, 2, 1), (0x409, 1, 0), (0x40c, 3, 0)] {
+            check(Some(version), id, flags, expected);
+        }
+    }
+    check(None, 0x40c, 1, 0);
+    check(Some((2, 11, 0)), 0x40c, 1, 0);
+    // A match in the first entry must not hide a corrupt second offset.
+    for index in [4, 8, 32] {
+        let saved = table[index];
+        table[index] = 0;
+        std::fs::write(&path, &table).unwrap();
+        check(Some((3, 0, 0)), 0x40c, 1, 0);
+        check(Some((3, 0, 0)), 0x409, 1, 1);
+        table[index] = saved;
     }
 }
 
