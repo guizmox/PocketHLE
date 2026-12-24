@@ -207,6 +207,14 @@ is terminal for this session. A restore may clear a temporary stop only while
 holding the same lock as the user stop. Keep joins, channel operations and
 frame cleanup outside that lock.
 
+On Desktop, keep [gamepad dispatch](../frontends/pocket-desktop/src/app/gamepad_input.rs)
+separate from [navigation](../frontends/pocket-desktop/src/app/gamepad_navigation.rs).
+Process capture and dialogs before ordinary bindings. Release bound keys even
+after focus loss. Route [keyboard](../frontends/pocket-desktop/src/app/keyboard_input.rs)
+and [virtual pad](../frontends/pocket-desktop/src/app/input_routing.rs) changes
+through [HeldButtons](../frontends/pocket-desktop/src/app/held_buttons.rs).
+Only the first press and the last release of a shared key reach the guest.
+
 Keep [input routing](../crates/pocket-session/src/input/routing.rs) per process.
 Offer the physical key to the media player before phone conversion, including
 releases after playback ends. Pass every Geofence event to the guest. Desktop
