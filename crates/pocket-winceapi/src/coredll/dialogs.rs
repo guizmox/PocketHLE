@@ -656,13 +656,12 @@ pub(super) fn sh_get_special_folder_path(
         0x28 => ("Profile", "\\My Documents"),
         _ => ("My Documents", "\\My Documents"),
     };
-    let folder = match ctx
-        .kernel
-        .registry
-        .value(r"HKLM\System\Explorer\Shell Folders", name)
-    {
-        Some(pocket_kernel::registry::RegistryValue::Sz(value)) if !value.is_empty() => value,
-        _ => fallback.to_string(),
+    let folder = if csidl == 0x02 && ctx.kernel.is_ce2_or_3_image() {
+        ctx.kernel.legacy_programs_path()
+    } else {
+        ctx.kernel
+            .shell_folder_override(name)
+            .unwrap_or_else(|| fallback.into())
     };
     if folder.encode_utf16().count() >= 260 {
         set_thread_error(ctx, 87);

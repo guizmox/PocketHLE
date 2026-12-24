@@ -30,10 +30,11 @@ Explorer's companion files. Import validates the image and launch target
 but cannot check every file an application might need. For a larger backup,
 the importer uses the filesystem subtree.
 
-On CE 2.11 and 3, if the default Programs folder is missing, PocketHLE-Reborn
-can populate it in the private overlay from executable shortcuts already
-present in `Windows`. Keep the original directory layout when it is
-available.
+On CE 2.11 and 3, the shell and shortcut setup respect the registry's
+Programs path. Otherwise they use `\Windows\Programs`, or an existing
+`\Windows\Start Menu\Programs` if it is the only one. When neither exists,
+the device can seed the former once from valid shortcuts in `\Windows`.
+The original image stays read-only.
 
 ## Files and isolation
 

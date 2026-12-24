@@ -1,60 +1,64 @@
 //! One-time, private image application registrations. Existing imported or
 //! user-edited values always win; no host registry or native DLL is executed.
-use super::ce_image::{read, WindowsCeImage};
-use anyhow::{Context, Result};
-use pocket_kernel::registry::Registry;
+use super::ce_image::{read_limited, WindowsCeImage};
+use anyhow::Result;
+use pocket_kernel::registry::{Registry, RegistryValue};
+
+const MARKER: &str = r"HKLM\Software\PocketHLE\ImageDefaults";
+
+fn set_missing(registry: &mut Registry, key: &str, name: &str, value: &str) -> Result<()> {
+    if registry.value(key, name).is_none()
+        && (!matches!(name, "" | "default")
+            || registry
+                .value(key, if name.is_empty() { "default" } else { "" })
+                .is_none())
+    {
+        anyhow::ensure!(
+            registry.set_value(key, name, RegistryValue::Sz(value.into())),
+            "Cannot initialize CE registry value {key} ({name})"
+        );
+    }
+    Ok(())
+}
+
+fn register_class(registry: &mut Registry, clsid: &str, file: &str, name: &str) -> Result<()> {
+    set_missing(
+        registry,
+        &format!(r"HKCR\CLSID\{clsid}\InprocServer32"),
+        name,
+        file,
+    )
+}
+
 impl WindowsCeImage {
     pub(crate) fn complete_application_defaults(&self, registry: &mut Registry) -> Result<bool> {
-        use pocket_kernel::registry::RegistryValue;
-        const MARKER: &str = r"HKLM\Software\PocketHLE\ImageDefaults";
         const WORD: &str = r"HKLM\Software\Microsoft\Pocket Word\Directories";
-        let word_done =
-            registry.value(MARKER, "BuiltInApplications") == Some(RegistryValue::Dword(1));
-        let com_done =
-            registry.value(MARKER, "ApplicationComClasses") == Some(RegistryValue::Dword(1));
-        let language_done =
-            registry.value(MARKER, "LanguageComClasses") == Some(RegistryValue::Dword(1));
-        let types_done =
-            registry.value(MARKER, "EmbeddedTypeLibraries") == Some(RegistryValue::Dword(1));
-        let media_done =
-            registry.value(MARKER, "MediaTransportClasses") == Some(RegistryValue::Dword(1));
-        let word_link_done =
-            registry.value(MARKER, "WordPadAssociation") == Some(RegistryValue::Dword(1));
-        let help_done =
-            registry.value(MARKER, "HelpProtocolAssociation") == Some(RegistryValue::Dword(1));
-        let file_done =
-            registry.value(MARKER, "FileProtocolAssociation") == Some(RegistryValue::Dword(1));
-        let web_done =
-            registry.value(MARKER, "WebProtocolAssociations") == Some(RegistryValue::Dword(1));
-        let html_done = registry.value(MARKER, "HtmlContentTypes") == Some(RegistryValue::Dword(1));
-        let zones_done =
-            registry.value(MARKER, "BrowserZoneDefaults") == Some(RegistryValue::Dword(1));
-        let compatibility_done =
-            registry.value(MARKER, "BrowserCompatibilityDefaults") == Some(RegistryValue::Dword(1));
-        if compatibility_done
-            && word_done
-            && com_done
-            && language_done
-            && types_done
-            && media_done
-            && word_link_done
-            && help_done
-            && file_done
-            && web_done
-            && html_done
-            && zones_done
-        {
+        let done = |name| registry.value(MARKER, name) == Some(RegistryValue::Dword(1));
+        let ce211 = matches!(self.version, (2, 11, _));
+        let ie_marker = registry.value(MARKER, "PocketIE");
+        let init_ie = ce211 && !done("PocketIE");
+        const GROUPS: &[&str] = &[
+            "BuiltInApplications",
+            "ApplicationComClasses",
+            "LanguageComClasses",
+            "EmbeddedTypeLibraries",
+            "MediaTransportClasses",
+            "WordPadAssociation",
+            "HelpProtocolAssociation",
+            "FileProtocolAssociation",
+            "WebProtocolAssociations",
+            "HtmlContentTypes",
+            "BrowserZoneDefaults",
+            "BrowserCompatibilityDefaults",
+        ];
+        if !init_ie && GROUPS.iter().all(|name| done(*name)) {
             return Ok(false);
         }
         let files = std::fs::read_dir(&self.windows)?
             .map(|e| e.map(|e| e.path()))
             .collect::<std::io::Result<Vec<_>>>()?;
-        anyhow::ensure!(
-            files.len() <= 4096,
-            "Too many CE application metadata files"
-        );
-        let system_file = |name: &str| {
-            files.iter().find(|p| {
+        let has = |name: &str| {
+            files.iter().any(|p| {
                 p.file_name()
                     .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
                     && p.is_file()
@@ -62,252 +66,182 @@ impl WindowsCeImage {
         };
         let baseline = registry.isolated_copy();
         let mut staged = baseline.isolated_copy();
-        if !compatibility_done {
-            if system_file("mshtml.dll").is_some() {
-                // MSHTML treats an absent compatibility root as failure even
-                // for its built-in script engines. An empty root permits the
-                // ordinary per-class lookup without setting compatibility flags.
-                anyhow::ensure!(
-                    staged.create_key(
-                        r"HKLM\Software\Microsoft\Internet Explorer\ActiveX Compatibility"
-                    ),
-                    "CE browser compatibility key allocation failed"
-                );
+        // A pre-marker device with the complete original browser was seeded
+        // at import. Do not revive values its owner may since have deleted.
+        let browser = has("iexplore.exe") && has("asform.dll") && has("webview.dll");
+        let imported_ie = ie_marker.is_none() && done("BuiltInApplications") && has("blank.htm");
+        if init_ie && browser && !imported_ie {
+            if has("blank.htm") {
+                set_missing(
+                    &mut staged,
+                    r"HKCU\Software\Apps\PocketIE",
+                    "StartPage",
+                    "file:///windows/blank.htm",
+                )?;
             }
+            register_class(
+                &mut staged,
+                "{2ECBC943-FF44-11CF-B8A5-A8AE00C10000}",
+                "asform.dll",
+                "",
+            )?;
+            register_class(
+                &mut staged,
+                "{698E3FCA-70C3-11D0-81E8-00A0C90AD20A}",
+                "webview.dll",
+                "",
+            )?;
+            set_missing(&mut staged, r"HKCR\.htm", "", "htmlfile")?;
+            set_missing(
+                &mut staged,
+                r"HKCR\htmlfile\shell\open\command",
+                "",
+                "iexplore.exe file:%1",
+            )?;
+        }
+        // Zero records that a new device has not yet used the 2.11 profile.
+        if init_ie || ie_marker.is_none() {
             anyhow::ensure!(
-                staged.set_value(
-                    MARKER,
-                    "BrowserCompatibilityDefaults",
-                    RegistryValue::Dword(1)
-                ),
-                "CE browser compatibility marker allocation failed"
+                staged.set_value(MARKER, "PocketIE", RegistryValue::Dword(ce211.into())),
+                "CE Pocket IE marker failed"
             );
         }
-        if !zones_done {
-            if system_file("urlmon.dll").is_some() && system_file("mshtml.dll").is_some() {
-                complete_browser_zones(&mut staged)?;
-            }
+        if !done("BrowserCompatibilityDefaults") && has("mshtml.dll") {
+            // An empty root allows normal class lookup without setting compatibility flags.
             anyhow::ensure!(
-                staged.set_value(MARKER, "BrowserZoneDefaults", RegistryValue::Dword(1)),
-                "CE browser zone marker allocation failed"
+                staged
+                    .create_key(r"HKLM\Software\Microsoft\Internet Explorer\ActiveX Compatibility"),
+                "CE browser compatibility key allocation failed"
             );
         }
-        if !html_done {
-            if system_file("mshtml.dll").is_some() && system_file("shdocvw.dll").is_some() {
-                for extension in [".htm", ".html"] {
-                    let key = format!(r"HKCR\{extension}");
-                    if staged.value(&key, "Content Type").is_none() {
-                        anyhow::ensure!(
-                            staged.set_value(
-                                &key,
-                                "Content Type",
-                                RegistryValue::Sz("text/html".into())
-                            ),
-                            "CE HTML content-type allocation failed"
-                        );
-                    }
-                }
-            }
-            anyhow::ensure!(
-                staged.set_value(MARKER, "HtmlContentTypes", RegistryValue::Dword(1)),
-                "CE HTML content-type marker failed"
-            );
+        if !done("BrowserZoneDefaults") && has("urlmon.dll") && has("mshtml.dll") {
+            complete_browser_zones(&mut staged)?;
         }
-        let has_document_host = ["mshtml.dll", "shdocvw.dll"]
-            .iter()
-            .all(|name| system_file(name).is_some());
+        let has_document_host = has("mshtml.dll") && has("shdocvw.dll");
+        if !done("HtmlContentTypes") && has_document_host {
+            for extension in [".htm", ".html"] {
+                set_missing(
+                    &mut staged,
+                    &format!(r"HKCR\{extension}"),
+                    "Content Type",
+                    "text/html",
+                )?;
+            }
+        }
         // The shell looks up a document view before URLMON can open the URL.
         // Keep imported and user-defined associations, including empty values.
-        for (done, marker, schemes, available) in [
+        for (marker, schemes, available) in [
+            ("FileProtocolAssociation", &["file"][..], true),
+            ("HelpProtocolAssociation", &["help"][..], has("peghelp.exe")),
             (
-                file_done,
-                "FileProtocolAssociation",
-                &["file"][..],
-                has_document_host,
-            ),
-            (
-                help_done,
-                "HelpProtocolAssociation",
-                &["help"][..],
-                has_document_host && system_file("peghelp.exe").is_some(),
-            ),
-            (
-                web_done,
                 "WebProtocolAssociations",
                 &["http", "https"][..],
-                has_document_host && system_file("urlmon.dll").is_some(),
+                has("urlmon.dll"),
             ),
         ] {
-            if done {
-                continue;
-            }
-            if available {
+            if has_document_host && available && !done(marker) {
                 for scheme in schemes {
-                    let key = format!(r"HKCR\{scheme}");
-                    if staged.value(&key, "ShellFolder").is_none() {
-                        anyhow::ensure!(
-                            staged.set_value(
-                                &key,
-                                "ShellFolder",
-                                RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into())
-                            ),
-                            "CE {scheme} document-view association allocation failed"
-                        );
-                    }
+                    set_missing(
+                        &mut staged,
+                        &format!(r"HKCR\{scheme}"),
+                        "ShellFolder",
+                        "{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}",
+                    )?;
                 }
             }
-            anyhow::ensure!(
-                staged.set_value(MARKER, marker, RegistryValue::Dword(1)),
-                "CE {marker} defaults marker allocation failed"
-            );
         }
-        // This CE6 filesystem carries letter.pwt/meetnote.pwt in Windows,
-        // but omits WordPad's required Templates registry value. Supply its
-        // directory in the private profile, preserving imported/saved choices.
-        if !word_done
-            && system_file("pword.exe").is_some()
-            && staged.value(WORD, "Templates").is_none()
-        {
-            anyhow::ensure!(
-                staged.set_value(WORD, "Templates", RegistryValue::Sz(r"\Windows".into())),
-                "CE application defaults allocation failed"
-            );
-        }
-        anyhow::ensure!(
-            staged.set_value(MARKER, "BuiltInApplications", RegistryValue::Dword(1)),
-            "CE application defaults allocation failed"
-        );
-        if !word_link_done {
-            // PWORD's native format is .pwd (also described by its supplied
-            // help). Some extracted hives omit the association entirely. Seed
-            // a private ProgID only when the image actually supplies PWORD;
-            // do not claim support for formats requiring absent converters.
+        if has("pword.exe") {
+            if !done("BuiltInApplications") {
+                set_missing(&mut staged, WORD, "Templates", r"\Windows")?;
+            }
             let extension = r"HKCR\.pwd";
-            if system_file("pword.exe").is_some()
+            if !done("WordPadAssociation")
                 && staged.value(extension, "").is_none()
                 && staged.value(extension, "default").is_none()
             {
-                for (key, value) in [
-                    (
-                        r"HKCR\PocketHLE.WordPad\shell\open\command",
-                        r#""\Windows\pword.exe" "%1""#,
-                    ),
-                    (extension, "PocketHLE.WordPad"),
-                ] {
-                    if staged.value(key, "").is_none() && staged.value(key, "default").is_none() {
-                        anyhow::ensure!(
-                            staged.set_value(key, "default", RegistryValue::Sz(value.into())),
-                            "CE WordPad association allocation failed"
-                        );
-                    }
-                }
+                set_missing(
+                    &mut staged,
+                    r"HKCR\PocketHLE.WordPad\shell\open\command",
+                    "default",
+                    r#""\Windows\pword.exe" "%1""#,
+                )?;
+                set_missing(&mut staged, extension, "default", "PocketHLE.WordPad")?;
             }
-            anyhow::ensure!(
-                staged.set_value(MARKER, "WordPadAssociation", RegistryValue::Dword(1)),
-                "CE WordPad association marker failed"
-            );
         }
-        if !com_done {
-            // The extracted CE6 hive names HTMLDocument in file associations
-            // but omits its server registration. The SDK class IDs select
-            // the original application DLLs; no dummy browser/player is used.
-            for (file, clsid) in [
-                ("mshtml.dll", "{25336920-03F9-11CF-8FD0-00AA00686F13}"),
-                ("mshtml.dll", "{25336921-03F9-11CF-8FD0-00AA00686F13}"),
-                ("msdxm.dll", "{22D6F312-B0F6-11D0-94AB-0080C74C7E95}"),
-            ] {
-                let key = format!(r"HKCR\CLSID\{clsid}\InprocServer32");
-                if system_file(file).is_some()
-                    && staged.value(&key, "").is_none()
-                    && staged.value(&key, "default").is_none()
-                {
-                    anyhow::ensure!(
-                        staged.set_value(&key, "default", RegistryValue::Sz(file.into())),
-                        "CE COM defaults allocation failed"
-                    );
-                }
-            }
-            anyhow::ensure!(
-                staged.set_value(MARKER, "ApplicationComClasses", RegistryValue::Dword(1)),
-                "CE COM defaults marker failed"
-            );
-        }
-        if !language_done {
-            // MSHTML uses the image's MultiLanguage server to encode form data.
-            const KEY: &str = r"HKCR\CLSID\{275C23E2-3747-11D0-9FEA-00AA003F8646}\InprocServer32";
-            if system_file("mlang.dll").is_some()
-                && staged.value(KEY, "").is_none()
-                && staged.value(KEY, "default").is_none()
-            {
-                anyhow::ensure!(
-                    staged.set_value(KEY, "default", RegistryValue::Sz("mlang.dll".into())),
-                    "CE MultiLanguage class registration failed"
-                );
-            }
-            anyhow::ensure!(
-                staged.set_value(MARKER, "LanguageComClasses", RegistryValue::Dword(1)),
-                "CE language class marker failed"
-            );
-        }
-        if !media_done {
-            // Native MSDXM's transport and event classes are in its class-factory
-            // table but absent from some extracted hives. Keep these registrations
-            // private to images that actually supply the original server.
-            if system_file("msdxm.dll").is_some() {
-                for clsid in [
+        // Keep independent upgrade markers for the native COM servers.
+        for (marker, file, classes) in [
+            (
+                "ApplicationComClasses",
+                "mshtml.dll",
+                &[
+                    "{25336920-03F9-11CF-8FD0-00AA00686F13}",
+                    "{25336921-03F9-11CF-8FD0-00AA00686F13}",
+                ][..],
+            ),
+            (
+                "ApplicationComClasses",
+                "msdxm.dll",
+                &["{22D6F312-B0F6-11D0-94AB-0080C74C7E95}"][..],
+            ),
+            (
+                "LanguageComClasses",
+                "mlang.dll",
+                &["{275C23E2-3747-11D0-9FEA-00AA003F8646}"][..],
+            ),
+            (
+                "MediaTransportClasses",
+                "msdxm.dll",
+                &[
                     "{0368BFF0-9870-11D0-94AB-0080C74C7E95}",
                     "{8A3F59E1-4994-11D1-A40D-00600831F336}",
-                ] {
-                    let key = format!(r"HKCR\CLSID\{clsid}\InprocServer32");
-                    if staged.value(&key, "").is_none() && staged.value(&key, "default").is_none() {
-                        anyhow::ensure!(
-                            staged.set_value(
-                                &key,
-                                "default",
-                                RegistryValue::Sz("msdxm.dll".into())
-                            ),
-                            "CE media class registration failed"
-                        );
-                    }
+                ][..],
+            ),
+        ] {
+            if !done(marker) && has(file) {
+                for clsid in classes {
+                    register_class(&mut staged, clsid, file, "default")?;
                 }
             }
-            anyhow::ensure!(
-                staged.set_value(MARKER, "MediaTransportClasses", RegistryValue::Dword(1)),
-                "CE media class marker failed"
-            );
         }
-        if !types_done {
+        if !done("EmbeddedTypeLibraries") {
             // The CE6 image omits installed TypeLib keys. Messenger loads /1
             // and /3 directly, but requests /2 by its registered GUID. Derive
             // registrations from actual resources, once per private profile;
             // never replace an imported path or resurrect a user deletion.
             let mut files = files;
+            files.retain(|file| {
+                file.extension().is_some_and(|ext| {
+                    ["exe", "dll", "ocx", "cpl"]
+                        .iter()
+                        .any(|e| ext.eq_ignore_ascii_case(e))
+                }) && !file.is_dir()
+            });
             files.sort();
-            let mut scanned = 0u64;
-            anyhow::ensure!(
-                files.len() <= 4096,
-                "Too many CE application metadata files"
-            );
+            if files.len() > 4096 {
+                log::warn!(
+                    "CE TypeLib scan limited to 4096 of {} candidates",
+                    files.len()
+                );
+                files.truncate(4096);
+            }
+            let mut remaining = 256 * 1024 * 1024;
             for file in files {
-                let extension = file
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_ascii_lowercase());
-                if !extension.is_some_and(|e| matches!(e.as_str(), "exe" | "dll" | "ocx" | "cpl")) {
-                    continue;
-                }
                 anyhow::ensure!(
                     pocket_cab::plain_path_below(&self.filesystem, &file, false),
                     "CE application metadata path cannot be a link"
                 );
-                let size = std::fs::metadata(&file)?.len();
-                scanned = scanned
-                    .checked_add(size)
-                    .context("CE application metadata scan overflow")?;
-                anyhow::ensure!(
-                    scanned <= 256 * 1024 * 1024,
-                    "CE application metadata scan exceeds 256 MiB"
-                );
-                let bytes = read(&file)?;
+                if remaining == 0 {
+                    log::warn!("CE TypeLib scan reached 256 MiB at {}", file.display());
+                    break;
+                }
+                let bytes = match read_limited(&file, remaining) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        log::warn!("Skipping CE TypeLib scan of {}: {error}", file.display());
+                        continue;
+                    }
+                };
+                remaining -= bytes.len() as u64;
                 let Ok(resources) = pocket_pe::file_resources(
                     &bytes,
                     &pocket_pe::ResourceKey::Name("TYPELIB".into()),
@@ -328,10 +262,14 @@ impl WindowsCeImage {
                     seed_library_registration(&mut staged, &library, &path)?;
                 }
             }
-            anyhow::ensure!(
-                staged.set_value(MARKER, "EmbeddedTypeLibraries", RegistryValue::Dword(1)),
-                "CE TypeLib defaults marker failed"
-            );
+        }
+        for &marker in GROUPS {
+            if !done(marker) {
+                anyhow::ensure!(
+                    staged.set_value(MARKER, marker, RegistryValue::Dword(1)),
+                    "CE {marker} marker failed"
+                );
+            }
         }
         anyhow::ensure!(
             registry.commit_isolated(&baseline, &staged),
@@ -345,7 +283,6 @@ fn seed_library_registration(
     library: &pocket_pe::typelib::Library,
     path: &str,
 ) -> Result<()> {
-    use pocket_kernel::registry::RegistryValue;
     let guid = pocket_pe::typelib::guid_string(&library.guid);
     let version = format!(
         r"HKCR\TypeLib\{guid}\{:x}.{:x}",
@@ -353,12 +290,7 @@ fn seed_library_registration(
     );
     let key = format!(r"{version}\{:x}\win32", library.lcid);
     for (key, value) in [(version, library.name.clone()), (key, path.to_owned())] {
-        if registry.value(&key, "").is_none() && registry.value(&key, "default").is_none() {
-            anyhow::ensure!(
-                registry.set_value(&key, "default", RegistryValue::Sz(value)),
-                "CE TypeLib defaults allocation failed"
-            );
-        }
+        set_missing(registry, &key, "default", &value)?;
     }
     Ok(())
 }

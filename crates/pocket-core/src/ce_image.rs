@@ -16,18 +16,39 @@ pub struct WindowsCeImage {
     hives: Vec<Hive>,
     fonts: Vec<(PathBuf, Vec<pocket_kernel::text::InstalledFont>, usize)>,
 }
-pub(super) fn read(path: &Path) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(64 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    anyhow::ensure!(
-        bytes.len() <= 64 * 1024 * 1024,
-        "CE metadata file exceeds 64 MiB: {}",
-        path.display()
-    );
-    Ok(bytes)
+const MAX_METADATA: u64 = 64 * 1024 * 1024;
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    read_limited(path, MAX_METADATA)
 }
+
+pub(super) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    let limit = limit.min(MAX_METADATA);
+    let mut bytes = Vec::new();
+    if file.metadata()?.len() <= limit {
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 <= limit {
+            return Ok(bytes);
+        }
+    }
+    anyhow::bail!("CE metadata exceeds {limit} bytes: {}", path.display())
+}
+
+fn load_font(
+    path: &Path,
+    remaining: usize,
+) -> Result<(Vec<pocket_kernel::text::InstalledFont>, usize)> {
+    let bytes = read_limited(path, remaining.min(8 * 1024 * 1024) as u64)?;
+    let len = bytes.len();
+    let faces = pocket_kernel::text::parse_resources(bytes).context("invalid font")?;
+    let size = len
+        .checked_mul(faces.len())
+        .filter(|size| *size <= remaining)
+        .context("font collection exceeds remaining budget")?;
+    Ok((faces, size))
+}
+
 /// Resolve existing ancestors before creating a directory. In particular a
 /// missing leaf below a Windows junction must not bypass the image boundary.
 fn resolve_pending_path(path: &Path) -> Result<PathBuf> {
@@ -190,6 +211,7 @@ impl WindowsCeImage {
         let mut rom_data_start = None;
         let mut fonts = Vec::new();
         let mut font_bytes = 0usize;
+        let mut font_limit_reported = false;
         for entry in &entries {
             anyhow::ensure!(
                 pocket_cab::plain_path_below(
@@ -239,21 +261,21 @@ impl WindowsCeImage {
                 }
                 ordinals.insert(name, names);
             } else if name.ends_with(".ttf") {
-                anyhow::ensure!(fonts.len() < 128, "Too many system fonts");
-                let bytes = read(&path)?;
-                anyhow::ensure!(bytes.len() <= 8 * 1024 * 1024, "CE font exceeds 8 MiB");
-                let faces = pocket_kernel::text::parse_resources(bytes.clone())
-                    .with_context(|| format!("Invalid CE font: {}", path.display()))?;
-                let outlines = bytes
-                    .len()
-                    .checked_mul(faces.len())
-                    .context("CE font size overflow")?;
-                font_bytes = font_bytes
-                    .checked_add(outlines)
-                    .context("CE font size overflow")?;
-                anyhow::ensure!(font_bytes <= 32 * 1024 * 1024, "CE fonts exceed 32 MiB");
-                // FontArc faces are shared by child processes, with per-process GDI ownership.
-                fonts.push((PathBuf::from(format!("/windows/{name}")), faces, outlines));
+                if fonts.len() >= 128 || font_bytes >= 32 * 1024 * 1024 {
+                    if !font_limit_reported {
+                        log::warn!("CE system font budget reached at {}", path.display());
+                        font_limit_reported = true;
+                    }
+                    continue;
+                }
+                let remaining = 32 * 1024 * 1024 - font_bytes;
+                match load_font(&path, remaining) {
+                    Ok((faces, outlines)) => {
+                        font_bytes += outlines;
+                        fonts.push((PathBuf::from(format!("/windows/{name}")), faces, outlines));
+                    }
+                    Err(error) => log::warn!("Skipping CE font {}: {error}", path.display()),
+                }
             }
         }
         anyhow::ensure!(
@@ -315,15 +337,12 @@ impl WindowsCeImage {
 fn seed_legacy_programs(state: &mut KernelState, data: &Path) -> Result<()> {
     use pocket_kernel::registry::RegistryValue;
     const WINDOWS: &str = r"\Windows";
-    const PROGRAMS: &str = r"\Windows\Programs";
+    use pocket_kernel::ce_runtime::LEGACY_PROGRAMS as PROGRAMS;
     const DEFAULTS: &str = r"HKLM\Software\PocketHLE\ImageDefaults";
     const INITIALIZED: &str = "LegacyPrograms";
 
     if state.registry.value(DEFAULTS, INITIALIZED).is_some()
-        || state
-            .registry
-            .value(r"HKLM\System\Explorer\Shell Folders", "Programs")
-            .is_some_and(|value| matches!(value, RegistryValue::Sz(path) if !path.is_empty() && !path.eq_ignore_ascii_case(PROGRAMS)))
+        || !state.legacy_programs_path().eq_ignore_ascii_case(PROGRAMS)
     {
         return Ok(());
     }
@@ -366,9 +385,16 @@ fn seed_legacy_programs(state: &mut KernelState, data: &Path) -> Result<()> {
         .context("Invalid CE Programs staging path")?;
     let staging = format!(r"{WINDOWS}\{name}");
     for (name, source) in shortcuts {
+        // Seed the shortcut contents only. CopyFile would bind timestamp
+        // overrides to the temporary path, breaking first-boot snapshots.
         state
             .vfs
-            .copy_file(&source, &format!(r"{staging}\{name}"), true)
+            .read_file_bytes(&source, 32 * 1024)
+            .and_then(|bytes| {
+                state
+                    .vfs
+                    .write_file_atomic(&format!(r"{staging}\{name}"), &bytes, true)
+            })
             .map_err(|code| anyhow::anyhow!("Copying CE shortcut {source} (error {code})"))?;
     }
     match state.vfs.rename(&staging, PROGRAMS) {
@@ -427,6 +453,138 @@ mod tests {
         process.state
     }
 
+    fn test_image(windows: PathBuf) -> WindowsCeImage {
+        WindowsCeImage {
+            filesystem: windows.parent().unwrap().to_owned(),
+            windows,
+            version: (6, 0, 0),
+            ordinals: Default::default(),
+            rom_data_start: None,
+            hives: vec![],
+            fonts: vec![],
+        }
+    }
+
+    #[test]
+    fn legacy_programs_respect_localization_and_existing_trees() {
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let windows = root.path().join("Windows");
+        std::fs::create_dir_all(windows.join("Start Menu/Programs")).unwrap();
+        std::fs::write(windows.join("Calc.exe"), []).unwrap();
+        std::fs::write(windows.join("Calculator.lnk"), br"17#\Windows\calc.exe").unwrap();
+        let mut state = state();
+        state.vfs.mount_read_only_filesystem("\\", root.path());
+        state.vfs.mount_filesystem("\\", data.path());
+        assert_eq!(
+            state.legacy_programs_path(),
+            r"\Windows\Start Menu\Programs"
+        );
+        seed_legacy_programs(&mut state, data.path()).unwrap();
+        assert!(state.vfs.attributes(r"\Windows\Programs").is_err());
+        state.vfs.create_directory(r"\Windows\Programs").unwrap();
+        assert_eq!(state.legacy_programs_path(), r"\Windows\Programs");
+        state.registry.set_value(
+            r"HKLM\System\Explorer\Shell Folders",
+            "Programs",
+            pocket_kernel::registry::RegistryValue::Sz(r"\Windows\Programmes".into()),
+        );
+        assert_eq!(state.legacy_programs_path(), r"\Windows\Programmes");
+    }
+
+    #[test]
+    fn pocket_ie_follows_profile_once_and_blank_only_controls_start_page() {
+        use pocket_kernel::registry::{Registry, RegistryValue};
+        let root = tempfile::tempdir().unwrap();
+        let windows = root.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        for name in ["IEXPLORE.EXE", "asform.dll"] {
+            std::fs::write(windows.join(name), []).unwrap();
+        }
+        let mut image = test_image(windows);
+        let ce211 = (2, 11, 0);
+        image.version = ce211;
+        let home = r"HKCU\Software\Apps\PocketIE";
+        let server = r"HKCR\CLSID\{698E3FCA-70C3-11D0-81E8-00A0C90AD20A}\InprocServer32";
+        let mut incomplete = Registry::new();
+        image
+            .complete_application_defaults(&mut incomplete)
+            .unwrap();
+        assert!(incomplete.value(r"HKCR\.htm", "").is_none());
+        std::fs::write(image.windows.join("WEBVIEW.DLL"), []).unwrap();
+        let mut registry = Registry::new();
+        image.version = (3, 0, 0);
+        image.complete_application_defaults(&mut registry).unwrap();
+        assert!(registry.value(server, "").is_none());
+        image.version = ce211;
+        image.complete_application_defaults(&mut registry).unwrap();
+        assert_eq!(
+            registry.value(server, ""),
+            Some(RegistryValue::Sz("webview.dll".into()))
+        );
+        assert_eq!(
+            registry.value(r"HKCR\.htm", ""),
+            Some(RegistryValue::Sz("htmlfile".into()))
+        );
+        assert!(registry.value(home, "StartPage").is_none());
+        assert!(registry.delete_value(server, ""));
+        image.version = (3, 0, 0);
+        image.complete_application_defaults(&mut registry).unwrap();
+        image.version = ce211;
+        assert!(!image.complete_application_defaults(&mut registry).unwrap());
+        assert!(registry.value(server, "").is_none());
+
+        std::fs::write(image.windows.join("BLANK.HTM"), []).unwrap();
+        let mut custom = Registry::new();
+        custom.set_value(
+            home,
+            "StartPage",
+            RegistryValue::Sz("file:///windows/custom.htm".into()),
+        );
+        custom.set_value(server, "default", RegistryValue::Sz(String::new()));
+        image.complete_application_defaults(&mut custom).unwrap();
+        assert_eq!(
+            custom.value(home, "StartPage"),
+            Some(RegistryValue::Sz("file:///windows/custom.htm".into()))
+        );
+        assert!(custom.value(server, "").is_none());
+        let mut old = Registry::new();
+        image.complete_application_defaults(&mut old).unwrap();
+        assert_eq!(
+            old.value(home, "StartPage"),
+            Some(RegistryValue::Sz("file:///windows/blank.htm".into()))
+        );
+        assert!(old.delete_value(r"HKLM\Software\PocketHLE\ImageDefaults", "PocketIE"));
+        assert!(old.delete_value(home, "StartPage"));
+        image.complete_application_defaults(&mut old).unwrap();
+        assert!(old.value(home, "StartPage").is_none());
+    }
+
+    #[test]
+    fn optional_metadata_is_bounded_and_does_not_block_other_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let windows = root.path().join("Windows");
+        std::fs::create_dir(&windows).unwrap();
+        let font = windows.join("font.ttf");
+        std::fs::write(&font, b"broken").unwrap();
+        assert!(load_font(&font, 32 * 1024 * 1024).is_err());
+        let bytes = include_bytes!("../../pocket-kernel/assets/fonts/WineTahoma.ttf");
+        std::fs::write(&font, bytes).unwrap();
+        assert!(load_font(&font, bytes.len() - 1).is_err());
+        assert_eq!(load_font(&font, bytes.len()).unwrap().1, bytes.len());
+        std::fs::File::create(windows.join("huge.ocx"))
+            .unwrap()
+            .set_len(MAX_METADATA + 1)
+            .unwrap();
+        std::fs::create_dir(windows.join("folder.dll")).unwrap();
+        std::fs::write(windows.join("pword.exe"), []).unwrap();
+        let mut registry = pocket_kernel::registry::Registry::new();
+        let image = test_image(windows);
+        assert!(image.complete_application_defaults(&mut registry).unwrap());
+        assert!(registry.value(r"HKCR\.pwd", "default").is_some());
+        assert!(!image.complete_application_defaults(&mut registry).unwrap());
+    }
+
     #[test]
     fn legacy_programs_seed_resolvable_rom_shortcuts_once() {
         let image = tempfile::tempdir().unwrap();
@@ -443,6 +601,7 @@ mod tests {
         state.vfs.mount_filesystem("\\", data.join("fs"));
         seed_legacy_programs(&mut state, &data).unwrap();
         let programs = r"\Windows\Programs";
+        assert_eq!(state.legacy_programs_path(), programs);
         let calculator = r"\Windows\Programs\Calculator.lnk";
         assert_eq!(
             state.vfs.read_file_bytes(calculator, 1024).unwrap(),
@@ -453,6 +612,9 @@ mod tests {
             .attributes(r"\Windows\Programs\Missing.lnk")
             .is_err());
         assert!(!windows.join("Programs").exists());
+        // A first-boot checkpoint must not refer to the renamed staging directory.
+        let saved = state.capture_snapshot().unwrap();
+        saved.restore(&mut state).unwrap();
         state.vfs.delete(calculator).unwrap();
         state.vfs.remove_directory(programs).unwrap();
         seed_legacy_programs(&mut state, &data).unwrap();
@@ -679,15 +841,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let windows = root.path().join("Windows");
         std::fs::create_dir(&windows).unwrap();
-        let image = WindowsCeImage {
-            filesystem: root.path().to_owned(),
-            windows,
-            version: (6, 0, 0),
-            ordinals: Default::default(),
-            rom_data_start: None,
-            hives: vec![],
-            fonts: vec![],
-        };
+        let image = test_image(windows);
         let key = r"HKCR\help";
         let marker = r"HKLM\Software\PocketHLE\ImageDefaults";
         for mask in 0..8 {
@@ -763,15 +917,7 @@ mod tests {
         for dll in ["MSHTML.DLL", "SHDOCVW.DLL", "URLMON.DLL"] {
             std::fs::write(windows.join(dll), []).unwrap();
         }
-        let image = WindowsCeImage {
-            filesystem: root.path().to_owned(),
-            windows,
-            version: (6, 0, 0),
-            ordinals: Default::default(),
-            rom_data_start: None,
-            hives: vec![],
-            fonts: vec![],
-        };
+        let image = test_image(windows);
         let marker = r"HKLM\Software\PocketHLE\ImageDefaults";
         let expected = RegistryValue::Sz("{E7E4BC40-E76A-11CE-A9BB-00AA004AE837}".into());
         let custom = RegistryValue::Sz(String::new());
@@ -804,15 +950,7 @@ mod tests {
         std::fs::create_dir(&windows).unwrap();
         std::fs::write(windows.join("PWORD.EXE"), []).unwrap();
         std::fs::write(windows.join("MSHTML.DLL"), []).unwrap();
-        let image = WindowsCeImage {
-            filesystem: root.path().to_owned(),
-            windows,
-            version: (6, 0, 0),
-            ordinals: Default::default(),
-            rom_data_start: None,
-            hives: vec![],
-            fonts: vec![],
-        };
+        let image = test_image(windows);
         let key = r"HKLM\Software\Microsoft\Pocket Word\Directories";
         let mut a = Registry::new();
         let b = Registry::new();

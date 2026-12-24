@@ -11,6 +11,8 @@ pub fn ce6_or_later(version: (u32, u32, u32)) -> bool {
     version.0 >= 6
 }
 
+pub const LEGACY_PROGRAMS: &str = r"\Windows\Programs";
+
 impl crate::KernelState {
     /// An imported image always owns its version. A Pocket PC preference
     /// does not switch the loader, registry or native CE services.
@@ -39,6 +41,36 @@ impl crate::KernelState {
 
     pub fn is_ce2_or_3_image(&self) -> bool {
         matches!(self.ce_version, Some((2 | 3, _, _)))
+    }
+
+    /// Some images (including CE 4) keep Explorer directly under HKLM.
+    pub fn shell_folder_override(&self, name: &str) -> Option<String> {
+        let path = |key| match self.registry.value(key, name) {
+            Some(crate::registry::RegistryValue::Sz(value)) if !value.is_empty() => Some(value),
+            _ => None,
+        };
+        path(r"HKLM\System\Explorer\Shell Folders").or_else(|| {
+            self.ce_version
+                .and_then(|_| path(r"HKLM\Explorer\Shell Folders"))
+        })
+    }
+
+    /// Keep a Start Menu tree if it is the only one on the legacy image.
+    pub fn legacy_programs_path(&self) -> String {
+        if let Some(path) = self.shell_folder_override("Programs") {
+            return path;
+        }
+        let directory = |path| {
+            self.vfs
+                .attributes(path)
+                .is_ok_and(|flags| flags & 0x10 != 0)
+        };
+        let start = r"\Windows\Start Menu\Programs";
+        if !directory(LEGACY_PROGRAMS) && directory(start) {
+            start.into()
+        } else {
+            LEGACY_PROGRAMS.into()
+        }
     }
 
     pub fn uses_legacy_shell_trap(&self) -> bool {

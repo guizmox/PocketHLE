@@ -24,10 +24,19 @@ does not by itself restrict export availability.
 
 - [Image adapter](../crates/pocket-core/src/ce_image.rs) validates the extracted
   tree and reads system exports, fonts, hives and fixed ROM data addresses.
-- On device initialization, a CE 2.11 image with the Pocket IE executable,
-  its browser components and `blank.htm` gets missing Pocket IE registry
-  values in the private device. Imported values take precedence. The original
-  guest DLLs must still contain valid native COM class tables.
+- Shell folder queries prefer `HKLM\System\Explorer\Shell Folders`. Images
+  also consult `HKLM\Explorer\Shell Folders` when a value is missing or empty.
+- At device startup, [application defaults](../crates/pocket-core/src/ce_image_defaults.rs)
+  fill missing private registry values once per group. Existing values, including
+  empty ones, win. On first CE 2.11 use, Pocket IE needs `iexplore.exe`,
+  `asform.dll` and `webview.dll` for COM and HTML associations. Only the default
+  start page needs `blank.htm`. Older initialized devices with the full browser
+  and no Pocket IE marker keep their registry to preserve possible deletions.
+- Optional TypeLib discovery scans up to 4,096 sorted EXE/DLL/OCX/CPL files
+  (64 MiB each, 256 MiB total) once. Unreadable or oversized candidates are
+  skipped with warnings. Invalid or oversized fonts are skipped independently
+  (128 files, 8 MiB each, 32 MiB of outlines). Path isolation and mandatory
+  system metadata checks still apply.
 - [PE loader](../crates/pocket-pe/src/lib.rs) uses validated packed CE
   `.pdata` to recover ARM execution metadata for certain reconstructed ROM
   modules with an incorrect MIPS COFF tag. It preserves ARM/Thumb entry state

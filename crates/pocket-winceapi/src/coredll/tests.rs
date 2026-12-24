@@ -82,6 +82,54 @@ fn zero_viewport_reports_the_old_origin_and_rejects_an_unsupported_translation()
 }
 
 #[test]
+fn programs_folder_uses_the_image_profile_not_the_standalone_version() {
+    use crate::bluetooth::tests::{call, setup};
+    let (mut cpu, mut kernel, mut dispatcher) = setup();
+    kernel.pocketpc_version = Some((3, 0, 0));
+    let mut check = |kernel: &mut pocket_kernel::KernelState, path: &str| {
+        assert_eq!(
+            call(
+                &mut cpu,
+                kernel,
+                &mut dispatcher,
+                "coredll.dll",
+                "SHGetSpecialFolderPathW",
+                &[0, 0x1600, 2, 0],
+            ),
+            DispatchOutcome::ReturnedR0(1)
+        );
+        let expected: Vec<_> = path
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(
+            cpu.read_mem(0x1600, expected.len() as u32).unwrap(),
+            expected
+        );
+        assert!(kernel.vfs.attributes(path).is_err());
+    };
+    check(&mut kernel, r"\Windows\Start Menu\Programs");
+    for version in [(2, 11, 0), (3, 0, 0)] {
+        kernel.ce_version = Some(version);
+        check(&mut kernel, r"\Windows\Programs");
+    }
+    kernel.ce_version = Some((4, 0, 0));
+    kernel.registry.set_value(
+        r"HKLM\Explorer\Shell Folders",
+        "Programs",
+        pocket_kernel::registry::RegistryValue::Sz(r"\Windows\Programmes".into()),
+    );
+    check(&mut kernel, r"\Windows\Programmes");
+    kernel.registry.set_value(
+        r"HKLM\System\Explorer\Shell Folders",
+        "Programs",
+        pocket_kernel::registry::RegistryValue::Sz(r"\Custom".into()),
+    );
+    check(&mut kernel, r"\Custom");
+}
+
+#[test]
 fn ce6_caller_trust_preserves_legacy_profile_defaults() {
     use crate::bluetooth::tests::{call, setup};
     let (mut cpu, mut kernel, mut dispatcher) = setup();
