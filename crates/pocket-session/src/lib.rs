@@ -30,6 +30,7 @@ pub mod compatibility;
 pub mod input;
 pub mod launch;
 pub mod pacing;
+pub mod presentation;
 #[cfg(feature = "snapshots")]
 pub mod snapshot;
 

@@ -52,10 +52,8 @@ impl Host for SessionHook {
         SessionHook::reap_children(self);
     }
     fn reset_foreground(&mut self) {
-        self.last_frame = 0;
-        self.last_emit_at = None;
+        self.frames.reset_preserving_overlay();
         self.last_shared = None;
-        self.saw_non_black = false;
     }
     fn fail(&mut self, error: String) {
         self.runtime_error = Some(error.clone());

@@ -184,6 +184,12 @@ After [execution](../crates/pocket-session/src/launch/execution.rs), present the
 final frame before classifying the exit. Release memory and publish process
 completion before joining children that may be waiting for the parent.
 
+For native frames, check [publication history](../crates/pocket-session/src/presentation.rs)
+before acquiring a shared GPU frame or reading pixels. An unchanged desktop
+present consumes the explicit boundary. A throttled draw stays pending. Android
+consumes a forced CPU refresh only when its slot is due. Keep CE composition
+and pixel transport in the frontends.
+
 Route live child requests through the [child dispatcher](../crates/pocket-session/src/launch/child.rs).
 Desktop inherits the parent clock. Android uses the host clock for live concurrent
 children. Both use the inherited clock for checkpoint jobs. Keep synchronous

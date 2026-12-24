@@ -29,6 +29,7 @@
 
 use pocket_core::child_jobs::{self, ChildJob};
 use pocket_core::kernel::{memory_division::MemoryDivision, ProcessHandleContext};
+use pocket_session::presentation::{self, Display, FrameHistory, Source};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -905,7 +906,7 @@ fn run_process_inner(
         }
     }
 
-    let blank = !hook.saw_non_black && !final_image;
+    let blank = !hook.frames.has_image() && !final_image;
     let (code, phase) = report.finish(&emu, hook.launched_child, blank, &mut summary_lines);
     hook.startup_exit = phase;
     release_process(emu, ce_view, code);
@@ -1070,13 +1071,10 @@ struct SessionHook {
     smartphone_keypad: bool,
     ce_environment: Option<pocket_session::ce::Environment>,
     accelerometer_keys: pocket_session::input::AccelerometerKeys,
-    last_frame: u64,
-    last_overlay: u64,
+    frames: FrameHistory,
     input_disconnected: bool,
-    last_emit_at: Option<Instant>,
     last_shared: Option<bool>,
     scratch: Vec<u8>,
-    saw_non_black: bool,
     started: bool,
     startup_exit: pocket_library::session_diagnostic::ExitPhase,
     launched_child: bool,
@@ -1138,10 +1136,7 @@ impl pocket_session::launch::child::ChildHost for SessionHook {
         if code != 0 {
             log::warn!("child outcome: {output}");
         }
-        self.last_frame = 0;
-        self.last_overlay = 0;
-        self.last_emit_at = None;
-        self.saw_non_black = false;
+        self.frames = FrameHistory::default();
     }
 
     fn reset_child_input(&mut self) {
@@ -1150,6 +1145,79 @@ impl pocket_session::launch::child::ChildHost for SessionHook {
 }
 
 impl SessionHook {
+    fn publish_native(&mut self, kernel: &mut KernelState, stop_requested: bool) -> FrameAction {
+        let overlay = match kernel.presentation_overlay_stamp() {
+            Ok(value) => value,
+            Err(error) => return presentation::fail(kernel, &mut self.runtime_error, error),
+        };
+        let bridge = self.state.presentation.as_ref();
+        let refresh = bridge.is_some_and(|p| p.cpu_refresh.load(Ordering::Acquire));
+        if self.foreground.load(Ordering::Acquire) == self.pid {
+            if let Some(due) = self.frames.due(
+                kernel.framebuffer.frame_counter,
+                overlay,
+                0,
+                refresh,
+                |last, _| presentation_phase(last, Instant::now()),
+            ) {
+                // Leave the refresh pending until the frame is actually due.
+                let forced_cpu_refresh =
+                    bridge.is_some_and(|p| p.cpu_refresh.swap(false, Ordering::AcqRel));
+                let export = bridge.is_some_and(|p| p.enabled.load(Ordering::Acquire));
+                let display = Display::Android {
+                    forced_refresh: forced_cpu_refresh,
+                };
+                let shared = display.shared_frame(kernel, export);
+                let is_shared = shared.is_some();
+                if self.last_shared != Some(is_shared) {
+                    log::info!(
+                        "PRESENTATION={} (Android)",
+                        if is_shared {
+                            "GPU_SHARED"
+                        } else {
+                            "CPU_UPLOAD"
+                        }
+                    );
+                    self.last_shared = Some(is_shared);
+                }
+                let result = due.capture(kernel, display, shared, |source| {
+                    Ok(match source {
+                        Source::Shared(fb, image) => {
+                            let size = image.size();
+                            FrameSnapshot {
+                                presentation_stats: fb.presentation_stats.clone(),
+                                width: fb.width,
+                                height: fb.height,
+                                texture_width: size.0,
+                                texture_height: size.1,
+                                rgba: Vec::new(),
+                                rgb565: false,
+                                backlight: fb.backlight_level(),
+                                shared: Some(image),
+                            }
+                        }
+                        Source::Cpu(fb) => {
+                            FrameSnapshot::from_framebuffer_into(fb, &mut self.scratch)
+                        }
+                    })
+                });
+                match result {
+                    Ok(Some(frame)) => push_frame(&self.state, frame),
+                    Ok(None) => return presentation::next_action(kernel, stop_requested, true),
+                    Err(error) => {
+                        log::error!("{error}");
+                        return presentation::fail(kernel, &mut self.runtime_error, error);
+                    }
+                }
+            }
+        }
+        presentation::next_action(
+            kernel,
+            stop_requested,
+            self.foreground.load(Ordering::Acquire) == self.pid,
+        )
+    }
+
     fn has_managed_restore(&self) -> bool {
         #[cfg(feature = "unicorn")]
         {
@@ -1295,13 +1363,10 @@ impl SessionHook {
             smartphone_keypad: false,
             ce_environment: None,
             accelerometer_keys: Default::default(),
-            last_frame: 0,
-            last_overlay: 0,
+            frames: FrameHistory::default(),
             input_disconnected: false,
-            last_emit_at: None,
             last_shared: None,
             scratch: Vec::new(),
-            saw_non_black: false,
             started: false,
             startup_exit: pocket_library::session_diagnostic::ExitPhase::Normal,
             launched_child: false,
@@ -1425,9 +1490,7 @@ impl FrameHook for SessionHook {
                 .input(&mut ce_input, &self.foreground)
                 .and_then(|_| environment.drain(self.pid, kernel, &self.foreground))
             {
-                self.runtime_error = Some(error.to_string());
-                kernel.should_stop = true;
-                return FrameAction::Stop;
+                return presentation::fail(kernel, &mut self.runtime_error, error.to_string());
             }
         }
         #[cfg(feature = "unicorn")]
@@ -1468,146 +1531,15 @@ impl FrameHook for SessionHook {
                 Ok(())
             });
             if let Err(error) = result {
-                self.runtime_error = Some(error.to_string());
-                kernel.should_stop = true;
-                return FrameAction::Stop;
+                return presentation::fail(kernel, &mut self.runtime_error, error.to_string());
             }
-            return if stop_requested {
-                kernel.should_stop = true;
-                FrameAction::Stop
-            } else if self.foreground.load(Ordering::Acquire) != self.pid {
-                FrameAction::ContinueInBackground
-            } else {
-                FrameAction::Continue
-            };
+            return presentation::next_action(
+                kernel,
+                stop_requested,
+                self.foreground.load(Ordering::Acquire) == self.pid,
+            );
         }
-        let overlay = match kernel.presentation_overlay_stamp() {
-            Ok(v) => v,
-            Err(error) => {
-                self.runtime_error = Some(error);
-                kernel.should_stop = true;
-                return FrameAction::Stop;
-            }
-        };
-        let guest_changed = kernel.framebuffer.frame_counter != self.last_frame;
-        let counter = kernel.framebuffer.frame_counter;
-        let cpu_refresh = self
-            .state
-            .presentation
-            .as_ref()
-            .is_some_and(|p| p.cpu_refresh.load(Ordering::Acquire));
-        if self.foreground.load(Ordering::Acquire) == self.pid
-            && (counter != self.last_frame || cpu_refresh || overlay != self.last_overlay)
-        {
-            let now = Instant::now();
-            if let Some(phase) = presentation_phase(self.last_emit_at, now) {
-                let forced_cpu_refresh = self
-                    .state
-                    .presentation
-                    .as_ref()
-                    .is_some_and(|p| p.cpu_refresh.swap(false, Ordering::AcqRel));
-                let export = self
-                    .state
-                    .presentation
-                    .as_ref()
-                    .is_some_and(|p| p.enabled.load(Ordering::Acquire));
-                let shared = if forced_cpu_refresh
-                    || !export
-                    || kernel.framebuffer.has_system_video()
-                    || kernel.requires_cpu_presentation_overlay()
-                {
-                    None
-                } else {
-                    pocket_core::winceapi::gles::take_shared_window_frame(&kernel.framebuffer)
-                };
-                let is_shared = shared.is_some();
-                if self.last_shared != Some(is_shared) {
-                    log::info!(
-                        "PRESENTATION={} (Android)",
-                        if is_shared {
-                            "GPU_SHARED"
-                        } else {
-                            "CPU_UPLOAD"
-                        }
-                    );
-                    self.last_shared = Some(is_shared);
-                }
-                if let Some(shared) = shared {
-                    let size = shared.size();
-                    self.saw_non_black = true;
-                    self.last_frame = counter;
-                    self.last_overlay = overlay;
-                    self.last_emit_at = Some(phase);
-                    push_frame(
-                        &self.state,
-                        FrameSnapshot {
-                            presentation_stats: kernel.framebuffer.presentation_stats.clone(),
-                            width: kernel.framebuffer.width,
-                            height: kernel.framebuffer.height,
-                            texture_width: size.0,
-                            texture_height: size.1,
-                            rgba: Vec::new(),
-                            rgb565: false,
-                            backlight: kernel.framebuffer.backlight_level(),
-                            shared: Some(shared),
-                        },
-                    );
-                } else {
-                    let black = match kernel.framebuffer.cpu() {
-                        Ok(frame) => frame.is_all_black(),
-                        Err(error) => {
-                            log::error!("framebuffer read failed: {error}");
-                            self.runtime_error = Some(format!("framebuffer read failed: {error}"));
-                            kernel.should_stop = true;
-                            return FrameAction::Stop;
-                        }
-                    };
-                    if black
-                        && self.saw_non_black
-                        && !kernel.framebuffer.has_system_video()
-                        && !forced_cpu_refresh
-                        && !kernel.requires_cpu_presentation_overlay()
-                    {
-                        return if stop_requested {
-                            kernel.should_stop = true;
-                            FrameAction::Stop
-                        } else {
-                            FrameAction::Continue
-                        };
-                    }
-
-                    self.saw_non_black = !black;
-
-                    self.last_frame = counter;
-                    self.last_overlay = overlay;
-                    self.last_emit_at = Some(phase);
-                    if !kernel.gx_explicit_present && guest_changed {
-                        kernel.framebuffer.observe_ips();
-                    }
-                    let presentation = match kernel.presentation_framebuffer() {
-                        Ok(frame) => frame,
-                        Err(error) => {
-                            log::error!("presentation read failed: {error}");
-                            self.runtime_error = Some(format!("presentation read failed: {error}"));
-                            kernel.should_stop = true;
-                            return FrameAction::Stop;
-                        }
-                    };
-                    let frame =
-                        FrameSnapshot::from_framebuffer_into(&presentation, &mut self.scratch);
-                    push_frame(&self.state, frame);
-                }
-            }
-        }
-
-        if stop_requested {
-            kernel.should_stop = true;
-            FrameAction::Stop
-        } else if self.foreground.load(Ordering::Acquire) != self.pid {
-            FrameAction::ContinueInBackground
-        } else {
-            FrameAction::Continue
-        }
+        self.publish_native(kernel, stop_requested)
     }
 }
 
@@ -1939,7 +1871,7 @@ mod deferred_read_tests {
             fail: AtomicBool::new(false),
         });
         kernel.framebuffer.publish_gpu(source.clone()).unwrap();
-        hook.last_frame = kernel.framebuffer.frame_counter;
+        hook.frames.last_frame = kernel.framebuffer.frame_counter;
         let revision = kernel.framebuffer.frame_counter;
         bridge.cpu_refresh.store(true, Ordering::Release);
         assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
@@ -1968,11 +1900,11 @@ mod deferred_read_tests {
             fail: AtomicBool::new(true),
         });
         kernel.framebuffer.publish_gpu(source.clone()).unwrap();
-        hook.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
+        hook.frames.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
         assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
         assert_eq!(source.reads.load(Ordering::Relaxed), 0);
         assert!(!kernel.framebuffer.cpu_resident());
-        hook.last_emit_at = None;
+        hook.frames.last_emit_at = None;
         assert!(matches!(hook.on_frame(kernel), FrameAction::Stop));
         assert!(kernel.should_stop);
         assert_eq!(source.reads.load(Ordering::Relaxed), 1);

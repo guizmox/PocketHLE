@@ -4,6 +4,7 @@
 use pocket_core::child_jobs::{self, ChildJob};
 use pocket_core::winceapi::{self, SystemMediaCommand, SystemMediaInput, SystemMediaStatus};
 use pocket_session::pacing::presentation_phase;
+use pocket_session::presentation::{self, Display, FrameHistory, Source};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -579,7 +580,7 @@ impl Runner {
                 .ok()?;
             (!frame.is_all_black()).then(|| FrameSnapshot::from_framebuffer(&frame))
         });
-        let blank = !hook.saw_non_black && framebuffer.is_none();
+        let blank = !hook.frames.has_image() && framebuffer.is_none();
         let (exit_code, phase) =
             report.finish(&emu, hook.launched_child, blank, &mut summary_lines);
         hook.startup_exit = phase;
@@ -862,20 +863,15 @@ struct RunHook {
     foreground: Arc<AtomicU32>,
     pid: u32,
     children: Vec<ChildJob<(RunOutcome, u32)>>,
-    last_frame: u64,
-    last_overlay: u64,
+    frames: FrameHistory,
     frame_send_failed: bool,
     input_disconnected: bool,
-    /// Phase of the last published snapshot, shared by explicit and implicit paths.
-    last_emit_at: Option<Instant>,
     frame_interval: Option<Duration>,
-    last_completed: u64,
     /// Reusable host-side scratch buffer for the RGBA conversion.
     /// `FrameSnapshot::fill_from_framebuffer` swaps it with the
     /// outgoing `Vec<u8>` so we keep amortising the same allocation
     /// for the entire run instead of growing one per delivered frame.
     scratch: Vec<u8>,
-    saw_non_black: bool,
     started: bool,
     startup_exit: pocket_library::session_diagnostic::ExitPhase,
     launched_child: bool,
@@ -949,6 +945,55 @@ impl pocket_session::launch::child::ChildHost for RunHook {
 }
 
 impl RunHook {
+    fn publish_native(&mut self, state: &mut KernelState, stop_requested: bool) -> FrameAction {
+        if !self.frame_send_failed && self.foreground.load(Ordering::Acquire) == self.pid {
+            if let Some(tx) = &self.frame_tx {
+                let overlay = match state.presentation_overlay_stamp() {
+                    Ok(value) => value,
+                    Err(error) => return presentation::fail(state, &mut self.runtime_error, error),
+                };
+                let completed = state.framebuffer.presentation_stats.completed();
+                let limit = self.frame_interval;
+                if let Some(due) = self.frames.due(
+                    state.framebuffer.frame_counter,
+                    overlay,
+                    completed,
+                    false,
+                    |last, explicit| {
+                        let interval =
+                            limit.or_else(|| (!explicit).then_some(IMPLICIT_FRAME_INTERVAL));
+                        presentation_phase(last, Instant::now(), interval)
+                    },
+                ) {
+                    let shared = Display::Desktop.shared_frame(state, true);
+                    let result =
+                        due.capture(state, Display::Desktop, shared, |source| match source {
+                            Source::Shared(fb, image) => FrameSnapshot::from_shared(fb, image),
+                            Source::Cpu(fb) => {
+                                Ok(FrameSnapshot::fill_from_framebuffer(fb, &mut self.scratch))
+                            }
+                        });
+                    match result {
+                        Ok(Some(mut snapshot)) => {
+                            snapshot.text_input = state.accepts_text_input();
+                            self.frame_send_failed = tx.send(snapshot).is_err();
+                        }
+                        Ok(None) => return presentation::next_action(state, stop_requested, true),
+                        Err(error) => {
+                            log::error!("{error}");
+                            return presentation::fail(state, &mut self.runtime_error, error);
+                        }
+                    }
+                }
+            }
+        }
+        presentation::next_action(
+            state,
+            stop_requested,
+            self.foreground.load(Ordering::Acquire) == self.pid,
+        )
+    }
+
     fn has_managed_restore(&self) -> bool {
         #[cfg(feature = "unicorn")]
         {
@@ -1105,11 +1150,7 @@ impl RunHook {
     }
 
     fn reset_process(&mut self) {
-        self.last_frame = 0;
-        self.last_overlay = 0;
-        self.last_completed = 0;
-        self.last_emit_at = None;
-        self.saw_non_black = false;
+        self.frames = FrameHistory::default();
     }
 
     fn new(
@@ -1138,15 +1179,11 @@ impl RunHook {
             foreground: Arc::new(AtomicU32::new(1)),
             pid: 1,
             children: Vec::new(),
-            last_frame: 0,
-            last_overlay: 0,
+            frames: FrameHistory::default(),
             frame_send_failed: false,
             input_disconnected: false,
-            last_emit_at: None,
             frame_interval: Some(IMPLICIT_FRAME_INTERVAL),
-            last_completed: 0,
             scratch: Vec::new(),
-            saw_non_black: false,
             started: false,
             startup_exit: pocket_library::session_diagnostic::ExitPhase::Normal,
             launched_child: false,
@@ -1290,9 +1327,7 @@ impl FrameHook for RunHook {
                 let mut input = std::collections::VecDeque::new();
                 let stop = self.drain_input(&mut input);
                 if let Err(error) = environment.input(&mut input, &self.foreground) {
-                    self.runtime_error = Some(error.to_string());
-                    state.should_stop = true;
-                    return FrameAction::Stop;
+                    return presentation::fail(state, &mut self.runtime_error, error.to_string());
                 }
                 stop
             } else {
@@ -1311,9 +1346,7 @@ impl FrameHook for RunHook {
         };
         if let Some(environment) = &ce_environment {
             if let Err(error) = environment.drain(self.pid, state, &self.foreground) {
-                self.runtime_error = Some(error.to_string());
-                state.should_stop = true;
-                return FrameAction::Stop;
+                return presentation::fail(state, &mut self.runtime_error, error.to_string());
             }
         }
         #[cfg(feature = "unicorn")]
@@ -1374,141 +1407,18 @@ impl FrameHook for RunHook {
                 Ok(())
             });
             if let Err(error) = result {
-                self.runtime_error = Some(error.to_string());
-                state.should_stop = true;
-                return FrameAction::Stop;
+                return presentation::fail(state, &mut self.runtime_error, error.to_string());
             }
         }
 
-        if ce_environment.is_none()
-            && !self.frame_send_failed
-            && self.foreground.load(Ordering::Acquire) == self.pid
-        {
-            if let Some(tx) = self.frame_tx.as_ref() {
-                let overlay = match state.presentation_overlay_stamp() {
-                    Ok(v) => v,
-                    Err(error) => {
-                        self.runtime_error = Some(error);
-                        state.should_stop = true;
-                        return FrameAction::Stop;
-                    }
-                };
-                let counter = state.framebuffer.frame_counter;
-                let guest_changed = counter != self.last_frame;
-                let completed = state.framebuffer.presentation_stats.completed();
-                // Tomb Raider can finish GXEndDraw without changing the image.
-                // Consume that boundary so it cannot promote a later GDI draw
-                // to an explicit present. Keep throttled image changes pending.
-                if !guest_changed && overlay == self.last_overlay {
-                    self.last_completed = completed;
-                } else {
-                    let explicit = completed != self.last_completed;
-                    let interval = self
-                        .frame_interval
-                        .or_else(|| (!explicit).then_some(IMPLICIT_FRAME_INTERVAL));
-                    let now = Instant::now();
-                    // Keep the presentation phase instead of restarting the
-                    // interval after each GPU readback/scheduler delay. The
-                    // latter accumulates jitter and periodically skips frames.
-                    if let Some(phase) = presentation_phase(self.last_emit_at, now, interval) {
-                        let shared = if state.framebuffer.has_system_video() {
-                            None
-                        } else if !state.requires_cpu_presentation_overlay() {
-                            pocket_core::winceapi::gles::take_shared_window_frame(
-                                &state.framebuffer,
-                            )
-                        } else {
-                            // These overlays bypass shared-frame acquisition, so
-                            // the GLES handoff diagnostics cannot explain them.
-                            static SEEN: std::sync::atomic::AtomicU8 =
-                                std::sync::atomic::AtomicU8::new(0);
-                            let (reason, bit) = if state.shell_keyboard.visible {
-                                ("shell_keyboard_visible", 1)
-                            } else if state.presentation_menu_handle().is_some() {
-                                ("shell_menu_visible", 2)
-                            } else {
-                                ("window_overlay_visible", 4)
-                            };
-                            if SEEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-                                log::info!("SHARED_HANDOFF=CPU reason={reason} (first occurrence this process)");
-                            }
-                            None
-                        };
-                        let mut snapshot = if let Some(shared) = shared {
-                            match FrameSnapshot::from_shared(&state.framebuffer, shared) {
-                                Ok(frame) => frame,
-                                Err(error) => {
-                                    log::error!("GPU snapshot failed: {error}");
-                                    self.runtime_error =
-                                        Some(format!("GPU snapshot failed: {error}"));
-                                    state.should_stop = true;
-                                    return FrameAction::Stop;
-                                }
-                            }
-                        } else {
-                            let black = match state.framebuffer.cpu() {
-                                Ok(frame) => frame.is_all_black(),
-                                Err(error) => {
-                                    log::error!("framebuffer read failed: {error}");
-                                    self.runtime_error =
-                                        Some(format!("framebuffer read failed: {error}"));
-                                    state.should_stop = true;
-                                    return FrameAction::Stop;
-                                }
-                            };
-                            if black
-                                && self.saw_non_black
-                                && !state.framebuffer.has_system_video()
-                                && !state.requires_cpu_presentation_overlay()
-                            {
-                                return if stop_requested {
-                                    state.should_stop = true;
-                                    FrameAction::Stop
-                                } else {
-                                    FrameAction::Continue
-                                };
-                            }
-                            if !state.gx_explicit_present && guest_changed {
-                                state.framebuffer.observe_ips();
-                            }
-                            let presentation = match state.presentation_framebuffer() {
-                                Ok(frame) => frame,
-                                Err(error) => {
-                                    log::error!("presentation read failed: {error}");
-                                    self.runtime_error =
-                                        Some(format!("presentation read failed: {error}"));
-                                    state.should_stop = true;
-                                    return FrameAction::Stop;
-                                }
-                            };
-                            FrameSnapshot::fill_from_framebuffer(&presentation, &mut self.scratch)
-                        };
-                        // Valid GPU frames (including black clears) are accepted without a
-                        // full CPU black scan. Final CPU snapshots keep the legacy heuristic.
-                        self.saw_non_black = true;
-                        self.last_frame = counter;
-                        self.last_overlay = overlay;
-                        self.last_completed = completed;
-                        self.last_emit_at = Some(phase);
-                        snapshot.text_input = state.accepts_text_input();
-                        if tx.send(snapshot).is_err() {
-                            // GUI thread dropped the receiver — the user
-                            // closed the run screen / quit the launcher.
-                            self.frame_send_failed = true;
-                        }
-                    }
-                }
-            }
+        if ce_environment.is_none() {
+            return self.publish_native(state, stop_requested);
         }
-
-        if stop_requested {
-            state.should_stop = true;
-            FrameAction::Stop
-        } else if self.foreground.load(Ordering::Acquire) != self.pid {
-            FrameAction::ContinueInBackground
-        } else {
-            FrameAction::Continue
-        }
+        presentation::next_action(
+            state,
+            stop_requested,
+            self.foreground.load(Ordering::Acquire) == self.pid,
+        )
     }
 }
 
@@ -2275,7 +2185,7 @@ mod deferred_read_tests {
                         1
                     );
                     assert!(!k.framebuffer.cpu_resident());
-                    hook.last_emit_at = None;
+                    hook.frames.last_emit_at = None;
                     assert!(matches!(hook.on_frame(k), FrameAction::Continue));
                     assert!(
                         !k.framebuffer.cpu_resident(),
@@ -2320,11 +2230,11 @@ mod deferred_read_tests {
         hook.on_frame(kernel);
         assert!(rx.try_recv().is_err());
         kernel.gx_explicit_present = false;
-        hook.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
+        hook.frames.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
         kernel.framebuffer.fill(0x001f);
         hook.on_frame(kernel);
         assert!(rx.try_recv().is_err());
-        hook.last_emit_at = None;
+        hook.frames.last_emit_at = None;
         hook.on_frame(kernel);
         assert!(rx.try_recv().is_ok());
     }
@@ -2341,7 +2251,7 @@ mod deferred_read_tests {
         assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
         rx.try_recv().unwrap();
         // Even a stalled publisher cannot hold back an explicit Unlimited frame.
-        hook.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
+        hook.frames.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
         kernel.framebuffer.fill(0x07e0);
         assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
         assert!(
@@ -2354,7 +2264,7 @@ mod deferred_read_tests {
             &rx.try_recv().unwrap().cpu_rgba().unwrap()[..4],
             &[0, 255, 0, 255]
         );
-        assert_eq!(hook.last_completed, 1);
+        assert_eq!(hook.frames.last_completed, 1);
     }
 
     #[test]
@@ -2369,11 +2279,11 @@ mod deferred_read_tests {
             fail: AtomicBool::new(true),
         });
         kernel.framebuffer.publish_gpu(source.clone()).unwrap();
-        hook.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
+        hook.frames.last_emit_at = Some(Instant::now() + Duration::from_secs(60));
         assert!(matches!(hook.on_frame(kernel), FrameAction::Continue));
         assert_eq!(source.reads.load(Ordering::Relaxed), 0);
         assert!(!kernel.framebuffer.cpu_resident());
-        hook.last_emit_at = None;
+        hook.frames.last_emit_at = None;
         assert!(matches!(hook.on_frame(kernel), FrameAction::Stop));
         assert!(kernel.should_stop);
         assert_eq!(source.reads.load(Ordering::Relaxed), 1);
