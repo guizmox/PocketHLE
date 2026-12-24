@@ -262,17 +262,69 @@ fn render_node(
         rect.2,
         rect.3,
     );
-    let client = if let Some(c) = k.controls.get(hwnd) {
+    let client = paint_window(k, hwnd, &mut surface, rect, local, visible);
+    paint_overlays(k, hwnd, &mut surface, rect, local, visible);
+    for child in ordered_children(k, hwnd) {
+        render_node(
+            k,
+            child,
+            &mut surface,
+            (visible[0], visible[1]),
+            intersection(visible, client),
+            budget,
+            visited,
+            depth + 1,
+        )?;
+    }
+    paint_caret(k, hwnd, &mut surface, visible, client);
+    if let Some(region) = k.window_aux.regions.get(&hwnd) {
+        use crate::window_aux::clipped_region;
+        for [left, top, right, bottom] in clipped_region(region, (rect.0, rect.1), visible) {
+            let bytes = (right - left) as usize * 2;
+            for y in top..bottom {
+                let dst = ((y - target_origin.1) as usize * tw as usize
+                    + (left - target_origin.0) as usize)
+                    * 2;
+                let src =
+                    ((y - visible[1]) as usize * w as usize + (left - visible[0]) as usize) * 2;
+                target.pixels_mut()[dst..dst + bytes]
+                    .copy_from_slice(&buffer.pixels[src..src + bytes]);
+            }
+        }
+    } else {
+        target.blit_window_clipped(
+            visible[0] - target_origin.0,
+            visible[1] - target_origin.1,
+            &buffer,
+            w,
+            h,
+        );
+    }
+    *budget += count;
+    Ok(())
+}
+
+type WindowRect = (i32, i32, i32, i32);
+
+fn paint_window(
+    k: &KernelState,
+    hwnd: u32,
+    surface: &mut Surface<'_>,
+    rect: WindowRect,
+    local: WindowRect,
+    visible: [i32; 4],
+) -> [i32; 4] {
+    if let Some(c) = k.controls.get(hwnd) {
         let mut c = c.clone();
         c.x = local.0;
         c.y = local.1;
-        c.render_with_images(&mut surface, hwnd == k.controls.focus, Some(&k.gdi));
+        c.render_with_images(surface, hwnd == k.controls.focus, Some(&k.gdi));
         bounds(rect)
     } else if let Some(p) = k.controls.panel(hwnd) {
         let mut p = p.clone();
         p.x = local.0;
         p.y = local.1;
-        p.render(&mut surface);
+        p.render(surface);
         let origin = k.window_client_origin(hwnd).unwrap_or((rect.0, rect.1));
         [
             origin.0,
@@ -286,7 +338,7 @@ fn render_node(
         let mut font = crate::gdi::Font::new(-13);
         crate::text::bind_resource(&k.gdi.installed_fonts, &mut font);
         crate::windowing::draw_window_frame(
-            &mut surface,
+            surface,
             local,
             style,
             metrics,
@@ -344,7 +396,17 @@ fn render_node(
             origin.0.saturating_add(size.0),
             origin.1.saturating_add(size.1),
         ]
-    };
+    }
+}
+
+fn paint_overlays(
+    k: &KernelState,
+    hwnd: u32,
+    surface: &mut Surface<'_>,
+    rect: WindowRect,
+    local: WindowRect,
+    visible: [i32; 4],
+) {
     if let Some(control) = k.controls.get(hwnd) {
         if let Some(b) = k
             .window_dcs
@@ -364,7 +426,7 @@ fn render_node(
         // The native DC contains client pixels. List scrollbars use the
         // control's non-client bounds and remain visible over that bitmap.
         control.render_list_scrollbar(
-            &mut surface,
+            surface,
             (
                 local.0.saturating_sub(control.x),
                 local.1.saturating_sub(control.y),
@@ -372,7 +434,7 @@ fn render_node(
         );
     }
     k.controls
-        .render_list_marquee(&mut surface, hwnd, (local.0, local.1));
+        .render_list_marquee(surface, hwnd, (local.0, local.1));
     if k.gdi
         .shell_menus
         .bars
@@ -381,7 +443,7 @@ fn render_node(
     {
         k.gdi.shell_menus.render_bar_in(
             hwnd,
-            &mut surface,
+            surface,
             &k.gdi,
             &k.menu_items,
             (visible[0], visible[1]),
@@ -390,12 +452,15 @@ fn render_node(
     if let Some(&bar) = k.window_aux.classic.menu_bars.get(&hwnd) {
         k.gdi.shell_menus.render_bar_in(
             bar,
-            &mut surface,
+            surface,
             &k.gdi,
             &k.menu_items,
             (visible[0], visible[1]),
         );
     }
+}
+
+fn ordered_children(k: &KernelState, hwnd: u32) -> Vec<u32> {
     let mut children = k.controls.children_of(hwnd);
     children.extend(k.window_parents.iter().filter_map(|(&h, &p)| {
         (p == hwnd
@@ -417,25 +482,23 @@ fn render_node(
             }
         })
     });
-    for child in children {
-        render_node(
-            k,
-            child,
-            &mut surface,
-            (visible[0], visible[1]),
-            intersection(visible, client),
-            budget,
-            visited,
-            depth + 1,
-        )?;
-    }
+    children
+}
+
+fn paint_caret(
+    k: &KernelState,
+    hwnd: u32,
+    surface: &mut Surface<'_>,
+    visible: [i32; 4],
+    client: [i32; 4],
+) {
     if let Some(c) = k.native_caret().filter(|c| {
         c.hwnd == hwnd && c.shown(std::time::Instant::now(), k.window_aux.carets.blink_ms)
     }) {
         if let Some(o) = k.window_client_origin(hwnd) {
             let clip = intersection(visible, client);
             c.render(
-                &mut surface,
+                surface,
                 (
                     o.0.saturating_sub(visible[0]),
                     o.1.saturating_sub(visible[1]),
@@ -449,29 +512,4 @@ fn render_node(
             );
         }
     }
-    if let Some(region) = k.window_aux.regions.get(&hwnd) {
-        use crate::window_aux::clipped_region;
-        for [left, top, right, bottom] in clipped_region(region, (rect.0, rect.1), visible) {
-            let bytes = (right - left) as usize * 2;
-            for y in top..bottom {
-                let dst = ((y - target_origin.1) as usize * tw as usize
-                    + (left - target_origin.0) as usize)
-                    * 2;
-                let src =
-                    ((y - visible[1]) as usize * w as usize + (left - visible[0]) as usize) * 2;
-                target.pixels_mut()[dst..dst + bytes]
-                    .copy_from_slice(&buffer.pixels[src..src + bytes]);
-            }
-        }
-    } else {
-        target.blit_window_clipped(
-            visible[0] - target_origin.0,
-            visible[1] - target_origin.1,
-            &buffer,
-            w,
-            h,
-        );
-    }
-    *budget += count;
-    Ok(())
 }

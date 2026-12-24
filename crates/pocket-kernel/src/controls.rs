@@ -3805,6 +3805,18 @@ impl Controls {
             }
             return Some(ControlAction::Consumed);
         }
+        self.press_standard_control(hwnd, x, y, origin, (shift, control))
+    }
+
+    fn press_standard_control(
+        &mut self,
+        hwnd: u32,
+        x: i32,
+        y: i32,
+        origin: (i32, i32),
+        modifiers: (bool, bool),
+    ) -> Option<ControlAction> {
+        let child = self.get_mut(hwnd)?;
         if matches!(child.class, ControlClass::ListBox | ControlClass::ComboBox) && child.enabled {
             self.focus = hwnd;
             let child = self.get_mut(hwnd).unwrap();
@@ -3866,37 +3878,7 @@ impl Controls {
             return Some(ControlAction::Consumed);
         }
         if child.class == ControlClass::ListView && child.enabled {
-            if let Some(index) =
-                child.list_item_at_point(x - origin.0 - child.x, y - origin.1 - child.y)
-            {
-                child.select_list_item(index, shift, control);
-                self.capture = hwnd;
-                self.focus = hwnd;
-                return Some(ControlAction::Consumed);
-            }
-            let start = (
-                x - origin.0 - child.x,
-                y - origin.1 - child.y + child.list_scroll_y,
-            );
-            let baseline = child.current_list_selection().selected;
-            let multi = child.style & 4 == 0;
-            if !control && !shift {
-                child.change_list_selection(|s| s.selected.clear());
-            }
-            self.capture = hwnd;
-            self.focus = hwnd;
-            if multi {
-                self.list_marquee = Some(ListMarquee {
-                    hwnd,
-                    start,
-                    end: start,
-                    baseline,
-                    additive: control || shift,
-                    toggle: control,
-                    started: false,
-                });
-            }
-            return Some(ControlAction::Consumed);
+            return self.press_list(hwnd, x, y, origin, modifiers);
         }
         if child.class == ControlClass::Static {
             // STATIC is transparent to stylus input unless SS_NOTIFY is set.
@@ -3916,6 +3898,49 @@ impl Controls {
             self.capture = hwnd;
         }
         self.focus = hwnd;
+        Some(ControlAction::Consumed)
+    }
+
+    fn press_list(
+        &mut self,
+        hwnd: u32,
+        x: i32,
+        y: i32,
+        origin: (i32, i32),
+        modifiers: (bool, bool),
+    ) -> Option<ControlAction> {
+        let (shift, control) = modifiers;
+        let child = self.get_mut(hwnd)?;
+        if let Some(index) =
+            child.list_item_at_point(x - origin.0 - child.x, y - origin.1 - child.y)
+        {
+            child.select_list_item(index, shift, control);
+            self.capture = hwnd;
+            self.focus = hwnd;
+            return Some(ControlAction::Consumed);
+        }
+        let start = (
+            x - origin.0 - child.x,
+            y - origin.1 - child.y + child.list_scroll_y,
+        );
+        let baseline = child.current_list_selection().selected;
+        let multi = child.style & 4 == 0;
+        if !control && !shift {
+            child.change_list_selection(|s| s.selected.clear());
+        }
+        self.capture = hwnd;
+        self.focus = hwnd;
+        if multi {
+            self.list_marquee = Some(ListMarquee {
+                hwnd,
+                start,
+                end: start,
+                baseline,
+                additive: control || shift,
+                toggle: control,
+                started: false,
+            });
+        }
         Some(ControlAction::Consumed)
     }
 
@@ -4062,6 +4087,10 @@ impl Controls {
             self.capture = 0;
             return Some(action);
         }
+        self.release_captured_control(x, y)
+    }
+
+    fn release_captured_control(&mut self, x: i32, y: i32) -> Option<ControlAction> {
         let captured = self.capture;
         if captured == 0 {
             // Not our press — but still swallow a release over a
@@ -4336,7 +4365,6 @@ impl Controls {
         control: bool,
         gdi: Option<&crate::gdi::GdiState>,
     ) -> Option<ControlAction> {
-        const VK_BACK: u16 = 0x08;
         const VK_RETURN: u16 = 0x0D;
         const VK_SPACE: u16 = 0x20;
 
@@ -4386,163 +4414,19 @@ impl Controls {
                 Some(child.updown_action(vk == 0x26))
             }
             ControlClass::Tab if matches!(vk, 0x25..=0x28 | 0x24 | 0x23 | 0x20 | 0x0d) => {
-                let len = child.tab.items.len();
-                if len == 0 {
-                    return Some(ControlAction::Consumed);
-                }
-                let old = child.tab.focus.or(child.tab.selected).unwrap_or(0);
-                let next = match vk {
-                    0x24 => 0,
-                    0x23 => len - 1,
-                    0x25 | 0x26 => old.saturating_sub(1),
-                    0x27 | 0x28 => (old + 1).min(len - 1),
-                    _ => old,
-                };
-                child.tab.focus = Some(next);
-                if child.tab.selected == Some(next) {
-                    return Some(ControlAction::Consumed);
-                }
-                Some(ControlAction::Notify {
-                    parent: child.parent,
-                    id: child.id,
-                    hwnd: child.hwnd,
-                    code: (-552i32) as u32,
-                    index: next as i32,
-                })
+                child.handle_tab_key(vk)
             }
             ControlClass::ComboBox
                 if vk == 0x0d || (vk == 0x1b && child.choice_open) || vk == 0x73 =>
             {
-                let accepted = vk == 0x0d && child.choice_open;
-                child.choice_open = vk != 0x1b && !child.choice_open;
-                if accepted && child.list_selected.is_some() {
-                    Some(ControlAction::Notify {
-                        parent: child.parent,
-                        id: child.id,
-                        hwnd: child.hwnd,
-                        code: 9,
-                        index: child.list_selected.unwrap() as i32,
-                    })
-                } else {
-                    Some(ControlAction::Consumed)
-                }
+                child.handle_combo_key(vk)
             }
-            ControlClass::TrackBar if matches!(vk, 0x21..=0x28) => {
-                let (value, code) = match vk {
-                    0x24 => (child.track_range.0, 6),
-                    0x23 => (child.track_range.1, 7),
-                    0x21 => (child.track_pos.saturating_sub(child.track_page), 2),
-                    0x22 => (child.track_pos.saturating_add(child.track_page), 3),
-                    0x25 | 0x26 => (child.track_pos.saturating_sub(child.track_line), 0),
-                    _ => (child.track_pos.saturating_add(child.track_line), 1),
-                };
-                child.track_pos = value.clamp(child.track_range.0, child.track_range.1);
-                Some(ControlAction::Notify {
-                    parent: child.parent,
-                    id: child.id,
-                    hwnd: child.hwnd,
-                    code,
-                    index: child.track_pos,
-                })
-            }
+            ControlClass::TrackBar if matches!(vk, 0x21..=0x28) => child.handle_track_key(vk),
             ControlClass::ListBox | ControlClass::ComboBox if matches!(vk, 0x26 | 0x28) => {
-                if child.list_items.is_empty() {
-                    return Some(ControlAction::Consumed);
-                }
-                let next = match child.list_selected {
-                    Some(i) if vk == 0x26 => i.saturating_sub(1),
-                    Some(i) => (i + 1).min(child.list_items.len() - 1),
-                    None => 0,
-                };
-                child.select_choice(Some(next));
-                Some(ControlAction::Notify {
-                    parent: child.parent,
-                    id: child.id,
-                    hwnd: child.hwnd,
-                    code: 1,
-                    index: next as i32,
-                })
+                child.handle_choice_key(vk)
             }
-            ControlClass::ListView if control && vk == 0x41 => {
-                child.set_all_list_item_states(2, 2);
-                Some(ControlAction::Consumed)
-            }
-            ControlClass::ListView if vk == 0x20 => {
-                if let Some(i) = child.list_selected {
-                    child.select_list_item(i, shift, control);
-                }
-                Some(ControlAction::Consumed)
-            }
-            ControlClass::ListView if vk == 0x0d => Some(child.list_selected.map_or(
-                ControlAction::Consumed,
-                |index| ControlAction::Notify {
-                    parent: child.parent,
-                    id: child.id,
-                    hwnd: child.hwnd,
-                    code: (-4i32) as u32,
-                    index: index as i32,
-                },
-            )),
-            ControlClass::ListView if matches!(vk, 0x25..=0x28) => {
-                if child.list_items.is_empty() {
-                    return Some(ControlAction::Consumed);
-                }
-                if !child.list_icon_view() && (vk == 0x25 || vk == 0x27) {
-                    return None;
-                }
-                let step = if child.list_icon_view() && (vk == 0x26 || vk == 0x28) {
-                    child.list_columns()
-                } else {
-                    1
-                };
-                let next = match child.list_selected {
-                    Some(i) if vk == 0x25 || vk == 0x26 => i.saturating_sub(step),
-                    Some(i) => i.saturating_add(step).min(child.list_items.len() - 1),
-                    None => 0,
-                };
-                if control && !shift && child.style & 4 == 0 {
-                    child.change_list_selection(|s| s.focused = Some(next));
-                } else {
-                    child.select_list_item(next, shift, false);
-                }
-                child.list_ensure_visible(next);
-                Some(ControlAction::Notify {
-                    parent: child.parent,
-                    id: child.id,
-                    hwnd: child.hwnd,
-                    code: (-101i32) as u32,
-                    index: next as i32,
-                })
-            }
-            ControlClass::Edit => {
-                if child.edit_navigate(vk, shift, control, face.as_ref()) {
-                    return Some(ControlAction::Consumed);
-                }
-                if control {
-                    return None;
-                }
-                let changed = if vk == VK_BACK || vk == 0x2e {
-                    child.edit_delete(vk == VK_BACK, face.as_ref())
-                } else if child.style & 0x800 != 0 {
-                    false
-                } else {
-                    let insertion = match vk {
-                        VK_RETURN if child.style & 4 != 0 => "\r\n".into(),
-                        9 if child.style & 4 != 0 => "\t".into(),
-                        _ => vk_to_char(vk)?.to_string(),
-                    };
-                    let changed = child.edit.replace(&mut child.text, &insertion, false);
-                    if changed {
-                        child.edit_scroll_caret(face.as_ref());
-                    }
-                    changed
-                };
-                Some(if changed {
-                    child.edit_changed()
-                } else {
-                    ControlAction::Consumed
-                })
-            }
+            ControlClass::ListView => child.handle_list_key(vk, shift, control),
+            ControlClass::Edit => child.handle_edit_key(vk, shift, control, face.as_ref()),
             ControlClass::Button if vk == VK_SPACE || vk == VK_RETURN => {
                 let hwnd = child.hwnd;
                 let action = ControlAction::Clicked {
@@ -4556,7 +4440,178 @@ impl Controls {
             _ => None,
         }
     }
-
+}
+impl ChildWindow {
+    fn handle_tab_key(&mut self, vk: u16) -> Option<ControlAction> {
+        let len = self.tab.items.len();
+        if len == 0 {
+            return Some(ControlAction::Consumed);
+        }
+        let old = self.tab.focus.or(self.tab.selected).unwrap_or(0);
+        let next = match vk {
+            0x24 => 0,
+            0x23 => len - 1,
+            0x25 | 0x26 => old.saturating_sub(1),
+            0x27 | 0x28 => (old + 1).min(len - 1),
+            _ => old,
+        };
+        self.tab.focus = Some(next);
+        if self.tab.selected == Some(next) {
+            return Some(ControlAction::Consumed);
+        }
+        Some(ControlAction::Notify {
+            parent: self.parent,
+            id: self.id,
+            hwnd: self.hwnd,
+            code: (-552i32) as u32,
+            index: next as i32,
+        })
+    }
+    fn handle_combo_key(&mut self, vk: u16) -> Option<ControlAction> {
+        let accepted = vk == 0x0d && self.choice_open;
+        self.choice_open = vk != 0x1b && !self.choice_open;
+        if accepted && self.list_selected.is_some() {
+            Some(ControlAction::Notify {
+                parent: self.parent,
+                id: self.id,
+                hwnd: self.hwnd,
+                code: 9,
+                index: self.list_selected.unwrap() as i32,
+            })
+        } else {
+            Some(ControlAction::Consumed)
+        }
+    }
+    fn handle_track_key(&mut self, vk: u16) -> Option<ControlAction> {
+        let (value, code) = match vk {
+            0x24 => (self.track_range.0, 6),
+            0x23 => (self.track_range.1, 7),
+            0x21 => (self.track_pos.saturating_sub(self.track_page), 2),
+            0x22 => (self.track_pos.saturating_add(self.track_page), 3),
+            0x25 | 0x26 => (self.track_pos.saturating_sub(self.track_line), 0),
+            _ => (self.track_pos.saturating_add(self.track_line), 1),
+        };
+        self.track_pos = value.clamp(self.track_range.0, self.track_range.1);
+        Some(ControlAction::Notify {
+            parent: self.parent,
+            id: self.id,
+            hwnd: self.hwnd,
+            code,
+            index: self.track_pos,
+        })
+    }
+    fn handle_choice_key(&mut self, vk: u16) -> Option<ControlAction> {
+        if self.list_items.is_empty() {
+            return Some(ControlAction::Consumed);
+        }
+        let next = match self.list_selected {
+            Some(i) if vk == 0x26 => i.saturating_sub(1),
+            Some(i) => (i + 1).min(self.list_items.len() - 1),
+            None => 0,
+        };
+        self.select_choice(Some(next));
+        Some(ControlAction::Notify {
+            parent: self.parent,
+            id: self.id,
+            hwnd: self.hwnd,
+            code: 1,
+            index: next as i32,
+        })
+    }
+    fn handle_list_key(&mut self, vk: u16, shift: bool, control: bool) -> Option<ControlAction> {
+        match vk {
+            0x41 if control => {
+                self.set_all_list_item_states(2, 2);
+                Some(ControlAction::Consumed)
+            }
+            0x20 => {
+                if let Some(i) = self.list_selected {
+                    self.select_list_item(i, shift, control);
+                }
+                Some(ControlAction::Consumed)
+            }
+            0x0d => Some(self.list_selected.map_or(ControlAction::Consumed, |index| {
+                ControlAction::Notify {
+                    parent: self.parent,
+                    id: self.id,
+                    hwnd: self.hwnd,
+                    code: (-4i32) as u32,
+                    index: index as i32,
+                }
+            })),
+            0x25..=0x28 => {
+                if self.list_items.is_empty() {
+                    return Some(ControlAction::Consumed);
+                }
+                if !self.list_icon_view() && (vk == 0x25 || vk == 0x27) {
+                    return None;
+                }
+                let step = if self.list_icon_view() && (vk == 0x26 || vk == 0x28) {
+                    self.list_columns()
+                } else {
+                    1
+                };
+                let next = match self.list_selected {
+                    Some(i) if vk == 0x25 || vk == 0x26 => i.saturating_sub(step),
+                    Some(i) => i.saturating_add(step).min(self.list_items.len() - 1),
+                    None => 0,
+                };
+                if control && !shift && self.style & 4 == 0 {
+                    self.change_list_selection(|s| s.focused = Some(next));
+                } else {
+                    self.select_list_item(next, shift, false);
+                }
+                self.list_ensure_visible(next);
+                Some(ControlAction::Notify {
+                    parent: self.parent,
+                    id: self.id,
+                    hwnd: self.hwnd,
+                    code: (-101i32) as u32,
+                    index: next as i32,
+                })
+            }
+            _ => None,
+        }
+    }
+    fn handle_edit_key(
+        &mut self,
+        vk: u16,
+        shift: bool,
+        control: bool,
+        face: Option<&crate::gdi::Font>,
+    ) -> Option<ControlAction> {
+        const VK_BACK: u16 = 0x08;
+        const VK_RETURN: u16 = 0x0D;
+        if self.edit_navigate(vk, shift, control, face) {
+            return Some(ControlAction::Consumed);
+        }
+        if control {
+            return None;
+        }
+        let changed = if vk == VK_BACK || vk == 0x2e {
+            self.edit_delete(vk == VK_BACK, face)
+        } else if self.style & 0x800 != 0 {
+            false
+        } else {
+            let insertion = match vk {
+                VK_RETURN if self.style & 4 != 0 => "\r\n".into(),
+                9 if self.style & 4 != 0 => "\t".into(),
+                _ => vk_to_char(vk)?.to_string(),
+            };
+            let changed = self.edit.replace(&mut self.text, &insertion, false);
+            if changed {
+                self.edit_scroll_caret(face);
+            }
+            changed
+        };
+        Some(if changed {
+            self.edit_changed()
+        } else {
+            ControlAction::Consumed
+        })
+    }
+}
+impl Controls {
     /// Paint every visible panel and control over `surf`.
     ///
     /// Called once the application's own `WM_PAINT` has finished: on a

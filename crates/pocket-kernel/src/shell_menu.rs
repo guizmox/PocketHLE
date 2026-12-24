@@ -848,9 +848,65 @@ impl ShellMenus {
         let bar_rect = self.bars[&handle]
             .bounds
             .unwrap_or([0, height - HEIGHT, width, height]);
-        let in_bar = |x: i32, y: i32| {
-            x >= bar_rect[0] && y >= bar_rect[1] && x < bar_rect[2] && y < bar_rect[3]
-        };
+        if let Some(action) = self.adornment_input(handle, ev) {
+            return Some(action);
+        }
+        if self.tracking.is_none() && self.bars[&handle].menu == 0 && !self.bars[&handle].sip {
+            return None;
+        }
+        match ev {
+            InputEvent::PointerDown { x, y } => {
+                return self.menu_press(
+                    handle,
+                    (x.into(), y.into()),
+                    (width, height),
+                    bar_rect,
+                    menus,
+                    states,
+                    toolbars,
+                );
+            }
+            InputEvent::PointerUp { x, y } if self.captured => {
+                self.captured = false;
+                if (self.tracking.is_some()
+                    || !crate::windowing::contains(bar_rect, i32::from(x), i32::from(y)))
+                    && !self.path.is_empty()
+                {
+                    if let Some((depth, index)) =
+                        self.point_row(i32::from(x), i32::from(y), width, height, menus)
+                    {
+                        self.select_row(depth, index, menus);
+                        return Some(self.choose_row(depth, menus, states));
+                    }
+                    self.close();
+                }
+                return Some(Action::Consumed);
+            }
+            InputEvent::PointerMove { x, y } if !self.path.is_empty() => {
+                if let Some((depth, index)) =
+                    self.point_row(i32::from(x), i32::from(y), width, height, menus)
+                {
+                    self.select_row(depth, index, menus);
+                    if menus
+                        .get(&self.path[depth].menu)
+                        .and_then(|items| items.get(index))
+                        .is_some_and(|item| item.submenu != 0)
+                    {
+                        return Some(self.choose_row(depth, menus, states));
+                    }
+                }
+                return Some(Action::Consumed);
+            }
+            InputEvent::KeyDown { vk } if !self.path.is_empty() => {
+                return self.menu_key(handle, vk, rows, menus, states);
+            }
+            InputEvent::KeyUp { .. } if !self.path.is_empty() => return Some(Action::Consumed),
+            _ => {}
+        }
+        None
+    }
+
+    fn adornment_input(&mut self, handle: u32, ev: InputEvent) -> Option<Action> {
         let adornment_at = |menus: &Self, x, y| {
             menus.adornment_rects(handle).find_map(|(button, rect)| {
                 crate::windowing::contains(rect, i32::from(x), i32::from(y)).then_some(button)
@@ -894,134 +950,112 @@ impl ShellMenus {
                 _ => {}
             }
         }
-        if self.tracking.is_none() && self.bars[&handle].menu == 0 && !self.bars[&handle].sip {
-            return None;
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn menu_press(
+        &mut self,
+        handle: u32,
+        (x, y): (i32, i32),
+        (width, height): (i32, i32),
+        bar_rect: [i32; 4],
+        menus: &HashMap<u32, Vec<MenuItem>>,
+        states: &HashMap<u32, HashMap<u32, u32>>,
+        toolbars: &HashMap<u32, Toolbar>,
+    ) -> Option<Action> {
+        if self.tracking.is_none() && crate::windowing::contains(bar_rect, x, y) {
+            self.captured = true;
+            let bar = &self.bars[&handle];
+            if bar.sip && x >= bar_rect[2] - 26 {
+                self.close();
+                return Some(Action::Sip);
+            }
+            let index = self
+                .titles(
+                    handle,
+                    bar,
+                    menus,
+                    bar_rect[2] - bar_rect[0],
+                    toolbars.get(&handle),
+                )
+                .iter()
+                .position(|(a, w)| x >= *a && x < *a + *w);
+            if index
+                .is_some_and(|i| self.active == handle && self.column == i && !self.path.is_empty())
+            {
+                self.close();
+                return Some(Action::Consumed);
+            }
+            return Some(
+                index
+                    .map(|i| self.activate(handle, i, menus, states))
+                    .unwrap_or(Action::Consumed),
+            );
         }
-        match ev {
-            InputEvent::PointerDown { x, y } => {
-                let (x, y) = (x as i32, y as i32);
-                if self.tracking.is_none() && in_bar(x, y) {
-                    self.captured = true;
-                    let bar = &self.bars[&handle];
-                    if bar.sip && x >= bar_rect[2] - 26 {
-                        self.close();
-                        return Some(Action::Sip);
-                    }
-                    let index = self
-                        .titles(
-                            handle,
-                            bar,
-                            menus,
-                            bar_rect[2] - bar_rect[0],
-                            toolbars.get(&handle),
-                        )
-                        .iter()
-                        .position(|(a, w)| x >= *a && x < *a + *w);
-                    if index.is_some_and(|i| {
-                        self.active == handle && self.column == i && !self.path.is_empty()
-                    }) {
-                        self.close();
-                        return Some(Action::Consumed);
-                    }
-                    return Some(
-                        index
-                            .map(|i| self.activate(handle, i, menus, states))
-                            .unwrap_or(Action::Consumed),
-                    );
-                }
-                if !self.path.is_empty() {
-                    self.captured = true;
-                    if let Some((depth, index)) = self.point_row(x, y, width, height, menus) {
-                        self.select_row(depth, index, menus);
-                        return Some(Action::Consumed);
-                    }
-                    self.close();
-                    return Some(Action::Consumed);
-                }
-            }
-            InputEvent::PointerUp { x, y } if self.captured => {
-                self.captured = false;
-                if (self.tracking.is_some() || !in_bar(i32::from(x), i32::from(y)))
-                    && !self.path.is_empty()
-                {
-                    if let Some((depth, index)) =
-                        self.point_row(i32::from(x), i32::from(y), width, height, menus)
-                    {
-                        self.select_row(depth, index, menus);
-                        return Some(self.choose_row(depth, menus, states));
-                    }
-                    self.close();
-                }
+        if !self.path.is_empty() {
+            self.captured = true;
+            if let Some((depth, index)) = self.point_row(x, y, width, height, menus) {
+                self.select_row(depth, index, menus);
                 return Some(Action::Consumed);
             }
-            InputEvent::PointerMove { x, y } if !self.path.is_empty() => {
-                if let Some((depth, index)) =
-                    self.point_row(i32::from(x), i32::from(y), width, height, menus)
-                {
-                    self.select_row(depth, index, menus);
-                    if menus
-                        .get(&self.path[depth].menu)
-                        .and_then(|items| items.get(index))
-                        .is_some_and(|item| item.submenu != 0)
-                    {
-                        return Some(self.choose_row(depth, menus, states));
-                    }
-                }
-                return Some(Action::Consumed);
-            }
-            InputEvent::KeyDown { vk } if !self.path.is_empty() => {
-                match vk {
-                    0x1b if self.path.len() > 1 => {
-                        self.path.pop();
-                    }
-                    0x1b => {
-                        self.close();
-                    }
-                    0x0d | 0x20 => return Some(self.choose(menus, states)),
-                    0x25 if self.path.len() > 1 => {
-                        self.path.pop();
-                    }
-                    0x27 if self.tracking.is_some() => {
-                        let p = self.path.last().unwrap();
-                        if menus
-                            .get(&p.menu)
-                            .and_then(|items| items.get(p.selected))
-                            .is_some_and(|item| item.submenu != 0)
-                        {
-                            return Some(self.choose(menus, states));
-                        }
-                    }
-                    0x25 | 0x27 if self.tracking.is_none() => {
-                        let count = menus.get(&self.bars[&handle].menu).map_or(0, Vec::len);
-                        if count > 0 {
-                            return Some(self.activate(
-                                handle,
-                                (self.column + if vk == 0x25 { count - 1 } else { 1 }) % count,
-                                menus,
-                                states,
-                            ));
-                        }
-                    }
-                    0x26 | 0x28 => {
-                        let p = self.path.last_mut().unwrap();
-                        let count = menus.get(&p.menu).map_or(0, Vec::len);
-                        if count > 0 {
-                            p.selected =
-                                (p.selected + if vk == 0x26 { count - 1 } else { 1 }) % count;
-                            p.first = p.first.min(p.selected);
-                            if p.selected >= p.first + rows {
-                                p.first = p.selected + 1 - rows;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                return Some(Action::Consumed);
-            }
-            InputEvent::KeyUp { .. } if !self.path.is_empty() => return Some(Action::Consumed),
-            _ => {}
+            self.close();
+            return Some(Action::Consumed);
         }
         None
+    }
+
+    fn menu_key(
+        &mut self,
+        handle: u32,
+        vk: u16,
+        rows: usize,
+        menus: &HashMap<u32, Vec<MenuItem>>,
+        states: &HashMap<u32, HashMap<u32, u32>>,
+    ) -> Option<Action> {
+        match vk {
+            0x1b | 0x25 if self.path.len() > 1 => {
+                self.path.pop();
+            }
+            0x1b => {
+                self.close();
+            }
+            0x0d | 0x20 => return Some(self.choose(menus, states)),
+            0x27 if self.tracking.is_some() => {
+                let p = self.path.last().unwrap();
+                if menus
+                    .get(&p.menu)
+                    .and_then(|items| items.get(p.selected))
+                    .is_some_and(|item| item.submenu != 0)
+                {
+                    return Some(self.choose(menus, states));
+                }
+            }
+            0x25 | 0x27 if self.tracking.is_none() => {
+                let count = menus.get(&self.bars[&handle].menu).map_or(0, Vec::len);
+                if count > 0 {
+                    return Some(self.activate(
+                        handle,
+                        (self.column + if vk == 0x25 { count - 1 } else { 1 }) % count,
+                        menus,
+                        states,
+                    ));
+                }
+            }
+            0x26 | 0x28 => {
+                let p = self.path.last_mut().unwrap();
+                let count = menus.get(&p.menu).map_or(0, Vec::len);
+                if count > 0 {
+                    p.selected = (p.selected + if vk == 0x26 { count - 1 } else { 1 }) % count;
+                    p.first = p.first.min(p.selected);
+                    if p.selected >= p.first + rows {
+                        p.first = p.selected + 1 - rows;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Some(Action::Consumed)
     }
     pub fn has_popup(&self, handle: u32) -> bool {
         self.active == handle && !self.path.is_empty()

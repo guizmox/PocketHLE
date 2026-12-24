@@ -291,11 +291,9 @@ impl KernelState {
     pub fn capture_checkpoint_at(&mut self, at: Instant) -> Result<KernelSnapshot, String> {
         self.capture_snapshot_inner(false, at)
     }
-    fn capture_snapshot_inner(
-        &mut self,
-        coordinated: bool,
-        at: Instant,
-    ) -> Result<KernelSnapshot, String> {
+    // Drain broadcasts before examining live resources. Their messages belong
+    // to the schedule even when a later validation rejects the checkpoint.
+    fn prepare_checkpoint(&mut self, coordinated: bool) -> Result<(), String> {
         // The schedule owns pending window messages in the archive.
         if !self
             .object_handles
@@ -363,6 +361,15 @@ impl KernelState {
         self.crypto.validate_snapshot()?;
         self.msxml.validate_snapshot()?;
         self.sdl.validate_snapshot()?;
+        Ok(())
+    }
+
+    fn capture_snapshot_inner(
+        &mut self,
+        coordinated: bool,
+        at: Instant,
+    ) -> Result<KernelSnapshot, String> {
+        self.prepare_checkpoint(coordinated)?;
         let memory_profile = self.memory_division.as_ref().map(|ram| {
             let ram = ram.snapshot();
             (ram.total_pages, ram.store_pages)

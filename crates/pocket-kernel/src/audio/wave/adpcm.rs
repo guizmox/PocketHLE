@@ -41,7 +41,14 @@ impl Channel {
 fn decode(bytes: &[u8]) -> Option<(GuestFormat, Vec<i16>)> {
     decode_limited(bytes, LIMIT)
 }
-pub(super) fn decode_limited(bytes: &[u8], limit: usize) -> Option<(GuestFormat, Vec<i16>)> {
+
+struct Chunks<'a> {
+    fmt: &'a [u8],
+    data: &'a [u8],
+    fact: Option<usize>,
+}
+
+fn read_chunks(bytes: &[u8]) -> Option<Chunks<'_>> {
     if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
         return None;
     }
@@ -68,8 +75,15 @@ pub(super) fn decode_limited(bytes: &[u8], limit: usize) -> Option<(GuestFormat,
         }
         p = next.checked_add(n & 1)?;
     }
-    let fmt = fmt?;
-    let data = data?;
+    Some(Chunks {
+        fmt: fmt?,
+        data: data?,
+        fact,
+    })
+}
+
+pub(super) fn decode_limited(bytes: &[u8], limit: usize) -> Option<(GuestFormat, Vec<i16>)> {
+    let Chunks { fmt, data, fact } = read_chunks(bytes)?;
     if word(fmt, 0)? != 2 || word(fmt, 14)? != 4 {
         return None;
     }
@@ -189,7 +203,7 @@ mod tests {
         b
     }
     #[test]
-    fn mono_and_stereo_have_correct_seed_order_nibbles_and_fact_length() {
+    fn media_voice_uses_decoded_samples() {
         let mono = wav(1, &[0, 16, 0, 0xe8, 3, 0x84, 3, 0x12], 4, 4);
         let engine = crate::audio::AudioEngine::new();
         assert_eq!(
@@ -199,6 +213,11 @@ mod tests {
         let mut output = [0; 4];
         engine.tap().drain_into(&mut output);
         assert_eq!(output, [900, 1000, 1016, 1048]);
+    }
+
+    #[test]
+    fn mono_and_stereo_have_correct_seed_order_nibbles_and_fact_length() {
+        let mono = wav(1, &[0, 16, 0, 0xe8, 3, 0x84, 3, 0x12], 4, 4);
         assert!(super::decode_limited(&mono, 3).is_none());
         assert_eq!(decode(&mono).unwrap().1, [900, 1000, 1016, 1048]);
         let stereo = wav(

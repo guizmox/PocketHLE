@@ -188,26 +188,7 @@ pub fn parse(xml: &str, preserve_whitespace: bool) -> Option<Document> {
         let parent = *stack.last()?;
         match event {
             Event::Start(ref element) | Event::Empty(ref element) => {
-                let name = std::str::from_utf8(element.name().as_ref())
-                    .ok()?
-                    .to_string();
-                if name.is_empty() || (parent == 0 && document.root_element.is_some()) {
-                    return None;
-                }
-                let id = document.append(parent, NODE_ELEMENT, name, String::new())?;
-                if parent == 0 {
-                    document.root_element = Some(id);
-                }
-                for attribute in element.attributes() {
-                    let attribute = attribute.ok()?;
-                    let name = std::str::from_utf8(attribute.key.as_ref())
-                        .ok()?
-                        .to_string();
-                    // Preserve literal attribute whitespace in existing skins.
-                    let decoded = reader.decoder().decode(&attribute.value).ok()?;
-                    let value = quick_xml::escape::unescape(&decoded).ok()?.into_owned();
-                    document.append(id, NODE_ATTRIBUTE, name, value)?;
-                }
+                let id = append_element(&mut document, parent, element, &reader)?;
                 if matches!(event, Event::Start(_)) {
                     if stack.len() == MAX_DEPTH {
                         return None;
@@ -283,6 +264,35 @@ pub fn parse(xml: &str, preserve_whitespace: bool) -> Option<Document> {
         }
     }
     Some(document)
+}
+
+fn append_element(
+    document: &mut Document,
+    parent: usize,
+    element: &quick_xml::events::BytesStart<'_>,
+    reader: &Reader<&[u8]>,
+) -> Option<usize> {
+    let name = std::str::from_utf8(element.name().as_ref())
+        .ok()?
+        .to_string();
+    if name.is_empty() || (parent == 0 && document.root_element.is_some()) {
+        return None;
+    }
+    let id = document.append(parent, NODE_ELEMENT, name, String::new())?;
+    if parent == 0 {
+        document.root_element = Some(id);
+    }
+    for attribute in element.attributes() {
+        let attribute = attribute.ok()?;
+        let name = std::str::from_utf8(attribute.key.as_ref())
+            .ok()?
+            .to_string();
+        // Preserve literal attribute whitespace in existing skins.
+        let decoded = reader.decoder().decode(&attribute.value).ok()?;
+        let value = quick_xml::escape::unescape(&decoded).ok()?.into_owned();
+        document.append(id, NODE_ATTRIBUTE, name, value)?;
+    }
+    Some(id)
 }
 
 #[cfg(test)]

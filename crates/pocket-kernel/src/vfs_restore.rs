@@ -40,9 +40,7 @@ fn bind<T>(table: &mut HashMap<u32, Arc<T>>, handles: Vec<u32>, object: Arc<T>) 
 }
 
 fn conflicts(key: &str, a: &Lease, b: &Lease) -> bool {
-    a.access & !b.share != 0
-        || b.access & !a.share != 0
-        || (key == GPS_DRIVER_LEASE && a.access & b.access & 2 != 0)
+    share_conflict(a.access, a.share, b, key == GPS_DRIVER_LEASE)
 }
 
 impl PendingHandles {

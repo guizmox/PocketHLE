@@ -44,159 +44,9 @@ impl Vfs {
             return Err(5);
         }
         if ram_source {
-            let source = self.ram_key(source).ok_or(87u32)?;
-            let destination = self.ram_key(destination).ok_or(87u32)?;
-            if source.is_empty() || destination.is_empty() {
-                return Err(5);
-            }
-            let ram = self.ram.as_ref().ok_or(5u32)?;
-            let mut store = ram.files.lock().map_err(|_| 29u32)?;
-            if store.dirs.contains_key(&destination) {
-                return Err(5);
-            }
-            if create_new && store.files.contains_key(&destination) {
-                return Err(183);
-            }
-            let parent = destination
-                .rsplit_once('/')
-                .map(|pair| pair.0)
-                .unwrap_or("");
-            if !parent.is_empty() && !store.dirs.contains_key(parent) {
-                return Err(3);
-            }
-            let file = store.files.get(&source).cloned().ok_or(2u32)?;
-            {
-                let mut file = file.lock().map_err(|_| 29u32)?;
-                let name_bytes = (destination.encode_utf16().count() as u64 + 1) * 2;
-                let pages = crate::memory_division::pages(file.data.len() as u64 + name_bytes);
-                if !file.charge.resize(pages) {
-                    return Err(112);
-                }
-                file.name_bytes = name_bytes;
-            }
-            store.files.remove(&source);
-            store.files.insert(destination, file);
+            self.publish_ram(source, destination, create_new)?;
         } else {
-            let (source_host, source_mount) = self.exact_path(source, true)?;
-            let (mut destination_host, destination_mount) = self.exact_path(destination, true)?;
-            if !std::ptr::eq(source_mount, destination_mount) {
-                return Err(17);
-            }
-            let source_metadata = source_host.metadata().map_err(|error| io_error(&error))?;
-            if !source_metadata.is_file() || source_metadata.permissions().readonly() {
-                return Err(5);
-            }
-            let destination_normal = self.normalise_guest_path(destination);
-            // Preserve the installed spelling when replacing a visible lower file.
-            if !destination_host.exists() {
-                for mount in self
-                    .matching_mounts(&destination_normal)
-                    .into_iter()
-                    .filter(|mount| mount.read_only && mount.prefix == destination_mount.prefix)
-                {
-                    if let Some(lower) = self.host_path_for_mount(mount, &destination_normal) {
-                        match lower.metadata() {
-                            Ok(_) if create_new => return Err(183),
-                            Ok(metadata) if !metadata.is_file() => return Err(5),
-                            Ok(_) => {
-                                destination_host = self.writable_overlay_path(
-                                    destination_mount,
-                                    &lower,
-                                    &mount.host_dir,
-                                )?;
-                                break;
-                            }
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                            Err(error) => return Err(io_error(&error)),
-                        }
-                    }
-                }
-            }
-            match destination_host.metadata() {
-                Ok(metadata) if !metadata.is_file() || metadata.permissions().readonly() => {
-                    return Err(5);
-                }
-                Ok(_) if create_new => return Err(183),
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(io_error(&error)),
-            }
-            let source_normal = self.normalise_guest_path(source);
-            let mut source_marker = None;
-            for (normal, host) in [
-                (&source_normal, &source_host),
-                (&destination_normal, &destination_host),
-            ] {
-                for mount in self
-                    .mounts
-                    .iter()
-                    .filter(|mount| mount.read_only && mount.prefix == source_mount.prefix)
-                {
-                    let Some(lower) = self
-                        .host_path_for_mount(mount, normal)
-                        .filter(|p| p.is_file())
-                    else {
-                        continue;
-                    };
-                    let lower_key = lower
-                        .canonicalize()
-                        .map_err(|error| io_error(&error))?
-                        .to_string_lossy()
-                        .to_ascii_lowercase();
-                    if busy(&mut state, &lower_key) {
-                        return Err(32);
-                    }
-                    if !host.exists()
-                        && (lower
-                            .metadata()
-                            .map_err(|error| io_error(&error))?
-                            .permissions()
-                            .readonly()
-                            || state
-                                .attributes
-                                .get(&lower_key)
-                                .is_some_and(|attributes| attributes & 1 != 0))
-                    {
-                        return Err(5);
-                    }
-                    if normal == &source_normal {
-                        source_marker =
-                            Some(Self::overlay_marker(source_mount, normal).ok_or(5u32)?);
-                    }
-                }
-            }
-            // The upper source still exists while its whiteout is prepared, so
-            // failure leaves the same guest bytes visible. Never delete the old
-            // destination before the host's replacing rename has succeeded.
-            let mut created_marker = None;
-            if let Some(marker) = source_marker {
-                let directory = marker.parent().ok_or(5u32)?;
-                match std::fs::create_dir(directory) {
-                    Ok(()) => {}
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::AlreadyExists
-                            && directory
-                                .symlink_metadata()
-                                .is_ok_and(|metadata| metadata.is_dir()) => {}
-                    Err(error) => return Err(io_error(&error)),
-                }
-                if !Self::overlay_marker_exists(&marker) {
-                    OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&marker)
-                        .map_err(|error| io_error(&error))?;
-                    created_marker = Some(marker);
-                }
-            }
-            if let Err(error) = std::fs::rename(source_host, destination_host) {
-                if let Some(marker) = created_marker {
-                    if let Err(cleanup) = std::fs::remove_file(marker) {
-                        log::error!("VFS overlay rollback failed: {cleanup}");
-                    }
-                }
-                return Err(io_error(&error));
-            }
+            self.publish_host(&mut state, source, destination, create_new)?;
         }
         state
             .temporary_files
@@ -210,6 +60,177 @@ impl Vfs {
         let source_attributes = state.attributes.remove(&source_key);
         if let Some(attributes) = attributes.or(source_attributes) {
             state.attributes.insert(destination_key, attributes);
+        }
+        Ok(())
+    }
+
+    fn publish_ram(&self, source: &str, destination: &str, create_new: bool) -> Result<(), u32> {
+        let source = self.ram_key(source).ok_or(87u32)?;
+        let destination = self.ram_key(destination).ok_or(87u32)?;
+        if source.is_empty() || destination.is_empty() {
+            return Err(5);
+        }
+        let ram = self.ram.as_ref().ok_or(5u32)?;
+        let mut store = ram.files.lock().map_err(|_| 29u32)?;
+        if store.dirs.contains_key(&destination) {
+            return Err(5);
+        }
+        if create_new && store.files.contains_key(&destination) {
+            return Err(183);
+        }
+        let parent = destination
+            .rsplit_once('/')
+            .map(|pair| pair.0)
+            .unwrap_or("");
+        if !parent.is_empty() && !store.dirs.contains_key(parent) {
+            return Err(3);
+        }
+        let file = store.files.get(&source).cloned().ok_or(2u32)?;
+        {
+            let mut file = file.lock().map_err(|_| 29u32)?;
+            let name_bytes = (destination.encode_utf16().count() as u64 + 1) * 2;
+            let pages = crate::memory_division::pages(file.data.len() as u64 + name_bytes);
+            if !file.charge.resize(pages) {
+                return Err(112);
+            }
+            file.name_bytes = name_bytes;
+        }
+        store.files.remove(&source);
+        store.files.insert(destination, file);
+        Ok(())
+    }
+    fn publish_host(
+        &self,
+        state: &mut Shared,
+        source: &str,
+        destination: &str,
+        create_new: bool,
+    ) -> Result<(), u32> {
+        let (source_host, source_mount) = self.exact_path(source, true)?;
+        let (mut destination_host, destination_mount) = self.exact_path(destination, true)?;
+        if !std::ptr::eq(source_mount, destination_mount) {
+            return Err(17);
+        }
+        let source_metadata = source_host.metadata().map_err(|error| io_error(&error))?;
+        if !source_metadata.is_file() || source_metadata.permissions().readonly() {
+            return Err(5);
+        }
+        let destination_normal = self.normalise_guest_path(destination);
+        // Preserve the installed spelling when replacing a visible lower file.
+        if !destination_host.exists() {
+            for mount in self
+                .matching_mounts(&destination_normal)
+                .into_iter()
+                .filter(|mount| mount.read_only && mount.prefix == destination_mount.prefix)
+            {
+                if let Some(lower) = self.host_path_for_mount(mount, &destination_normal) {
+                    match lower.metadata() {
+                        Ok(_) if create_new => return Err(183),
+                        Ok(metadata) if !metadata.is_file() => return Err(5),
+                        Ok(_) => {
+                            destination_host = self.writable_overlay_path(
+                                destination_mount,
+                                &lower,
+                                &mount.host_dir,
+                            )?;
+                            break;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(io_error(&error)),
+                    }
+                }
+            }
+        }
+        match destination_host.metadata() {
+            Ok(metadata) if !metadata.is_file() || metadata.permissions().readonly() => {
+                return Err(5);
+            }
+            Ok(_) if create_new => return Err(183),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&error)),
+        }
+        let source_normal = self.normalise_guest_path(source);
+        let mut source_marker = None;
+        for (normal, host) in [
+            (&source_normal, &source_host),
+            (&destination_normal, &destination_host),
+        ] {
+            for mount in self
+                .mounts
+                .iter()
+                .filter(|mount| mount.read_only && mount.prefix == source_mount.prefix)
+            {
+                let Some(lower) = self
+                    .host_path_for_mount(mount, normal)
+                    .filter(|p| p.is_file())
+                else {
+                    continue;
+                };
+                let lower_key = lower
+                    .canonicalize()
+                    .map_err(|error| io_error(&error))?
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                if busy(state, &lower_key) {
+                    return Err(32);
+                }
+                if !host.exists()
+                    && (lower
+                        .metadata()
+                        .map_err(|error| io_error(&error))?
+                        .permissions()
+                        .readonly()
+                        || state
+                            .attributes
+                            .get(&lower_key)
+                            .is_some_and(|attributes| attributes & 1 != 0))
+                {
+                    return Err(5);
+                }
+                if normal == &source_normal {
+                    source_marker = Some(Self::overlay_marker(source_mount, normal).ok_or(5u32)?);
+                }
+            }
+        }
+        Self::rename_with_marker(source_host, destination_host, source_marker)
+    }
+    fn rename_with_marker(
+        source_host: PathBuf,
+        destination_host: PathBuf,
+        source_marker: Option<PathBuf>,
+    ) -> Result<(), u32> {
+        // The upper source still exists while its whiteout is prepared, so
+        // failure leaves the same guest bytes visible. Never delete the old
+        // destination before the host's replacing rename has succeeded.
+        let mut created_marker = None;
+        if let Some(marker) = source_marker {
+            let directory = marker.parent().ok_or(5u32)?;
+            match std::fs::create_dir(directory) {
+                Ok(()) => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists
+                        && directory
+                            .symlink_metadata()
+                            .is_ok_and(|metadata| metadata.is_dir()) => {}
+                Err(error) => return Err(io_error(&error)),
+            }
+            if !Self::overlay_marker_exists(&marker) {
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&marker)
+                    .map_err(|error| io_error(&error))?;
+                created_marker = Some(marker);
+            }
+        }
+        if let Err(error) = std::fs::rename(source_host, destination_host) {
+            if let Some(marker) = created_marker {
+                if let Err(cleanup) = std::fs::remove_file(marker) {
+                    log::error!("VFS overlay rollback failed: {cleanup}");
+                }
+            }
+            return Err(io_error(&error));
         }
         Ok(())
     }

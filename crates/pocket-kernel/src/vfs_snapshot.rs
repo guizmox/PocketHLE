@@ -359,23 +359,7 @@ impl Vfs {
                 | VfsObjectInner::Ram(_) => {}
             }
         }
-        let mut decoder_aliases = HashMap::<_, Vec<_>>::new();
-        for (&id, decoder) in &decoders {
-            decoder_aliases
-                .entry(Arc::as_ptr(decoder))
-                .or_default()
-                .push(id);
-        }
-        let mas_decoders = decoder_aliases
-            .into_values()
-            .map(|handles| {
-                let decoder = decoders[&handles[0]]
-                    .lock()
-                    .map_err(|_| "MAS decoder lock poisoned")?;
-                MasDecoderSnapshot::capture(handles, &decoder)
-            })
-            .collect::<Result<_, _>>()?;
-
+        let mas_decoders = capture_decoders(&decoders)?;
         let mut devices = HashMap::new();
         let mut devices_by_lease = |id, lease: &Arc<Lease>, kind| {
             let record = devices
@@ -434,93 +418,7 @@ impl Vfs {
                 DeviceKind::Camera(device.capture_snapshot(at)),
             );
         }
-        let mut ids: HashMap<*const Mutex<OpenFile>, Vec<u32>> = HashMap::new();
-        let private_files = private
-            .iter()
-            .filter_map(|(&id, object)| {
-                if let VfsObjectInner::File(file) = &object.0 {
-                    Some((id, file.clone()))
-                } else {
-                    None
-                }
-            })
-            .collect::<HashMap<_, _>>();
-        for (&handle, description) in self.handles.iter().chain(&private_files) {
-            ids.entry(Arc::as_ptr(description))
-                .or_default()
-                .push(handle);
-        }
-        let descriptions = ids
-            .into_values()
-            .map(|mut handles| {
-                handles.sort_unstable();
-                let description = self
-                    .handles
-                    .get(&handles[0])
-                    .or_else(|| private_files.get(&handles[0]))
-                    .ok_or("missing snapshot file description")?;
-                let identity = Arc::as_ptr(description) as usize as u64;
-                let mut file = description.lock().map_err(|_| "VFS file lock poisoned")?;
-                let lease = file.lease.as_ref().ok_or("missing WinCE file lease")?;
-                let pinned = lease.mapped.load(std::sync::atomic::Ordering::Relaxed) != 0;
-                if pinned && !coordinated && !handles.iter().any(|id| mapping_files.contains(id)) {
-                    return Err("checkpoint contains a mapped file".into());
-                }
-
-                let path = file.host_path.canonicalize().map_err(io_message)?;
-                let (mount_index, relative) = self
-                    .mounts
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, mount)| {
-                        let root = mount.host_dir.canonicalize().ok()?;
-                        let relative = path.strip_prefix(&root).ok()?;
-                        let distance = root.components().count();
-                        Some((index, relative.to_path_buf(), distance))
-                    })
-                    .max_by_key(|&(index, _, distance)| (distance, std::cmp::Reverse(index)))
-                    .map(|(index, relative, _)| (index, relative))
-                    .ok_or("open file is outside saved mounts")?;
-                let meta = file.file.metadata().map_err(io_message)?;
-                let contents = if lease.access & 2 != 0 && !pinned {
-                    let size =
-                        usize::try_from(meta.len()).map_err(|_| "snapshot file is too large")?;
-                    if size > 256 * 1024 * 1024 {
-                        return Err("snapshot writable file exceeds 256 MiB".into());
-                    }
-                    let mut reader = std::fs::File::open(&file.host_path).map_err(io_message)?;
-                    let mut bytes = vec![0; size];
-                    reader.read_exact(&mut bytes).map_err(io_message)?;
-                    Some(bytes)
-                } else {
-                    None
-                };
-                let mut saved = FileDescription {
-                    identity,
-                    handles,
-                    mount_index,
-                    mount_prefix: self.mounts[mount_index].prefix.clone(),
-                    relative,
-                    length: meta.len(),
-                    modified: meta.modified().ok(),
-                    cursor: 0,
-                    access: lease.access,
-                    share: lease.share,
-                    append: file.append,
-                    text_mode: file.text_mode,
-                    for_mapping: file.for_mapping,
-                    contents,
-                };
-                saved.cursor = if let Some(reader) = file.stdio_reader.as_mut() {
-                    reader.stream_position()
-                } else {
-                    file.file.stream_position()
-                }
-                .map_err(io_message)?;
-                Ok(saved)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-
+        let descriptions = self.capture_descriptions(private, coordinated, mapping_files)?;
         let volumes = volumes
             .iter()
             .map(|(&handle, volume)| {
@@ -589,6 +487,99 @@ impl Vfs {
         })
     }
 
+    fn capture_descriptions(
+        &self,
+        private: &HashMap<u32, VfsObject>,
+        coordinated: bool,
+        mapping_files: &HashSet<u32>,
+    ) -> Result<Vec<FileDescription>, String> {
+        let mut ids: HashMap<*const Mutex<OpenFile>, Vec<u32>> = HashMap::new();
+        let private_files = private
+            .iter()
+            .filter_map(|(&id, object)| {
+                if let VfsObjectInner::File(file) = &object.0 {
+                    Some((id, file.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect::<HashMap<_, _>>();
+        for (&handle, description) in self.handles.iter().chain(&private_files) {
+            ids.entry(Arc::as_ptr(description))
+                .or_default()
+                .push(handle);
+        }
+        ids.into_values()
+            .map(|mut handles| {
+                handles.sort_unstable();
+                let description = self
+                    .handles
+                    .get(&handles[0])
+                    .or_else(|| private_files.get(&handles[0]))
+                    .ok_or("missing snapshot file description")?;
+                let identity = Arc::as_ptr(description) as usize as u64;
+                let mut file = description.lock().map_err(|_| "VFS file lock poisoned")?;
+                let lease = file.lease.as_ref().ok_or("missing WinCE file lease")?;
+                let pinned = lease.mapped.load(std::sync::atomic::Ordering::Relaxed) != 0;
+                if pinned && !coordinated && !handles.iter().any(|id| mapping_files.contains(id)) {
+                    return Err("checkpoint contains a mapped file".into());
+                }
+
+                let path = file.host_path.canonicalize().map_err(io_message)?;
+                let (mount_index, relative) = self
+                    .mounts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, mount)| {
+                        let root = mount.host_dir.canonicalize().ok()?;
+                        let relative = path.strip_prefix(&root).ok()?;
+                        let distance = root.components().count();
+                        Some((index, relative.to_path_buf(), distance))
+                    })
+                    .max_by_key(|&(index, _, distance)| (distance, std::cmp::Reverse(index)))
+                    .map(|(index, relative, _)| (index, relative))
+                    .ok_or("open file is outside saved mounts")?;
+                let meta = file.file.metadata().map_err(io_message)?;
+                let contents = if lease.access & 2 != 0 && !pinned {
+                    let size =
+                        usize::try_from(meta.len()).map_err(|_| "snapshot file is too large")?;
+                    if size > 256 * 1024 * 1024 {
+                        return Err("snapshot writable file exceeds 256 MiB".into());
+                    }
+                    let mut reader = std::fs::File::open(&file.host_path).map_err(io_message)?;
+                    let mut bytes = vec![0; size];
+                    reader.read_exact(&mut bytes).map_err(io_message)?;
+                    Some(bytes)
+                } else {
+                    None
+                };
+                let mut saved = FileDescription {
+                    identity,
+                    handles,
+                    mount_index,
+                    mount_prefix: self.mounts[mount_index].prefix.clone(),
+                    relative,
+                    length: meta.len(),
+                    modified: meta.modified().ok(),
+                    cursor: 0,
+                    access: lease.access,
+                    share: lease.share,
+                    append: file.append,
+                    text_mode: file.text_mode,
+                    for_mapping: file.for_mapping,
+                    contents,
+                };
+                saved.cursor = if let Some(reader) = file.stdio_reader.as_mut() {
+                    reader.stream_position()
+                } else {
+                    file.file.stream_position()
+                }
+                .map_err(io_message)?;
+                Ok(saved)
+            })
+            .collect()
+    }
+
     /// Reopen without creating or truncating any host file. The destination
     /// has fresh handles and mounts configured by normal game startup.
     pub fn restore_file_snapshot(&mut self, snapshot: VfsFileSnapshot) -> Result<(), String> {
@@ -596,6 +587,27 @@ impl Vfs {
         self.install_snapshot_files()?.commit();
         Ok(())
     }
+}
+
+fn capture_decoders(
+    decoders: &HashMap<u32, Arc<Mutex<Mp3DecoderState>>>,
+) -> Result<Vec<MasDecoderSnapshot>, String> {
+    let mut decoder_aliases = HashMap::<_, Vec<_>>::new();
+    for (&id, decoder) in decoders {
+        decoder_aliases
+            .entry(Arc::as_ptr(decoder))
+            .or_default()
+            .push(id);
+    }
+    decoder_aliases
+        .into_values()
+        .map(|handles| {
+            let decoder = decoders[&handles[0]]
+                .lock()
+                .map_err(|_| "MAS decoder lock poisoned")?;
+            MasDecoderSnapshot::capture(handles, &decoder)
+        })
+        .collect()
 }
 
 fn io_message(error: std::io::Error) -> String {

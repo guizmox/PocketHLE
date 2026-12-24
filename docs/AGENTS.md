@@ -501,6 +501,23 @@ The [guest input contract](FRONTENDS.md#guest-input-delivery) covers held-key
 repeat, input ordering and the distinction between messages and key-state queries.
 
 
+### Kernel resource lifetimes
+
+The [process mapper](../crates/pocket-kernel/src/process_mapping.rs) maps image
+sections before patching imports. Write the primary IAT before the optional slot
+alias. Install coalesced hooks after both static and dynamic slots exist.
+Keep the stack and heap setup ahead of the WinCE system pages.
+
+The [VFS open path](../crates/pocket-kernel/src/vfs_open.rs) checks sharing and
+publishes a device lease under the same lock. Keep driver creation fallible
+before advancing the handle counter. Live opens and restored handles share the
+same access checks. Only GPS enforces a single writer.
+
+The [window layers](../crates/pocket-kernel/src/window_layers.rs) queue paint
+messages before collecting backing surfaces. Do not fetch CPU pixels for an
+unchanged native paint. The [classic compositor](../crates/pocket-kernel/src/window_compositor.rs)
+clips each child to the parent client area and draws the caret after the children.
+
 ### Restoring a checkpoint
 
 Keep [kernel validation](../crates/pocket-kernel/src/kernel_snapshot_validation.rs)

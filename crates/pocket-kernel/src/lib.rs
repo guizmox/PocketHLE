@@ -63,6 +63,7 @@ pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
 pub mod keyboard_hook;
+mod process_mapping;
 pub mod property_sheets;
 pub mod system_sound;
 pub mod taskbar;
@@ -71,6 +72,7 @@ pub mod window_aux;
 mod window_bars;
 mod window_cleanup;
 mod window_compositor;
+mod window_layers;
 pub mod windowing;
 
 mod device_snapshot;
@@ -2361,6 +2363,42 @@ impl KernelState {
         }
         self.object_handles
             .with_clipboard(|clipboard, pid| clipboard.reap_threads(pid, finished))?;
+
+        self.retire_thread_callbacks(cpu, main_finished, finished)?;
+        self.gdi.reap_popup(&self.heap, finished);
+        self.system_sounds.waits.retain(|w| !finished(w.thread));
+        self.ce_runtime
+            .power_calls
+            .retain(|(t, _, _), _| !finished(*t));
+        self.com
+            .retire_threads(&mut self.heap, &mut self.dynamic_exports, finished);
+        let wake = self
+            .timed_send
+            .retire(|thread, _| finished(thread), finished);
+        self.wait_deadlines.retain(|key, _| !finished(key.0));
+        self.ipv4.retire_threads(finished);
+
+        self.retire_window_callbacks(finished)?;
+        self.release_thread_stacks(cpu)?;
+        self.retire_launch_results(finished);
+        for key in wake {
+            if let Some(t) = key.0.checked_sub(1).and_then(|i| self.threads.get_mut(i)) {
+                t.sleep_until_ms = 0;
+            }
+            if let Some(d) = self.wait_deadlines.get_mut(&key) {
+                *d = 0;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn retire_thread_callbacks(
+        &mut self,
+        cpu: &mut dyn Cpu,
+        main_finished: bool,
+        finished: impl Fn(usize) -> bool + Copy,
+    ) -> Result<(), KernelError> {
         // Only a newly terminated thread can own abandoned callbacks. Avoid
         // scanning export tables on ordinary CPU slices or allocator calls.
         let finished_fibers: std::collections::HashSet<_> = self
@@ -2391,19 +2429,13 @@ impl KernelState {
             |thread| finished_fibers.contains(&thread),
             process_finished,
         )?;
-        self.gdi.reap_popup(&self.heap, finished);
-        self.system_sounds.waits.retain(|w| !finished(w.thread));
-        self.ce_runtime
-            .power_calls
-            .retain(|(t, _, _), _| !finished(*t));
-        self.com
-            .retire_threads(&mut self.heap, &mut self.dynamic_exports, finished);
-        let wake = self
-            .timed_send
-            .retire(|thread, _| finished(thread), finished);
-        self.wait_deadlines.retain(|key, _| !finished(key.0));
-        self.ipv4.retire_threads(finished);
+        Ok(())
+    }
 
+    fn retire_window_callbacks(
+        &mut self,
+        finished: impl Fn(usize) -> bool + Copy,
+    ) -> Result<(), KernelError> {
         self.window_aux.retire_threads(&mut self.heap, finished);
         self.reclaim_finished_windows(finished)?;
         self.controls
@@ -2426,19 +2458,17 @@ impl KernelState {
             .hostent_buffers
             .keys()
             .copied()
-            .filter(|&thread| {
-                if thread == 0 {
-                    self.main_thread.exit_code.is_some()
-                } else {
-                    self.threads.get(thread - 1).is_some_and(|t| t.finished)
-                }
-            })
+            .filter(|&thread| finished(thread))
             .collect();
         for thread in dead_host_buffers {
             if let Some(p) = self.legacy_winsock.hostent_buffers.remove(&thread) {
                 self.heap.free(p);
             }
         }
+        Ok(())
+    }
+
+    fn release_thread_stacks(&mut self, cpu: &mut dyn Cpu) -> Result<(), KernelError> {
         let mut retired = Vec::new();
         if self.main_thread.exit_code.is_some() {
             if let Some((base, size)) = self.main_thread.stack_region {
@@ -2483,17 +2513,15 @@ impl KernelState {
                 true
             });
         }
+        Ok(())
+    }
+
+    fn retire_launch_results(&mut self, finished: impl Fn(usize) -> bool) {
         let dead_calls: Vec<_> = self
             .process_launch_results
             .keys()
             .copied()
-            .filter(|(thread, _, _)| {
-                if *thread == 0 {
-                    self.main_thread.exit_code.is_some()
-                } else {
-                    self.threads.get(*thread - 1).is_some_and(|t| t.finished)
-                }
-            })
+            .filter(|(thread, _, _)| finished(*thread))
             .collect();
         for key in dead_calls {
             if let Some(Ok(handle)) = self.process_launch_results.remove(&key) {
@@ -2503,16 +2531,6 @@ impl KernelState {
                 }
             }
         }
-        for key in wake {
-            if let Some(t) = key.0.checked_sub(1).and_then(|i| self.threads.get_mut(i)) {
-                t.sleep_until_ms = 0;
-            }
-            if let Some(d) = self.wait_deadlines.get_mut(&key) {
-                *d = 0;
-            }
-        }
-
-        Ok(())
     }
     pub fn attach_handle_context(
         &mut self,
@@ -3476,442 +3494,6 @@ impl KernelState {
         self.composite_window_layers(true);
     }
 
-    fn composite_window_layers(&mut self, present_windows: bool) {
-        self.refresh_control_visibility();
-        // A hidden browser can retain controls and cached native window
-        // surfaces after the shell returns to its own renderer. Replay
-        // backings on a completed native paint or to compose a visible
-        // overlay. Mere retention must not cover a newer video or GLES frame.
-        if !present_windows
-            && !self.controls.has_visible_content()
-            && self.modal.is_none()
-            && self.active_shell_bar().is_none()
-            && !self.pocket_pc_taskbar_visible()
-            && (!self.shell_keyboard.visible || self.shell_keyboard.sip)
-        {
-            return;
-        }
-        // Measure before notification stamps/item rectangles, not only before
-        // the final render: native list painting must use the same row height.
-        self.controls.update_choice_fonts(&self.gdi);
-        // Owner-drawn controls belong to the guest. Queue their normal paint
-        // notification; the presentation hook must never call guest code itself.
-        // A real ListView sends NM_CUSTOMDRAW even when it uses the OS
-        // procedure. Schedule a normal WM_PAINT; never run guest code here.
-        for c in self.controls.visible_list_views() {
-            use std::hash::{Hash, Hasher};
-            let proc = self.window_procs.get(&c.parent).copied().unwrap_or(0);
-            if proc == 0 {
-                continue;
-            }
-            let mut ancestor = c.parent;
-            let mut visible = true;
-            for _ in 0..64 {
-                if ancestor == 0 {
-                    break;
-                }
-                if self.window_visibility.get(&ancestor) == Some(&false)
-                    || self.controls.is_visible(ancestor) == Some(false)
-                {
-                    visible = false;
-                    break;
-                }
-                let next = self.window_parents.get(&ancestor).copied().unwrap_or(0);
-                if next == ancestor {
-                    visible = false;
-                    break;
-                }
-                ancestor = next;
-            }
-            if !visible {
-                continue;
-            }
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (
-                proc,
-                c.x,
-                c.y,
-                c.w,
-                c.h,
-                c.style,
-                c.font,
-                c.list_selected,
-                c.list_scroll_y,
-                c.list_spacing,
-            )
-                .hash(&mut hash);
-            (
-                c.list_background,
-                c.list_text_color,
-                self.controls.focus == c.hwnd,
-            )
-                .hash(&mut hash);
-            c.list_items.hash(&mut hash);
-            c.list_images.hash(&mut hash);
-            c.list_image_lists.hash(&mut hash);
-            c.list_positions.hash(&mut hash);
-            c.list_selection.hash(&mut hash);
-            c.list_states.hash(&mut hash);
-            let stamp = hash.finish();
-            if self.gdi.list_paint_stamps.get(&c.hwnd) != Some(&stamp)
-                && self.posted_messages.len() < 256
-            {
-                self.gdi.list_paint_stamps.insert(c.hwnd, stamp);
-                if !self
-                    .posted_messages
-                    .iter()
-                    .any(|m| m.0 == c.hwnd && m.1 == 0xf)
-                {
-                    self.posted_messages.push_back((c.hwnd, 0xf, 0, 0));
-                }
-            }
-        }
-        for c in self.controls.visible_color_controls() {
-            use std::hash::{Hash, Hasher};
-            let proc = self.window_procs.get(&c.parent).copied().unwrap_or(0);
-            if proc == 0 {
-                continue;
-            }
-            let mut ancestor = c.parent;
-            let mut visible = true;
-            for _ in 0..64 {
-                if ancestor == 0 {
-                    break;
-                }
-                if self.window_visibility.get(&ancestor) == Some(&false)
-                    || self.controls.is_visible(ancestor) == Some(false)
-                {
-                    visible = false;
-                    break;
-                }
-                let next = self.window_parents.get(&ancestor).copied().unwrap_or(0);
-                if next == ancestor {
-                    visible = false;
-                    break;
-                }
-                ancestor = next;
-            }
-            if !visible {
-                continue;
-            }
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (
-                proc, c.x, c.y, c.w, c.h, c.style, c.font, c.image, c.enabled, c.checked, c.pressed,
-            )
-                .hash(&mut hash);
-            c.text.hash(&mut hash);
-            let stamp = hash.finish();
-            if self.gdi.list_paint_stamps.get(&c.hwnd) != Some(&stamp)
-                && self.posted_messages.len() < 256
-            {
-                self.gdi.list_paint_stamps.insert(c.hwnd, stamp);
-                if !self
-                    .posted_messages
-                    .iter()
-                    .any(|m| m.0 == c.hwnd && m.1 == 0xf)
-                {
-                    self.posted_messages.push_back((c.hwnd, 0xf, 0, 0));
-                }
-            }
-        }
-        for c in self.controls.owner_draw_controls() {
-            let mut ancestor = c.parent;
-            let mut visible = true;
-            for _ in 0..64 {
-                if ancestor == 0 {
-                    break;
-                }
-                if self.window_visibility.get(&ancestor) == Some(&false)
-                    || self.controls.is_visible(ancestor) == Some(false)
-                {
-                    visible = false;
-                    break;
-                }
-                let parent = self.window_parents.get(&ancestor).copied().unwrap_or(0);
-                if parent == ancestor {
-                    visible = false;
-                    break;
-                }
-                ancestor = parent;
-            }
-            if !visible {
-                continue;
-            }
-            let state = (
-                c.pressed,
-                c.enabled,
-                self.controls.focus == c.hwnd,
-                c.w,
-                c.h,
-            );
-            if self.gdi.owner_draw_states.get(&c.hwnd) != Some(&state)
-                && self.posted_messages.len() < 256
-            {
-                self.gdi.owner_draw_states.insert(c.hwnd, state);
-                if !self
-                    .posted_messages
-                    .iter()
-                    .any(|m| m.0 == c.hwnd && m.1 == 0xf)
-                {
-                    self.posted_messages.push_back((c.hwnd, 0xf, 0, 0));
-                }
-            }
-        }
-        self.controls
-            .layout_choice_popups(self.framebuffer.height as i32);
-        if self.window_aux.classic.enabled {
-            if present_windows {
-                let mut changed = false;
-                for (&hwnd, &dc) in self
-                    .window_dcs
-                    .iter()
-                    .chain(self.window_aux.classic.window_dcs.iter())
-                {
-                    if !self.window_tree_visible(hwnd, |_| false) {
-                        continue;
-                    }
-                    if let Some(b) = self
-                        .gdi
-                        .dc(dc)
-                        .and_then(|d| d.selected_bitmap)
-                        .and_then(|b| self.gdi.bitmap_mut(b))
-                    {
-                        changed |= b.paint_generation != b.published_generation;
-                        b.published_generation = b.paint_generation;
-                    }
-                }
-                if changed {
-                    self.framebuffer.mark_dirty();
-                }
-            }
-            return;
-        }
-        let frame_counter = self.framebuffer.frame_counter;
-        let controls = self.controls.clone();
-        let modal = self.modal.clone();
-        let shell_bar = self.active_shell_bar();
-        // No synthetic application title strip precedes the first native
-        // window. Layout queries still reserve the normal work area at startup.
-        let taskbar = self.pocket_pc_taskbar_visible()
-            && (!self.window_rects.is_empty() || self.controls.has_visible_content());
-        let title_owner = if self.active_window == 0 {
-            0xdead0001
-        } else {
-            self.active_window
-        };
-        let taskbar_title = self
-            .window_titles
-            .get(&title_owner)
-            .map(String::as_str)
-            .unwrap_or("");
-        let navigation_dialog = controls
-            .panel(self.active_window)
-            .filter(|panel| panel.visible && panel.uses_navigation_bar());
-        let mut layers = Vec::new();
-        let mut native_paint_changed = false;
-        for (&hwnd, &dc) in &self.window_dcs {
-            // The fullscreen primary surface owns this window's pixels.
-            // Other windows can still composite their GDI content.
-            if self.directdraw_owns_window_pixels(hwnd) {
-                continue;
-            }
-            if !present_windows
-                && controls.direct_surface_hwnd != 0
-                && hwnd == controls.direct_surface_hwnd
-            {
-                continue;
-            }
-            let Some(meta) = self.gdi.dc(dc) else {
-                continue;
-            };
-            let Some(bitmap) = meta.selected_bitmap.and_then(|h| self.gdi.bitmap(h)) else {
-                continue;
-            };
-            let (mut current, mut x, mut y, mut owner, mut visible) =
-                (hwnd, 0i32, 0i32, 0u32, true);
-            for _ in 0..64 {
-                if self.window_visibility.get(&current) == Some(&false) {
-                    visible = false;
-                    break;
-                }
-                // Match window_client_origin: a real panel takes precedence
-                // over the implicit canvas alias and owns its backing layer.
-                if let Some(panel) = controls.panel(current) {
-                    visible &= panel.visible;
-                    let (ox, oy) = panel.client_origin();
-                    x = x.saturating_add(ox);
-                    y = y.saturating_add(oy);
-                    owner = current;
-                    break;
-                }
-                if current == 0
-                    || current == 0xdead0000
-                    || (current == 0xdead0001 && !self.window_rects.contains_key(&current))
-                {
-                    break;
-                }
-                let child = controls.get(current);
-                if child.is_some_and(|c| !c.visible) {
-                    visible = false;
-                    break;
-                }
-                if let Some(rect) = self.window_rects.get(&current) {
-                    x = x.saturating_add(rect.0);
-                    y = y.saturating_add(rect.1);
-                } else if let Some(child) = child {
-                    x = x.saturating_add(child.x);
-                    y = y.saturating_add(child.y);
-                }
-                // Dialog-template controls live in Controls; unlike windows
-                // created through CreateWindowEx, they may have no entry in
-                // window_parents. Their backing pixels still use client coords.
-                let Some(parent) = self
-                    .window_parents
-                    .get(&current)
-                    .copied()
-                    .or_else(|| child.map(|c| c.parent))
-                else {
-                    break;
-                };
-                if parent == current {
-                    visible = false;
-                    break;
-                }
-                current = parent;
-            }
-            if visible {
-                native_paint_changed |= bitmap.paint_generation != bitmap.published_generation;
-                let clip = controls
-                    .get(hwnd)
-                    .map(|c| {
-                        (
-                            c.w.max(0) as u32,
-                            (if c.class == controls::ControlClass::ComboBox {
-                                c.choice_closed_height()
-                            } else {
-                                c.h.max(0)
-                            }) as u32,
-                        )
-                    })
-                    .or_else(|| {
-                        // A native child may keep a larger backing bitmap after a
-                        // resize. Never replay pixels outside its current window.
-                        controls
-                            .panel(hwnd)
-                            .is_none()
-                            .then(|| self.window_rects.get(&hwnd))
-                            .flatten()
-                            .map(|r| (r.2.max(0) as u32, r.3.max(0) as u32))
-                    });
-                layers.push((hwnd, owner, x, y, bitmap.clone(), clip));
-            }
-        }
-        // EndPaint validates the paint transaction; it is not a request to
-        // replay an unchanged cached background over an EGL/DirectDraw frame.
-        if present_windows && !native_paint_changed {
-            return;
-        }
-        if !present_windows
-            && layers.is_empty()
-            && !controls.has_visible_content()
-            && modal.is_none()
-            && shell_bar.is_none()
-            && !taskbar
-            && !(self.shell_keyboard.visible && !self.shell_keyboard.sip)
-        {
-            return;
-        }
-        // A completed but unchanged paint is not a framebuffer write. Acquire
-        // CPU pixels only after that decision, or merely polling EndPaint
-        // would materialize and invalidate an otherwise valid shared GPU image.
-        let layered_bar = shell_bar.filter(|&h| self.shell_bar_control_layer(h).is_some());
-        let frame = match self.framebuffer.cpu_mut() {
-            Ok(frame) => frame,
-            Err(error) => {
-                log::error!("CPU compositor could not access GPU pixels: {error}");
-                return;
-            }
-        };
-        let mut surf = gdi::Surface::Screen(frame);
-        // Keep each root and its child backings together in USER z-order.
-        // HWND allocation order cannot track later activation or placement.
-        let stack = &self.window_aux.classic.z_order;
-        layers.sort_by_cached_key(|layer| {
-            let mut root = layer.0;
-            for _ in 0..64 {
-                if !self
-                    .window_styles
-                    .get(&root)
-                    .is_some_and(|(style, _)| style & 0x4000_0000 != 0)
-                {
-                    break;
-                }
-                let Some(&parent) = self.window_parents.get(&root) else {
-                    break;
-                };
-                root = parent;
-            }
-            let topmost = self.window_styles.get(&root).is_some_and(|s| s.1 & 8 != 0);
-            let position = stack
-                .iter()
-                .position(|&hwnd| hwnd == root)
-                .map_or((false, root as usize), |index| (true, index));
-            (topmost, position, layer.0)
-        });
-        controls.render_composited_with_images(&mut surf, &self.gdi, |owner, surface| {
-            for (hwnd, parent, x, y, bm, clip) in &layers {
-                if *hwnd == owner
-                    || (*parent == owner
-                        && controls.get(*hwnd).is_none()
-                        && controls.panel(*hwnd).is_none())
-                {
-                    let (w, h) = clip.unwrap_or((bm.width, bm.height));
-                    surface.blit_window_clipped(*x, *y, bm, w, h);
-                }
-            }
-            if layered_bar == Some(owner) {
-                self.gdi
-                    .shell_menus
-                    .render_bar(owner, surface, &self.gdi, &self.menu_items);
-            }
-        });
-        if let Some(handle) = shell_bar.filter(|h| Some(*h) != layered_bar) {
-            self.gdi
-                .shell_menus
-                .render_bar(handle, &mut surf, &self.gdi, &self.menu_items);
-        }
-        if taskbar {
-            self.gdi
-                .shell_menus
-                .render_taskbar(&mut surf, taskbar_title, navigation_dialog);
-        }
-        if !self.shell_keyboard.sip {
-            self.shell_keyboard.render(&mut surf);
-        }
-        // The modal goes last: it is a separate top-level window and
-        // has to cover whatever the application and its children drew.
-        if let Some(modal) = modal {
-            modal.render(&mut surf);
-        }
-        // Polling/compositing overlays must not manufacture another guest frame.
-        // Explicit native GDI completion, however, presents window backing pixels
-        // that were painted off-screen and never advanced the screen's counter.
-        self.framebuffer.frame_counter = frame_counter;
-        if present_windows && native_paint_changed {
-            for (hwnd, ..) in &layers {
-                let bitmap = self
-                    .window_dcs
-                    .get(hwnd)
-                    .and_then(|dc| self.gdi.dc(*dc))
-                    .and_then(|dc| dc.selected_bitmap);
-                if let Some(bitmap) = bitmap.and_then(|handle| self.gdi.bitmap_mut(handle)) {
-                    bitmap.published_generation = bitmap.paint_generation;
-                }
-            }
-            self.framebuffer.mark_dirty();
-        }
-    }
-
     /// Look up an already-loaded runtime module by its `HMODULE`.
     pub fn module_by_handle(&self, handle: u32) -> Option<&LoadedModule> {
         self.modules.iter().find(|m| m.handle == handle)
@@ -4818,39 +4400,7 @@ impl Heap {
             return None;
         }
         if address != 0 && !reserve {
-            let (&base, block) = self.virtual_blocks.iter().find(|&(base, block)| {
-                address >= *base
-                    && address
-                        .checked_add(size)
-                        .is_some_and(|end| end <= *base + block.size)
-            })?;
-            let start = address & !0xfff;
-            let end = address.checked_add(size)?.checked_add(4095)? & !0xfff;
-            let needed: Vec<u32> = (start / 4096..end / 4096)
-                .filter(|p| !block.committed.contains(p))
-                .collect();
-            if block.backing.is_some() {
-                let pages = self.take_virtual_backing(needed.len())?;
-                let block = self.virtual_blocks.get_mut(&base)?;
-                for (page, backing) in needed.into_iter().zip(pages) {
-                    block.committed.insert(page);
-                    block.backing.as_mut().unwrap().insert(page, backing);
-                }
-            } else {
-                if self
-                    .ram
-                    .as_ref()
-                    .is_some_and(|ram| !ram.acquire_program(needed.len() as u32))
-                {
-                    return None;
-                }
-                let block = self.virtual_blocks.get_mut(&base)?;
-                for page in needed {
-                    block.committed.insert(page);
-                    self.page_refs.insert(page, 1);
-                }
-            }
-            return Some(start);
+            return self.commit_reserved_pages(address, size);
         }
         let base_requested = if address == 0 { 0 } else { address & !0xffff };
         let offset = if address == 0 {
@@ -4865,52 +4415,7 @@ impl Heap {
         if self.ram.is_none()
             && (address == 0 || (HOST_VIRTUAL_BASE..HOST_VIRTUAL_END).contains(&base_requested))
         {
-            let mut base = if address == 0 {
-                HOST_VIRTUAL_BASE
-            } else {
-                base_requested
-            };
-            let mut blocks: Vec<_> = self
-                .virtual_blocks
-                .iter()
-                .map(|(&b, v)| (b, v.size))
-                .collect();
-            blocks.sort_unstable();
-            for (other, len) in blocks {
-                if base.checked_add(size)? <= other {
-                    break;
-                }
-                if base < other.checked_add(len)? && base.checked_add(size)? > other {
-                    if address != 0 {
-                        return None;
-                    }
-                    base = other.checked_add(len)?;
-                }
-            }
-            if base.checked_add(size)? > HOST_VIRTUAL_END {
-                return None;
-            }
-            self.virtual_blocks.insert(
-                base,
-                VirtualBlock {
-                    size,
-                    committed: Default::default(),
-                    backing: Some(HashMap::new()),
-                    allocation_protect: 0,
-                    protection: HashMap::new(),
-                },
-            );
-            if commit {
-                let start = if address == 0 { base } else { address & !0xfff };
-                if self
-                    .virtual_alloc(start, commit_size, false, true)
-                    .is_none()
-                {
-                    self.virtual_blocks.remove(&base);
-                    return None;
-                }
-            }
-            return Some(base);
+            return self.reserve_host_pages(address, base_requested, size, commit_size, commit);
         }
         for i in 0..self.free.len() {
             let (start, len) = self.free[i];
@@ -4952,6 +4457,98 @@ impl Heap {
             return Some(base);
         }
         None
+    }
+
+    fn commit_reserved_pages(&mut self, address: u32, size: u32) -> Option<u32> {
+        let (&base, block) = self.virtual_blocks.iter().find(|&(base, block)| {
+            address >= *base
+                && address
+                    .checked_add(size)
+                    .is_some_and(|end| end <= *base + block.size)
+        })?;
+        let start = address & !0xfff;
+        let end = address.checked_add(size)?.checked_add(4095)? & !0xfff;
+        let needed: Vec<u32> = (start / 4096..end / 4096)
+            .filter(|p| !block.committed.contains(p))
+            .collect();
+        if block.backing.is_some() {
+            let pages = self.take_virtual_backing(needed.len())?;
+            let block = self.virtual_blocks.get_mut(&base)?;
+            for (page, backing) in needed.into_iter().zip(pages) {
+                block.committed.insert(page);
+                block.backing.as_mut().unwrap().insert(page, backing);
+            }
+        } else {
+            if self
+                .ram
+                .as_ref()
+                .is_some_and(|ram| !ram.acquire_program(needed.len() as u32))
+            {
+                return None;
+            }
+            let block = self.virtual_blocks.get_mut(&base)?;
+            for page in needed {
+                block.committed.insert(page);
+                self.page_refs.insert(page, 1);
+            }
+        }
+        Some(start)
+    }
+
+    fn reserve_host_pages(
+        &mut self,
+        address: u32,
+        base_requested: u32,
+        size: u32,
+        commit_size: u32,
+        commit: bool,
+    ) -> Option<u32> {
+        let mut base = if address == 0 {
+            HOST_VIRTUAL_BASE
+        } else {
+            base_requested
+        };
+        let mut blocks: Vec<_> = self
+            .virtual_blocks
+            .iter()
+            .map(|(&b, v)| (b, v.size))
+            .collect();
+        blocks.sort_unstable();
+        for (other, len) in blocks {
+            if base.checked_add(size)? <= other {
+                break;
+            }
+            if base < other.checked_add(len)? && base.checked_add(size)? > other {
+                if address != 0 {
+                    return None;
+                }
+                base = other.checked_add(len)?;
+            }
+        }
+        if base.checked_add(size)? > HOST_VIRTUAL_END {
+            return None;
+        }
+        self.virtual_blocks.insert(
+            base,
+            VirtualBlock {
+                size,
+                committed: Default::default(),
+                backing: Some(HashMap::new()),
+                allocation_protect: 0,
+                protection: HashMap::new(),
+            },
+        );
+        if commit {
+            let start = if address == 0 { base } else { address & !0xfff };
+            if self
+                .virtual_alloc(start, commit_size, false, true)
+                .is_none()
+            {
+                self.virtual_blocks.remove(&base);
+                return None;
+            }
+        }
+        Some(base)
     }
     pub fn virtual_block(
         &self,
@@ -5476,312 +5073,22 @@ impl Process {
         if cpu.arch() == Arch::Arm {
             image.bind_sdl_gapi_activation(SDL_GAPI_ACTIVATE_VA);
         }
-        // Reserve image sections; IAT writes and the first guest access page them in.
-        let image_memory = std::sync::Arc::new(image_memory::ImageMemory::default());
-        let mut eager_images = Vec::new();
-        for s in &image.sections {
-            let prot = image_memory::image_section_protection(image.machine, image.subsystem, s);
-            let aligned = pocket_cpu::round_up_to_page(s.virtual_size.max(s.data.len() as u32));
-            if aligned == 0 {
-                continue;
-            }
-            if !cpu.map_image_region(
-                image.image_base + s.virtual_address,
-                aligned,
-                prot,
-                &s.data,
-                image_memory.clone(),
-            )? {
-                eager_images.push((image.image_base + s.virtual_address, aligned));
-            }
-            log::debug!(
-                "mapped section {:>8} va=0x{:08x} size=0x{:x} prot={:?}",
-                s.name,
-                image.image_base + s.virtual_address,
-                aligned,
-                prot
-            );
-        }
-
-        // WinCE ARM images also address their process-slot view through
-        // low slot-relative pointers during CRT startup.
-        //
-        // Only worth aliasing when the image is based *above* slot 0.
-        // An image based at 0x10000 (the default for Windows Mobile
-        // EXEs) already has its sections mapped exactly where the
-        // slot-relative view would put them, so the alias would be the
-        // identity — and `mem_map` fails outright on the overlap,
-        // which is what used to abort the load for any image whose
-        // sections reach past 0x30000 (COD2's `.data` alone is 3 MiB).
-        let slot_alias_end = SLOT_ALIAS_BASE + SLOT_ALIAS_SIZE;
-        let image_overlaps_slot = image.sections.iter().any(|s| {
-            let start = image.image_base.saturating_add(s.virtual_address);
-            let size = pocket_cpu::round_up_to_page(s.virtual_size.max(s.data.len() as u32));
-            start < slot_alias_end && start.saturating_add(size) > SLOT_ALIAS_BASE
-        });
-        let slot_alias_mapped = !image_overlaps_slot;
-        if slot_alias_mapped {
-            cpu.map_region(
-                SLOT_ALIAS_BASE,
-                SLOT_ALIAS_SIZE,
-                Prot::READ | Prot::WRITE | Prot::EXEC,
-            )?;
-            for section in &image.sections {
-                let alias = SLOT_ALIAS_BASE.saturating_add(section.virtual_address);
-                let size = pocket_cpu::round_up_to_page(
-                    section.virtual_size.max(section.data.len() as u32),
-                );
-                if alias >= SLOT_ALIAS_BASE && alias.saturating_add(size) <= slot_alias_end {
-                    cpu.write_mem(alias, &section.data)?;
-                }
-            }
-        }
-
-        // 2. Allocate a thunk pool and patch the IAT to point into it.
-        let thunk_count = image.imports.len() as u32;
-        let thunk_size = pocket_cpu::round_up_to_page(thunk_count * THUNK_STRIDE).max(0x1000);
-        cpu.map_region(THUNK_REGION_BASE, thunk_size, Prot::READ | Prot::EXEC)?;
-        // Map the host-managed tick page (read-only from the guest's
-        // POV — the host updates it via `cpu.write_mem` between
-        // slices). The native `GetTickCount` thunk does a plain
-        // `LDR` from this page, so it must be mapped before any
-        // guest code runs. Mapping it `READ | WRITE` rather than
-        // `READ` only, because Unicorn's `mem_write` on a strictly
-        // read-only mapping fails on some host kernels. A separate portion
-        // of this page also holds the bounded native copy helper.
-        cpu.map_region(
-            native_thunks::TICK_PAGE_VA,
-            0x1000,
-            Prot::READ | Prot::WRITE | Prot::EXEC,
+        let process_mapping::ImageRegions {
+            image_memory,
+            eager_images,
+            slot_alias_mapped,
+        } = process_mapping::map_sections(cpu, &image)?;
+        let process_mapping::Imports {
+            thunks,
+            thunk_by_va,
+            thunk_size,
+        } = process_mapping::map_imports(
+            cpu,
+            &image,
+            slot_alias_mapped,
+            ordinal_resolver,
+            dispatcher,
         )?;
-        cpu.write_mem(native_thunks::TICK_PAGE_VA, &[0u8; 16])?;
-        if cpu.arch() == Arch::Arm {
-            native_thunks::install_small_copy_helper(cpu)?;
-        }
-        let mut thunks = Vec::with_capacity(image.imports.len());
-        let mut thunk_by_va = HashMap::with_capacity(image.imports.len());
-        // Thunk slots that trap into the dispatcher, in ascending
-        // address order. Collected rather than hooked one at a time so
-        // that contiguous runs can be installed as a single ranged
-        // hook — see `install_coalesced_code_hooks`.
-        let mut hooked_slots: Vec<u32> = Vec::with_capacity(image.imports.len());
-        for (i, imp) in image.imports.iter().enumerate() {
-            let thunk_va = THUNK_REGION_BASE + (i as u32) * THUNK_STRIDE;
-            let friendly_name = match &imp.binding {
-                ImportBinding::Name(n) => Some(n.clone()),
-                ImportBinding::Ordinal(o) => ordinal_resolver(&imp.dll, *o),
-            };
-            // Pure-arithmetic CRT helpers (`__rt_sdiv`, `__adds`,
-            // `__stoi`, …) get patched with hand-rolled native ARM /
-            // VFP code so the JIT executes them inline with zero
-            // callback overhead. Everything else falls back to the
-            // original `bx lr` + code-hook path so the dispatcher can
-            // service the call from Rust.
-            let native_name: Option<&str> = match (&imp.binding, &friendly_name) {
-                (_, Some(n)) => Some(n.as_str()),
-                (ImportBinding::Name(n), _) => Some(n.as_str()),
-                _ => None,
-            };
-            let native =
-                if image.machine == machine::MIPS_R3000 || image.machine == machine::MIPS_R4000 {
-                    native_name.and_then(|name| native_thunks::mips_thunk_for(&imp.dll, name))
-                } else {
-                    native_name.and_then(|n| native_thunks::native_thunk_at(&imp.dll, n, thunk_va))
-                };
-            let fallback_offset = if native.is_some() {
-                native_name.and_then(|name| native_thunks::hybrid_fallback_offset(&imp.dll, name))
-            } else {
-                None
-            };
-            // Build the thunk metadata up front so we can query the
-            // dispatcher for a constant-return shortcut.
-            let thunk = Thunk {
-                thunk_va,
-                iat_va: imp.iat_va,
-                dll: imp.dll.clone(),
-                binding: imp.binding.clone(),
-                friendly_name,
-            };
-            // Pure constant-returning stubs (`zero_returning` /
-            // `one_returning`) get a `mov r0, #imm; bx lr` patched
-            // into the IAT instead of a code hook. That removes the
-            // hook + dispatch round-trip on every call — in Derby's
-            // hot loop, 33% of API calls (TranslateMessage,
-            // TranslateAcceleratorW, DefWindowProcW) hit this path.
-            let constant = if native.is_none() && cpu.arch() == Arch::Arm {
-                dispatcher
-                    .constant_for(&thunk)
-                    .and_then(native_thunks::constant_return_thunk)
-            } else {
-                None
-            };
-            let inline_arithmetic = match thunk.friendly_name.as_deref() {
-                Some(name) if native.is_none() && constant.is_none() => {
-                    native_thunks::install_inline_arithmetic64(cpu, thunk_va, &imp.dll, name)?
-                }
-                _ => false,
-            };
-            if inline_arithmetic {
-                // Register-only helper handled inside the CPU run loop.
-            } else if let Some(words) = native.or(constant) {
-                let bytes = native_thunks::thunk_bytes(&words);
-                cpu.write_mem(thunk_va, &bytes)?;
-                if let Some(offset) = fallback_offset {
-                    let fallback = thunk_va + offset;
-                    cpu.add_code_hook(fallback)?;
-                    thunk_by_va.insert(fallback, i);
-                }
-            } else {
-                let mut buf = [0u8; THUNK_STRIDE as usize];
-                let stub = return_stub_bytes(cpu.arch());
-                for (chunk, bytes) in buf.chunks_exact_mut(8).zip(stub.chunks_exact(8)) {
-                    chunk.copy_from_slice(bytes);
-                }
-                cpu.write_mem(thunk_va, &buf)?;
-                hooked_slots.push(thunk_va);
-            }
-            let mut iat_bytes = [0u8; 4];
-            LittleEndian::write_u32(&mut iat_bytes, thunk_va);
-            cpu.write_mem(imp.iat_va, &iat_bytes)?;
-            let alias_iat = SLOT_ALIAS_BASE.wrapping_add(imp.iat_va.wrapping_sub(image.image_base));
-            if slot_alias_mapped && (SLOT_ALIAS_BASE..slot_alias_end).contains(&alias_iat) {
-                cpu.write_mem(alias_iat, &iat_bytes)?;
-            }
-            thunks.push(thunk);
-            thunk_by_va.insert(thunk_va, i);
-        }
-
-        let mut dynamic_exports_to_add = Vec::new();
-        for dll in [
-            "aygshell.dll",
-            "coredll.dll",
-            "commctrl.dll",
-            "gx.dll",
-            "ddraw.dll",
-            "libgles_cm.dll",
-            "libgles_cl.dll",
-            "libegl.dll",
-            "libglesv2.dll",
-            "hss.dll",
-            "htcsensorsdk.dll",
-            "ole32.dll",
-            "sdlaunch.dll",
-            "ws2.dll",
-            "wininet.dll",
-            "note_prj.dll",
-            "toolhelp.dll",
-        ]
-        .into_iter()
-        .chain(device_settings::CPL_MODULES.iter().map(|&(dll, _)| dll))
-        .chain(["winsock.dll", "d3dm.dll", "d3dm.com"])
-        {
-            dynamic_exports_to_add.extend(
-                dispatcher
-                    .dynamic_names(dll)
-                    .into_iter()
-                    .map(|name| (dll.to_string(), name)),
-            );
-        }
-        let dynamic_base = THUNK_REGION_BASE + thunk_size + 0x1000;
-        if !dynamic_exports_to_add.is_empty() {
-            let pool_overflow =
-                || KernelError::Loader("dynamic export thunk pool is too large".into());
-            let code_size = u32::try_from(dynamic_exports_to_add.len())
-                .ok()
-                .and_then(|slots| slots.checked_mul(THUNK_STRIDE))
-                .ok_or_else(pool_overflow)?;
-            let dynamic_size = code_size
-                .checked_next_multiple_of(0x1000)
-                .ok_or_else(pool_overflow)?;
-            dynamic_base
-                .checked_add(dynamic_size)
-                .ok_or_else(pool_overflow)?;
-            // Unicorn temporarily lifts RX protection on host writes. Publish
-            // the contiguous thunk pool together to avoid a protection change
-            // for every export when a CE child process starts.
-            let mut thunk_code = Vec::new();
-            thunk_code
-                .try_reserve_exact(code_size as usize)
-                .map_err(|_| {
-                    KernelError::Loader("cannot allocate dynamic export thunk code".into())
-                })?;
-            cpu.map_region(dynamic_base, dynamic_size, Prot::READ | Prot::EXEC)?;
-            let return_stub = return_stub_bytes(cpu.arch());
-            for (index, (dll, name)) in dynamic_exports_to_add.into_iter().enumerate() {
-                let thunk_va = dynamic_base + index as u32 * THUNK_STRIDE;
-                // GetProcAddress can resolve CRT helpers by name or ordinal.
-                // Match the ARM fast paths used by static imports for hot
-                // helpers (Ferrari GT uses the ordinal form).
-                let arm_ordinal_name =
-                    if cpu.arch() == Arch::Arm && dll.eq_ignore_ascii_case("coredll.dll") {
-                        name.strip_prefix('#')
-                            .or_else(|| name.strip_prefix("ord:"))
-                            .and_then(|ordinal| ordinal.parse().ok())
-                            .and_then(|ordinal| ordinal_resolver(&dll, ordinal))
-                    } else {
-                        None
-                    };
-                let arm_native_name = arm_ordinal_name.as_deref().unwrap_or(&name);
-                let inline_name = if arm_ordinal_name.as_deref() == Some("sqrtf") {
-                    "sqrtf"
-                } else {
-                    &name
-                };
-                let native = if cpu.arch() == Arch::Mips {
-                    native_thunks::mips_thunk_for(&dll, &name).map(|words| (None, words))
-                } else if cpu.arch() == Arch::Arm
-                    && (native_thunks::hybrid_fallback_offset(&dll, &name).is_some()
-                        || (dll.eq_ignore_ascii_case("coredll.dll")
-                            && (matches!(name.as_str(), "__i64tod" | "__u64tod")
-                                || matches!(
-                                    arm_native_name,
-                                    "__adds"
-                                        | "__subs"
-                                        | "__muls"
-                                        | "__itos"
-                                        | "__stoi"
-                                        | "__ll_mul"
-                                ))))
-                {
-                    native_thunks::native_thunk_at(&dll, arm_native_name, thunk_va)
-                        .map(|words| (native_thunks::hybrid_fallback_offset(&dll, &name), words))
-                } else {
-                    None
-                };
-                if let Some((offset, words)) = native {
-                    thunk_code.extend_from_slice(&native_thunks::thunk_bytes(&words));
-                    if let Some(offset) = offset {
-                        let fallback = thunk_va + offset;
-                        cpu.add_code_hook(fallback)?;
-                        thunk_by_va.insert(fallback, thunks.len());
-                    }
-                } else {
-                    // This is also the byte sequence of an inline arithmetic
-                    // thunk. Its CPU-local hook remains the sole handler.
-                    for _ in 0..THUNK_STRIDE as usize / return_stub.len() {
-                        thunk_code.extend_from_slice(&return_stub);
-                    }
-                    if !native_thunks::install_inline_arithmetic64(
-                        cpu,
-                        thunk_va,
-                        &dll,
-                        inline_name,
-                    )? {
-                        hooked_slots.push(thunk_va);
-                    }
-                }
-                thunks.push(Thunk {
-                    thunk_va,
-                    iat_va: 0,
-                    dll,
-                    binding: ImportBinding::Name(name.clone()),
-                    friendly_name: Some(name),
-                });
-                thunk_by_va.insert(thunk_va, thunks.len() - 1);
-            }
-            cpu.write_mem(dynamic_base, &thunk_code)?;
-        }
-        install_coalesced_code_hooks(cpu, &hooked_slots)?;
 
         // 3. Map a stack.
         let private_layout = private_process_layout(&image);
@@ -5872,65 +5179,7 @@ impl Process {
         cpu.write_reg(ArmReg::R2, cmd_line_va)?;
         cpu.write_reg(ArmReg::R3, SW_SHOWNORMAL)?;
 
-        // 5. Map the WinCE kernel trap region. Real WinCE kernels
-        //    publish syscall entry points at fixed offsets inside
-        //    `0xF000_0000+`. We don't know the exact callsites
-        //    coredll routes through this range, so we fill the page
-        //    with `bx lr` — any guest jump there returns harmlessly.
-        cpu.map_region(KERNEL_TRAP_BASE, KERNEL_TRAP_SIZE, Prot::READ | Prot::EXEC)?;
-        let mut trap_page = Vec::with_capacity(KERNEL_TRAP_SIZE as usize);
-        let trap_stub = return_stub_bytes(cpu.arch());
-        while trap_page.len() < KERNEL_TRAP_SIZE as usize {
-            trap_page.extend_from_slice(&trap_stub);
-        }
-        cpu.write_mem(KERNEL_TRAP_BASE, &trap_page)?;
-        // The CE CRT can invoke process termination directly instead of an IAT
-        // import. This implicit process API call is decoded before callbacks.
-        // Keep compatibility soft returns for the other existing trap hooks.
-        for &trap_va in &[CE_TERMINATE_PROCESS_TRAP, 0xF000_F7FC, 0xF000_FFFC] {
-            cpu.add_code_hook(trap_va)?;
-        }
-        if cpu.arch() == pocket_cpu::Arch::Arm && ce_runtime::native_api_sets_requested() {
-            cpu.map_region(
-                CE6_METHOD_BASE,
-                CE6_FIRST_METHOD - CE6_METHOD_BASE,
-                Prot::READ | Prot::EXEC,
-            )?;
-            cpu.add_code_hook_range(CE6_METHOD_BASE, CE6_FIRST_METHOD - 1)?;
-        }
-        // Install the dedicated process-exit trampoline. The page is
-        // already filled with `bx lr`; the run loop checks for hits
-        // on this exact address and treats them as a graceful
-        // shutdown (== `ExitProcess(0)`). Setting the initial `LR`
-        // to this address (below) is what teaches the entry point
-        // to come back here when its top-level frame returns.
-        cpu.add_code_hook(PROCESS_EXIT_TRAMPOLINE_VA)?;
-        cpu.add_code_hook(dll_lifecycle::DLL_NOTIFICATION_RETURN_VA)?;
-
-        // 6. Map the WinCE user-mode kernel data page. Pocket PC
-        //    games and the MS C runtime read directly from this
-        //    page (`KDataStruct` at `USER_KPAGE = 0xFFFF_C800`) to
-        //    look up `lpvTls`, `ahSys[SH_CURTHREAD]`, and
-        //    `ahSys[SH_CURPROC]`. Without this mapping any access
-        //    crashes the game instantly with `READ_UNMAPPED`.
-        cpu.map_region(
-            USER_KDATA_PAGE_BASE,
-            USER_KDATA_PAGE_SIZE,
-            Prot::READ | Prot::WRITE,
-        )?;
-        let mut kdata_page = vec![0u8; USER_KDATA_PAGE_SIZE as usize];
-        // The struct lives at offset 0x800 within the page.
-        let struct_off = (USER_KDATA_STRUCT_VA - USER_KDATA_PAGE_BASE) as usize;
-        // Field layout at the top of `KDataStruct`:
-        //   +0x000  LPVOID lpvTls;          // per-thread TLS array
-        //   +0x004  HANDLE ahSys[0];        // SH_WIN32 (unused here)
-        //   +0x008  HANDLE ahSys[1];        // SH_CURTHREAD
-        //   +0x00C  HANDLE ahSys[2];        // SH_CURPROC
-        LittleEndian::write_u32(
-            &mut kdata_page[struct_off..struct_off + 4],
-            USER_KDATA_TLS_ARRAY_VA,
-        );
-        cpu.write_mem(USER_KDATA_PAGE_BASE, &kdata_page)?;
+        process_mapping::map_ce_pages(cpu)?;
 
         let resources = std::mem::take(&mut image.resources);
         let img_base = image.image_base;

@@ -169,6 +169,72 @@ impl Vfs {
             .as_ref()
             .ok_or("saved RAM store requires a device memory division")?
             .clone();
+        self.validate_ram_names(&saved)?;
+        let first_store = self
+            .snapshot_restore_domain
+            .as_ref()
+            .map(|registry| {
+                registry
+                    .lock()
+                    .map_err(|_| "VFS restore domain poisoned")
+                    .map(|registry| !registry.ram_store_loaded)
+            })
+            .transpose()?
+            .unwrap_or(true);
+        if first_store {
+            let previous =
+                std::mem::take(&mut *ram.files.lock().map_err(|_| "RAM object store poisoned")?);
+            drop(previous);
+        }
+        let files = self.restore_ram_backings(&ram, saved.files)?;
+        let store =
+            self.restore_ram_namespace(&ram, &files, saved.dirs, saved.names, first_store)?;
+        let mut restored = RamHandles::default();
+        self.restore_ram_descriptions(&files, saved.descriptions, &mut restored)?;
+        let RamHandles { handles, leases } = restored;
+        let mut shared = self
+            .shared
+            .0
+            .lock()
+            .map_err(|_| "VFS device lock poisoned")?;
+        for (index, (key, lease)) in leases.iter().enumerate() {
+            busy(&mut shared, key);
+            let conflicts = |other: &Lease| share_conflict(lease.access, lease.share, other, false);
+            if leases[..index]
+                .iter()
+                .any(|(other_key, other)| other_key == key && conflicts(other))
+                || shared
+                    .leases
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Weak::upgrade)
+                    .any(|other| conflicts(&other))
+            {
+                return Err("saved RAM share contract conflicts with an open handle".into());
+            }
+        }
+        for (key, lease) in leases {
+            shared
+                .leases
+                .entry(key)
+                .or_default()
+                .push(Arc::downgrade(&lease));
+        }
+        if first_store {
+            *ram.files.lock().map_err(|_| "RAM object store poisoned")? = store;
+        }
+        if let Some(registry) = &self.snapshot_restore_domain {
+            registry
+                .lock()
+                .map_err(|_| "VFS restore domain poisoned")?
+                .ram_store_loaded = true;
+        }
+        self.ram_handles = handles;
+        Ok(())
+    }
+
+    fn validate_ram_names(&self, saved: &RamSnapshot) -> Result<(), String> {
         let valid_name = |name: &str| {
             self.ram_key(name)
                 .is_some_and(|key| key == name && !key.is_empty())
@@ -190,24 +256,16 @@ impl Vfs {
             }
         }
 
-        let first_store = self
-            .snapshot_restore_domain
-            .as_ref()
-            .map(|registry| {
-                registry
-                    .lock()
-                    .map_err(|_| "VFS restore domain poisoned")
-                    .map(|registry| !registry.ram_store_loaded)
-            })
-            .transpose()?
-            .unwrap_or(true);
-        if first_store {
-            let previous =
-                std::mem::take(&mut *ram.files.lock().map_err(|_| "RAM object store poisoned")?);
-            drop(previous);
-        }
+        Ok(())
+    }
+
+    fn restore_ram_backings(
+        &self,
+        ram: &crate::memory_division::MemoryDivision,
+        records: Vec<SavedRamFile>,
+    ) -> Result<Vec<Arc<Mutex<RamFile>>>, String> {
         let mut files = Vec::new();
-        for file in saved.files {
+        for file in records {
             let time = self.snapshot_metadata.ram_time(file.identity);
             if file.identity == 0 {
                 return Err("invalid RAM backing identity".into());
@@ -260,8 +318,18 @@ impl Vfs {
             }
             files.push(backing);
         }
+        Ok(files)
+    }
+    fn restore_ram_namespace(
+        &self,
+        ram: &crate::memory_division::MemoryDivision,
+        files: &[Arc<Mutex<RamFile>>],
+        dirs: Vec<String>,
+        names: HashMap<String, usize>,
+        first_store: bool,
+    ) -> Result<RamStore, String> {
         let mut store = RamStore::default();
-        for name in saved.dirs {
+        for name in dirs {
             if !first_store {
                 if !ram
                     .files
@@ -283,7 +351,7 @@ impl Vfs {
                 return Err("duplicate saved RAM directory".into());
             }
         }
-        for (name, id) in saved.names {
+        for (name, id) in names {
             if store.dirs.contains_key(&name) {
                 return Err("RAM file conflicts with directory".into());
             }
@@ -300,9 +368,17 @@ impl Vfs {
                 return Err("shared RAM file name changed identity".into());
             }
         }
-        let mut handles = HashMap::new();
-        let mut leases = Vec::new();
-        for record in saved.descriptions {
+        Ok(store)
+    }
+
+    fn restore_ram_descriptions(
+        &self,
+        files: &[Arc<Mutex<RamFile>>],
+        records: Vec<SavedRamOpen>,
+        pending: &mut RamHandles,
+    ) -> Result<(), String> {
+        let RamHandles { handles, leases } = pending;
+        for record in records {
             if record.identity == 0
                 || record.file >= files.len()
                 || record.handles.is_empty()
@@ -337,14 +413,12 @@ impl Vfs {
                     return Err("inconsistent shared RAM description".into());
                 }
                 drop(open);
-                for handle in record.handles {
-                    if handle < HANDLE_BASE
-                        || handle == INVALID_HANDLE_VALUE
-                        || handles.insert(handle, description.clone()).is_some()
-                    {
-                        return Err("invalid shared RAM handle".into());
-                    }
-                }
+                bind_ram_handles(
+                    handles,
+                    record.handles,
+                    description,
+                    "invalid shared RAM handle",
+                )?;
                 continue;
             }
             let lease = record.lease_key.as_ref().map(|_| {
@@ -388,56 +462,36 @@ impl Vfs {
                         VfsObject(VfsObjectInner::Ram(description.clone()), None),
                     );
             }
-            for handle in record.handles {
-                if handle < HANDLE_BASE
-                    || handle == INVALID_HANDLE_VALUE
-                    || handles.insert(handle, description.clone()).is_some()
-                {
-                    return Err("invalid saved RAM handle".into());
-                }
-            }
+            bind_ram_handles(
+                handles,
+                record.handles,
+                description,
+                "invalid saved RAM handle",
+            )?;
         }
-        let mut shared = self
-            .shared
-            .0
-            .lock()
-            .map_err(|_| "VFS device lock poisoned")?;
-        for (index, (key, lease)) in leases.iter().enumerate() {
-            busy(&mut shared, key);
-            let conflicts = |other: &Lease| {
-                lease.access & !other.share != 0 || other.access & !lease.share != 0
-            };
-            if leases[..index]
-                .iter()
-                .any(|(other_key, other)| other_key == key && conflicts(other))
-                || shared
-                    .leases
-                    .get(key)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Weak::upgrade)
-                    .any(|other| conflicts(&other))
-            {
-                return Err("saved RAM share contract conflicts with an open handle".into());
-            }
-        }
-        for (key, lease) in leases {
-            shared
-                .leases
-                .entry(key)
-                .or_default()
-                .push(Arc::downgrade(&lease));
-        }
-        if first_store {
-            *ram.files.lock().map_err(|_| "RAM object store poisoned")? = store;
-        }
-        if let Some(registry) = &self.snapshot_restore_domain {
-            registry
-                .lock()
-                .map_err(|_| "VFS restore domain poisoned")?
-                .ram_store_loaded = true;
-        }
-        self.ram_handles = handles;
         Ok(())
     }
+}
+
+fn bind_ram_handles(
+    handles: &mut HashMap<u32, Arc<Mutex<OpenRamFile>>>,
+    ids: Vec<u32>,
+    description: Arc<Mutex<OpenRamFile>>,
+    error: &str,
+) -> Result<(), String> {
+    for handle in ids {
+        if handle < HANDLE_BASE
+            || handle == INVALID_HANDLE_VALUE
+            || handles.insert(handle, description.clone()).is_some()
+        {
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct RamHandles {
+    handles: HashMap<u32, Arc<Mutex<OpenRamFile>>>,
+    leases: Vec<(String, Arc<Lease>)>,
 }
