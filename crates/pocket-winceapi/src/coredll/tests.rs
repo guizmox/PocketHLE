@@ -4163,7 +4163,7 @@ fn stylus_velocity_is_pocketpc_only_and_real_touch_preempts_its_stroke() {
         Some(InputEvent::PointerUp { .. })
     ));
     assert_eq!(take_pending_input(&mut ctx), None);
-    ctx.kernel.shell_keyboard.visible = true;
+    ctx.kernel.shell_keyboard.fixture_panel(true, false, 0);
     ctx.kernel
         .pending_input
         .push_back(InputEvent::StylusAim { x: 240, y: 0 });
@@ -9447,6 +9447,15 @@ fn sdlaunch_handoff_validates_executable_and_output_before_queueing() {
         invoke(&mut kernel, 0, 0x2000).unwrap(),
         DispatchOutcome::ReturnedR0(1)
     );
+    // A second launch cannot overwrite a pending request or allocate handles.
+    let first = kernel.launches.pending().unwrap().process_handle;
+    let handles = kernel.child_processes.len();
+    assert_eq!(
+        invoke(&mut kernel, 0, 0x2100).unwrap(),
+        DispatchOutcome::ReturnedR0(0)
+    );
+    assert_eq!(kernel.launches.pending().unwrap().process_handle, first);
+    assert_eq!(kernel.child_processes.len(), handles);
     // Compare the actual file, not the string representation of its path:
     // Windows treats Agaju and agaju (and / vs. \) as the same directory.
     let queued = kernel.launches.take_pending().unwrap();

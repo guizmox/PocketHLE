@@ -41,11 +41,11 @@ fn edit_target(ctx: &CallCtx<'_>) -> u32 {
         return ctx.kernel.text_input_target().unwrap_or(0);
     }
     let focus = ctx.kernel.controls.focus;
-    if ctx.kernel.shell_keyboard.sip {
+    if ctx.kernel.shell_keyboard.sip() {
         if ctx.kernel.gapi_action_key != pocket_kernel::gapi::VK_RETURN {
             return 0;
         }
-        for hwnd in [focus, ctx.kernel.shell_keyboard.target] {
+        for hwnd in [focus, ctx.kernel.shell_keyboard.target()] {
             if ctx.kernel.controls.get(hwnd).is_some_and(|c| {
                 c.class == ControlClass::Edit
                     && c.enabled
@@ -101,30 +101,20 @@ fn post(ctx: &mut CallCtx<'_>, hwnd: u32, msg: u32, wp: u32, lp: u32) {
         ctx.kernel.posted_messages.push_back((hwnd, msg, wp, lp));
     }
 }
-fn open(ctx: &mut CallCtx<'_>) -> bool {
-    let target = edit_target(ctx);
-    if target == 0 {
-        return false;
-    }
-    ctx.kernel.shell_keyboard.target = target;
-    ctx.kernel.shell_keyboard.visible = true;
-    true
-}
 /// A show request may precede SetFocus during native page construction.
 /// Resolve it when the application returns to its message pump, without
 /// showing a text panel over list-only pages.
 pub(crate) fn service(ctx: &mut CallCtx<'_>) {
-    if !ctx.kernel.shell_keyboard.requested {
+    if !ctx.kernel.shell_keyboard.requested() {
         return;
     }
     let target = edit_target(ctx);
-    let was_visible = ctx.kernel.shell_keyboard.visible;
-    ctx.kernel.shell_keyboard.visible = target != 0 && ctx.kernel.modal.is_none();
-    if target != 0 {
-        ctx.kernel.shell_keyboard.target = target;
-    }
-    if was_visible != ctx.kernel.shell_keyboard.visible {
-        if ctx.kernel.shell_keyboard.sip {
+    if ctx
+        .kernel
+        .shell_keyboard
+        .resolve_focus(target, ctx.kernel.modal.is_some())
+    {
+        if ctx.kernel.shell_keyboard.sip() {
             notify(ctx);
         }
         ctx.kernel.invalidate_presentation();
@@ -150,33 +140,26 @@ pub(crate) fn message(
             log::debug!("GMSHELL COPYDATA command={command} bytes={data:?}");
             match command {
                 0x90 | 0x190 => {
+                    ctx.kernel.shell_keyboard.request_shell(data[2] != 0);
                     if data[2] != 0 {
-                        ctx.kernel.shell_keyboard.requested = true;
                         service(ctx);
-                        1
-                    } else {
-                        ctx.kernel.shell_keyboard.visible = false;
-                        ctx.kernel.shell_keyboard.requested = false;
-                        1
                     }
+                    1
                 }
                 _ => 0,
             }
         }
         0x101 => 1,
         0x100 => {
-            if !ctx.kernel.shell_keyboard.visible {
-                if open(ctx) {
-                    ctx.kernel.shell_keyboard.requested = true;
-                    return Ok(DispatchOutcome::ReturnedR0(1));
-                }
-                return Ok(DispatchOutcome::ReturnedR0(0));
+            if !ctx.kernel.shell_keyboard.visible() {
+                let target = edit_target(ctx);
+                return Ok(DispatchOutcome::ReturnedR0(u32::from(
+                    ctx.kernel.shell_keyboard.open_shell(target),
+                )));
             }
             let focused = edit_target(ctx);
-            if focused != 0 {
-                ctx.kernel.shell_keyboard.target = focused;
-            }
-            let target = ctx.kernel.shell_keyboard.target;
+            ctx.kernel.shell_keyboard.retarget(focused);
+            let target = ctx.kernel.shell_keyboard.target();
             match key {
                 0x09 => {
                     if let Some(control) = ctx.kernel.controls.get(target) {
@@ -196,7 +179,7 @@ pub(crate) fn message(
                         if let Some(i) = edits.iter().position(|h| *h == target) {
                             let next = edits[(i + 1) % edits.len()];
                             ctx.kernel.controls.focus = next;
-                            ctx.kernel.shell_keyboard.target = next;
+                            ctx.kernel.shell_keyboard.retarget(next);
                         }
                     }
                 }
@@ -207,8 +190,7 @@ pub(crate) fn message(
                 }
                 0x11 | 8 => post(ctx, target, 0x102, 8, 1),
                 0x20 | 0x1b => {
-                    ctx.kernel.shell_keyboard.visible = false;
-                    ctx.kernel.shell_keyboard.requested = false;
+                    ctx.kernel.shell_keyboard.request_shell(false);
                     // Returning from the shell's input panel to the application
                     // re-enters its pointer-input mode before the Done key.
                     let active = ctx
@@ -250,13 +232,11 @@ fn notify(ctx: &mut CallCtx<'_>) {
     post(ctx, owner, 0x1a, 0xe0, 0);
 }
 pub(crate) fn sip_show(ctx: &mut CallCtx<'_>, show: bool) {
-    let was_visible = ctx.kernel.shell_keyboard.visible;
+    let was_visible = ctx.kernel.shell_keyboard.visible();
     if !show && was_visible {
         notify(ctx);
     }
-    ctx.kernel.shell_keyboard.sip = show;
-    ctx.kernel.shell_keyboard.requested = show;
-    ctx.kernel.shell_keyboard.visible = false;
+    ctx.kernel.shell_keyboard.request_sip(show);
     ctx.kernel.invalidate_presentation();
     if show {
         service(ctx);
@@ -265,7 +245,7 @@ pub(crate) fn sip_show(ctx: &mut CallCtx<'_>, show: bool) {
 pub(crate) fn input(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) -> bool {
     use pocket_kernel::InputEvent;
     if let InputEvent::KeyboardRotation { turns } = ev {
-        ctx.kernel.shell_keyboard.rotation = turns % 4;
+        ctx.kernel.shell_keyboard.rotate(turns);
         ctx.kernel.invalidate_presentation();
         return true;
     }
@@ -273,7 +253,7 @@ pub(crate) fn input(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) -> boo
         return false;
     }
     if let InputEvent::PointerDown { x, y } = ev {
-        if ctx.kernel.shell_keyboard.visible && ctx.kernel.shell_keyboard.sip {
+        if ctx.kernel.shell_keyboard.visible() && ctx.kernel.shell_keyboard.sip() {
             let (w, h) = (
                 ctx.kernel.framebuffer.width as i32,
                 ctx.kernel.framebuffer.height as i32,
@@ -282,8 +262,7 @@ pub(crate) fn input(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) -> boo
                 .kernel
                 .shell_keyboard
                 .display_point(x.into(), y.into(), w, h);
-            if let Some(ch) = ctx.kernel.shell_keyboard.tap(x, y, w, h) {
-                ctx.kernel.shell_keyboard.pointer_captured = true;
+            if let Some(ch) = ctx.kernel.shell_keyboard.press(x, y, w, h) {
                 ctx.kernel.invalidate_presentation();
                 if ch == 0 {
                     sip_show(ctx, false);
@@ -306,7 +285,7 @@ pub(crate) fn input(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) -> boo
                                 .push_back(InputEvent::KeyUp { vk: 0x11 });
                         }
                     } else {
-                        post(ctx, ctx.kernel.shell_keyboard.target, 0x102, ch, 1);
+                        post(ctx, ctx.kernel.shell_keyboard.target(), 0x102, ch, 1);
                     }
                 }
                 return true;
@@ -324,20 +303,17 @@ pub(crate) fn input(ctx: &mut CallCtx<'_>, ev: pocket_kernel::InputEvent) -> boo
                 })
             })
         {
-            ctx.kernel.shell_keyboard.target = hwnd;
-            ctx.kernel.shell_keyboard.sip = true;
-            ctx.kernel.shell_keyboard.requested = true;
+            ctx.kernel.shell_keyboard.focus_edit(hwnd);
             service(ctx);
         }
     }
     if matches!(
         ev,
         InputEvent::PointerUp { .. } | InputEvent::PointerMove { .. }
-    ) && ctx.kernel.shell_keyboard.pointer_captured
+    ) && ctx.kernel.shell_keyboard.pointer_captured()
     {
         if matches!(ev, InputEvent::PointerUp { .. }) {
-            ctx.kernel.shell_keyboard.pointer_captured = false;
-            ctx.kernel.shell_keyboard.pressed_key = None;
+            ctx.kernel.shell_keyboard.release_pointer();
             ctx.kernel.invalidate_presentation();
         }
         return true;
@@ -355,8 +331,8 @@ pub(crate) fn sip_info(ctx: &mut CallCtx<'_>, p: u32) -> Result<DispatchOutcome,
     }
     let w = ctx.kernel.framebuffer.width;
     let h = ctx.kernel.framebuffer.height;
-    let on = ctx.kernel.shell_keyboard.visible;
-    let (dw, dh) = if ctx.kernel.shell_keyboard.rotation.is_multiple_of(2) {
+    let on = ctx.kernel.shell_keyboard.visible();
+    let (dw, dh) = if ctx.kernel.shell_keyboard.rotation().is_multiple_of(2) {
         (w, h)
     } else {
         (h, w)
@@ -367,7 +343,7 @@ pub(crate) fn sip_info(ctx: &mut CallCtx<'_>, p: u32) -> Result<DispatchOutcome,
     let (mut desktop, panel) = if !on {
         ([0, 0, w, h], [0, 0, 0, 0])
     } else {
-        match ctx.kernel.shell_keyboard.rotation % 4 {
+        match ctx.kernel.shell_keyboard.rotation() % 4 {
             1 => ([0, 0, top, h], [top, h - right, bottom, h - left]),
             2 => (
                 [0, h - top, w, h],
@@ -414,8 +390,8 @@ pub(crate) fn preference(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 pub(crate) fn accepts_text(ctx: &CallCtx<'_>) -> bool {
     ctx.kernel.accepts_text_input()
         || ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-            && ((ctx.kernel.shell_keyboard.sip
-                && ctx.kernel.shell_keyboard.visible
+            && ((ctx.kernel.shell_keyboard.sip()
+                && ctx.kernel.shell_keyboard.visible()
                 && edit_target(ctx) != 0)
                 || ctx.kernel.controls.get(edit_target(ctx)).is_some_and(|c| {
                     c.is_text_editable()
@@ -462,14 +438,14 @@ mod sip_tests {
         k.window_classes.insert(0x1234, "CustomGameWindow".into());
         k.window_visibility.insert(0x1234, true);
         call(&mut cpu, &mut k, &mut d, "coredll.dll", "SipShowIM", &[1]);
-        assert!(k.shell_keyboard.visible);
-        assert_eq!(k.shell_keyboard.target, 0x1234);
+        assert!(k.shell_keyboard.visible());
+        assert_eq!(k.shell_keyboard.target(), 0x1234);
         call(&mut cpu, &mut k, &mut d, "coredll.dll", "SipShowIM", &[0]);
-        assert!(!k.shell_keyboard.visible);
-        assert!(!k.shell_keyboard.requested);
+        assert!(!k.shell_keyboard.visible());
+        assert!(!k.shell_keyboard.requested());
         k.gapi_action_key = 0x73;
         call(&mut cpu, &mut k, &mut d, "coredll.dll", "SipShowIM", &[1]);
-        assert!(!k.shell_keyboard.visible);
+        assert!(!k.shell_keyboard.visible());
     }
     #[test]
     fn sip_presentation_never_changes_guest_pixels_and_hides_without_residue() {
@@ -537,8 +513,8 @@ mod sip_tests {
             "test_pointer",
             &[x, y, 0],
         );
-        assert!(k.shell_keyboard.pointer_captured);
-        assert!(k.shell_keyboard.pressed_key.is_some());
+        assert!(k.shell_keyboard.pointer_captured());
+        assert!(k.shell_keyboard.pressed_key().is_some());
         assert!(k
             .posted_messages
             .iter()
@@ -554,8 +530,8 @@ mod sip_tests {
             ),
             DispatchOutcome::ReturnedR0(1)
         ));
-        assert!(!k.shell_keyboard.pointer_captured);
-        assert_eq!(k.shell_keyboard.pressed_key, None);
+        assert!(!k.shell_keyboard.pointer_captured());
+        assert_eq!(k.shell_keyboard.pressed_key(), None);
         call(
             &mut cpu,
             &mut k,
@@ -564,7 +540,7 @@ mod sip_tests {
             "test_pointer",
             &[w - 8, h - 8, 0],
         );
-        assert!(!k.shell_keyboard.visible);
+        assert!(!k.shell_keyboard.visible());
         assert!(matches!(
             call(
                 &mut cpu,
@@ -600,8 +576,8 @@ mod sip_tests {
             "test_pointer",
             &[20, 25, 0],
         );
-        assert!(!k.shell_keyboard.visible);
-        assert!(!k.shell_keyboard.requested);
+        assert!(!k.shell_keyboard.visible());
+        assert!(!k.shell_keyboard.requested());
     }
     #[test]
     fn sip_state_roundtrip_and_short_buffer_preservation() {
@@ -623,7 +599,7 @@ mod sip_tests {
             call(&mut cpu, &mut k, &mut d, "coredll.dll", "SipShowIM", &[1]),
             DispatchOutcome::ReturnedR0(1)
         ));
-        assert!(k.shell_keyboard.visible);
+        assert!(k.shell_keyboard.visible());
         cpu.write_mem(0x1100, &48u32.to_le_bytes()).unwrap();
         call(
             &mut cpu,
@@ -656,8 +632,8 @@ mod sip_tests {
             "SHSipPreference",
             &[edit, 2],
         );
-        assert!(!k.shell_keyboard.visible);
-        assert!(!k.shell_keyboard.requested);
+        assert!(!k.shell_keyboard.visible());
+        assert!(!k.shell_keyboard.requested());
     }
     #[test]
     fn sip_set_legacy_action_and_no_edit_do_not_fabricate_target() {
@@ -672,9 +648,9 @@ mod sip_tests {
             "SHSipInfo",
             &[0x100e0, 0, 0x1100, 0],
         );
-        assert!(k.shell_keyboard.requested);
-        assert!(!k.shell_keyboard.visible);
-        assert_eq!(k.shell_keyboard.target, 0);
+        assert!(k.shell_keyboard.requested());
+        assert!(!k.shell_keyboard.visible());
+        assert_eq!(k.shell_keyboard.target(), 0);
     }
     #[test]
     fn sip_caps_redraws_without_typing_and_uppercase_reaches_the_edit() {
@@ -707,8 +683,8 @@ mod sip_tests {
             "test_pointer",
             &[cx, cy, 0],
         );
-        assert!(!k.shell_keyboard.lowercase);
-        assert!(k.shell_keyboard.visible);
+        assert!(!k.shell_keyboard.lowercase());
+        assert!(k.shell_keyboard.visible());
         assert!(k.posted_messages.is_empty());
         assert!(k.framebuffer.frame_counter > count);
         call(
@@ -751,7 +727,7 @@ pub(crate) fn sip_default_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     let raw = ctx.cpu.read_mem(pointer, 16)?;
     let rect: [i32; 4] =
         std::array::from_fn(|i| i32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap()));
-    let (w, h) = if ctx.kernel.shell_keyboard.rotation.is_multiple_of(2) {
+    let (w, h) = if ctx.kernel.shell_keyboard.rotation().is_multiple_of(2) {
         (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height)
     } else {
         (ctx.kernel.framebuffer.height, ctx.kernel.framebuffer.width)
@@ -766,12 +742,9 @@ pub(crate) fn sip_default_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     {
         return failed(ctx);
     }
-    if ctx.kernel.shell_keyboard.default_sip_rect != Some(rect) {
-        ctx.kernel.shell_keyboard.default_sip_rect = Some(rect);
-        if ctx.kernel.shell_keyboard.visible {
-            notify(ctx);
-            ctx.kernel.invalidate_presentation();
-        }
+    if ctx.kernel.shell_keyboard.update_sip_rect(rect) && ctx.kernel.shell_keyboard.visible() {
+        notify(ctx);
+        ctx.kernel.invalidate_presentation();
     }
     Ok(DispatchOutcome::ReturnedR0(1))
 }

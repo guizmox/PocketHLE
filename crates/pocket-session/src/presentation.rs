@@ -68,7 +68,7 @@ fn log_overlay_once(state: &KernelState) {
     // These overlays bypass shared-frame acquisition, so
     // the GLES handoff diagnostics cannot explain them.
     static SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-    let (reason, bit) = if state.shell_keyboard.visible {
+    let (reason, bit) = if state.shell_keyboard.visible() {
         ("shell_keyboard_visible", 1)
     } else if state.presentation_menu_handle().is_some() {
         ("shell_menu_visible", 2)

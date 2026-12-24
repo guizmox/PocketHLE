@@ -173,7 +173,7 @@ mod tests {
         );
         let scratch = cpu.read_reg(ArmReg::R0).unwrap();
         assert_eq!(cpu.read_mem(scratch + 520, 16).unwrap(), KEYBOARD);
-        k.shell_keyboard.default_sip_rect = Some([20, 120, 220, 220]);
+        k.shell_keyboard.update_sip_rect([20, 120, 220, 220]);
         let saved = k.capture_snapshot().unwrap();
         let mut records = Vec::new();
         Plan::new(&saved).unwrap().write(&mut records).unwrap();
@@ -206,7 +206,10 @@ mod tests {
             .unwrap()
             .restore(&mut k)
             .unwrap();
-        assert_eq!(k.shell_keyboard.default_sip_rect, Some([20, 120, 220, 220]));
+        assert_eq!(
+            k.shell_keyboard.default_sip_rect(),
+            Some([20, 120, 220, 220])
+        );
         let mut cpu = UnicornCpu::new().unwrap();
         cpu.restore_arm_memory(
             serde_json::from_slice(&memory).unwrap(),

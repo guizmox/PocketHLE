@@ -151,8 +151,7 @@ mod tests {
         let mut baseline = None;
         for cycle in 0..16 {
             for up in [true, false] {
-                k.shell_keyboard.visible = up;
-                k.shell_keyboard.sip = true;
+                k.shell_keyboard.fixture_panel(up, true, 0);
                 cpu.write_arg(0, 0x2000).unwrap();
                 cpu.write_arg(1, 0xe0).unwrap();
                 cpu.write_arg(2, 0).unwrap();

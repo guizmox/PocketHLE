@@ -142,11 +142,10 @@ impl PocketLauncher {
                 label,
             );
         }
-        if let Some(message) = frame_policy::visible_notice(
-            self.notifications.gps_banner(),
-            self.screen == Screen::Run,
-            Instant::now(),
-        ) {
+        if let Some(message) = self
+            .notifications
+            .gps_banner(self.screen == Screen::Run, Instant::now())
+        {
             show_notice(
                 ctx,
                 "gps_refresh_notice",

@@ -32,27 +32,20 @@ fn install(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     {
         return fail(ctx, 1428);
     }
-    let Some((pid, keyboard)) = &ctx.kernel.window_aux.desktop_input else {
-        return fail(ctx, ERROR_NOT_SUPPORTED);
-    };
-    if ctx.kernel.window_aux.keyboard_hook.is_some() || !keyboard.register(*pid) {
-        return fail(ctx, ERROR_NOT_SUPPORTED);
-    }
-    ctx.kernel.window_aux.keyboard_hook = Some(Registration {
+    if !ctx.kernel.window_aux.install_keyboard_hook(Registration {
         thread: ctx.kernel.current_thread,
         callback,
-    });
+    }) {
+        return fail(ctx, ERROR_NOT_SUPPORTED);
+    }
     ctx.kernel.set_classic_windows(true);
     log::debug!("WH_KEYBOARD_LL installed at 0x{callback:08x}");
     Ok(DispatchOutcome::ReturnedR0(HANDLE))
 }
 
 fn uninstall(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if ctx.arg_u32(0)? != HANDLE || ctx.kernel.window_aux.keyboard_hook.take().is_none() {
+    if ctx.arg_u32(0)? != HANDLE || !ctx.kernel.window_aux.remove_keyboard_hook() {
         return fail(ctx, ERROR_INVALID_HANDLE);
-    }
-    if let Some((pid, keyboard)) = &ctx.kernel.window_aux.desktop_input {
-        keyboard.remove(*pid);
     }
     Ok(DispatchOutcome::ReturnedR0(1))
 }
@@ -69,32 +62,21 @@ pub(super) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
     let thread = ctx.kernel.current_thread;
     let thunk = ctx.thunk.thunk_va;
     let stack = ctx.cpu.read_reg(ArmReg::Sp)?;
-    if let Some(frame) = &aux.keyboard_callback {
-        if frame.thread == thread && frame.thunk == thunk && frame.frame.sp == stack {
-            let frame = aux.keyboard_callback.take().unwrap();
+    if aux.keyboard_callback_active() {
+        if let Some(frame) = aux.take_keyboard_return(thread, thunk, stack) {
+            ctx.kernel.heap.free(frame.parameter);
             let consumed = ctx.cpu.read_reg(ArmReg::R0)? != 0;
             log::trace!(
                 "WH_KEYBOARD_LL key=0x{:02x} down={} consumed={consumed}",
                 frame.request.vk,
                 frame.request.down
             );
-            ctx.kernel.heap.free(frame.parameter);
             let _ = frame.request.result.send(consumed);
             frame.frame.restore_on_current_stack(ctx.cpu)?;
         }
         return Ok(None);
     }
-    let Some(hook) = aux.keyboard_hook.filter(|hook| hook.thread == thread) else {
-        return Ok(None);
-    };
-    let Some(request) = aux
-        .desktop_input
-        .as_ref()
-        .and_then(|(pid, keyboard)| keyboard.take(*pid))
-    else {
-        return Ok(None);
-    };
-    let Some(parameter) = ctx.kernel.heap.alloc(20) else {
+    let Some((callback, request)) = aux.take_keyboard_request(thread) else {
         return Ok(None);
     };
     let frame = GuestCallFrame {
@@ -107,6 +89,9 @@ pub(super) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
         sp: stack,
         lr: ctx.cpu.read_reg(ArmReg::Lr)?,
     };
+    let Some(parameter) = ctx.kernel.heap.alloc(20) else {
+        return Ok(None);
+    };
     let mut bytes = [0; 20];
     bytes[..4].copy_from_slice(&u32::from(request.vk).to_le_bytes());
     bytes[8..12].copy_from_slice(&(if request.down { 0u32 } else { 0x80 }).to_le_bytes());
@@ -115,26 +100,25 @@ pub(super) fn service(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
         ctx.kernel.heap.free(parameter);
         return Err(error.into());
     }
-    ctx.kernel.window_aux.keyboard_callback = Some(Callback {
+    let message = if request.down { WM_KEYDOWN } else { WM_KEYUP };
+    let setup = (|| {
+        ctx.cpu.write_reg(ArmReg::R0, 0)?;
+        ctx.cpu.write_reg(ArmReg::R1, message)?;
+        ctx.cpu.write_reg(ArmReg::R2, parameter)?;
+        ctx.cpu.write_reg(ArmReg::Lr, thunk)
+    })();
+    if let Err(error) = setup {
+        ctx.kernel.heap.free(parameter);
+        return Err(error.into());
+    }
+    ctx.kernel.window_aux.begin_keyboard_callback(Callback {
         request,
         frame,
         thunk,
         thread,
         parameter,
     });
-    let notification = ctx.kernel.window_aux.keyboard_callback.as_ref().unwrap();
-    ctx.cpu.write_reg(ArmReg::R0, 0)?;
-    ctx.cpu.write_reg(
-        ArmReg::R1,
-        if notification.request.down {
-            WM_KEYDOWN
-        } else {
-            WM_KEYUP
-        },
-    )?;
-    ctx.cpu.write_reg(ArmReg::R2, parameter)?;
-    ctx.cpu.write_reg(ArmReg::Lr, thunk)?;
-    Ok(Some(DispatchOutcome::JumpTo(hook.callback)))
+    Ok(Some(DispatchOutcome::JumpTo(callback)))
 }
 
 fn post_keybd_message(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -178,7 +162,7 @@ fn post_keybd_message(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         }
     }
     if target == u32::MAX {
-        if let Some((_, keyboard)) = &ctx.kernel.window_aux.desktop_input {
+        if let Some(keyboard) = ctx.kernel.window_aux.desktop_keyboard() {
             return if keyboard.inject(&events) {
                 Ok(DispatchOutcome::ReturnedR0(1))
             } else {

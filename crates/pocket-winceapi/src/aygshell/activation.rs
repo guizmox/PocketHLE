@@ -37,7 +37,7 @@ pub(crate) fn handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             0
         };
         ctx.cpu.write_mem(info + 4, &focus.to_le_bytes())?;
-        let up = u32::from(ctx.kernel.shell_keyboard.visible);
+        let up = u32::from(ctx.kernel.shell_keyboard.visible());
         bits = (bits & !7) | up | (up << 1);
     } else {
         crate::shell_keyboard::sip_show(ctx, bits & 1 != 0);
@@ -120,7 +120,7 @@ mod tests {
             20,
         );
         k.controls.focus = edit;
-        k.shell_keyboard.visible = true;
+        k.shell_keyboard.fixture_panel(true, false, 0);
         for (at, value) in [(0x1800, 12u32), (0x1804, 0), (0x1808, 0x80000004)] {
             cpu.write_mem(at, &value.to_le_bytes()).unwrap();
         }
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(cpu.read_u32_le(0x1804).unwrap(), edit);
         assert_eq!(cpu.read_u32_le(0x1808).unwrap(), 0x80000003);
         k.controls.focus = 0;
-        k.shell_keyboard.visible = false;
+        k.shell_keyboard.fixture_panel(false, false, 0);
         assert_eq!(
             call(
                 &mut cpu,
@@ -151,7 +151,7 @@ mod tests {
             DispatchOutcome::ReturnedR0(1)
         );
         assert_eq!(k.controls.focus, edit);
-        assert!(k.shell_keyboard.visible);
+        assert!(k.shell_keyboard.visible());
         assert_eq!(cpu.read_u32_le(0x1808).unwrap(), 0x80000007);
         // A still-live control belonging to another window must not receive focus.
         k.controls.get_mut(edit).unwrap().parent = 8;

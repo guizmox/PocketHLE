@@ -22,8 +22,14 @@ impl LaunchQueue {
     pub fn enabled(&self) -> bool {
         self.enabled
     }
-    pub fn enqueue(&mut self, request: ProcessLaunch) {
+    /// Only one child can await dispatch. A suspended parent owns a
+    /// separate slot and must not prevent a new pending request.
+    pub fn enqueue(&mut self, request: ProcessLaunch) -> Result<(), ProcessLaunch> {
+        if self.pending.is_some() {
+            return Err(request);
+        }
         self.pending = Some(request);
+        Ok(())
     }
     pub fn pending(&self) -> Option<&ProcessLaunch> {
         self.pending.as_ref()
@@ -122,11 +128,13 @@ fn restored_foreground_child_has_priority_over_a_queued_request() {
     };
     let mut q = LaunchQueue::default();
     assert!(q.claim_foreground().is_none());
-    q.enqueue(request(1));
+    q.enqueue(request(1)).unwrap();
+    assert_eq!(q.enqueue(request(3)).unwrap_err().process_handle, 3);
+    assert_eq!(q.pending().unwrap().process_handle, 1);
     let (first, resumed) = q.claim_foreground().unwrap();
     assert!(!resumed);
     assert_eq!(first.process_handle, 1);
-    q.enqueue(request(2));
+    q.enqueue(request(2)).unwrap();
     let (again, resumed) = q.claim_foreground().unwrap();
     assert!(resumed);
     assert_eq!(again.process_handle, 1);

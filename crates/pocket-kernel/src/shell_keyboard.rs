@@ -5,25 +5,25 @@ pub const HWND: u32 = 0xdead6f00;
 const KEYS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 .-'";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ShellKeyboard {
-    pub visible: bool,
+    pub(crate) visible: bool,
     /// WinCE SIP request, independent of the Gizmondo shell protocol.
-    pub sip: bool,
+    pub(crate) sip: bool,
     /// Original CE6 Explorer reserves a panel rectangle above its taskbar.
     #[serde(skip)]
-    pub default_sip_rect: Option<[i32; 4]>,
-    pub pointer_captured: bool,
+    pub(crate) default_sip_rect: Option<[i32; 4]>,
+    pub(crate) pointer_captured: bool,
     /// Touch highlight, independent of the controller selection.
-    pub pressed_key: Option<usize>,
-    pub rotation: u8,
-    pub requested: bool,
-    pub target: u32,
-    pub selection: usize,
+    pub(crate) pressed_key: Option<usize>,
+    pub(crate) rotation: u8,
+    pub(crate) requested: bool,
+    pub(crate) target: u32,
+    pub(crate) selection: usize,
     /// Sticky case selection for the PocketPC SIP only.
-    pub lowercase: bool,
-    pub shift: bool,
-    pub control: bool,
-    pub symbols: bool,
-    pub accents: bool,
+    pub(crate) lowercase: bool,
+    pub(crate) shift: bool,
+    pub(crate) control: bool,
+    pub(crate) symbols: bool,
+    pub(crate) accents: bool,
 }
 impl Default for ShellKeyboard {
     fn default() -> Self {
@@ -46,6 +46,110 @@ impl Default for ShellKeyboard {
     }
 }
 impl ShellKeyboard {
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+    pub fn requested(&self) -> bool {
+        self.requested
+    }
+    pub fn target(&self) -> u32 {
+        self.target
+    }
+    pub fn sip(&self) -> bool {
+        self.sip
+    }
+    pub fn rotation(&self) -> u8 {
+        self.rotation
+    }
+    pub fn pointer_captured(&self) -> bool {
+        self.pointer_captured
+    }
+    pub fn default_sip_rect(&self) -> Option<[i32; 4]> {
+        self.default_sip_rect
+    }
+
+    /// Focus can arrive after the shell's show request. Keep the last target
+    /// while a modal window temporarily suppresses the panel.
+    pub fn resolve_focus(&mut self, target: u32, blocked: bool) -> bool {
+        if !self.requested {
+            return false;
+        }
+        let previous = self.visible;
+        self.retarget(target);
+        self.visible = target != 0 && !blocked;
+        previous != self.visible
+    }
+
+    pub fn retarget(&mut self, target: u32) {
+        if target != 0 {
+            self.target = target;
+        }
+    }
+
+    pub fn request_shell(&mut self, show: bool) {
+        self.requested = show;
+        if !show {
+            self.visible = false;
+        }
+    }
+
+    pub fn open_shell(&mut self, target: u32) -> bool {
+        if target == 0 {
+            return false;
+        }
+        self.requested = true;
+        self.resolve_focus(target, false);
+        true
+    }
+
+    pub fn request_sip(&mut self, show: bool) {
+        self.sip = show;
+        self.requested = show;
+        self.visible = false;
+    }
+
+    pub fn focus_edit(&mut self, hwnd: u32) {
+        self.target = hwnd;
+        self.sip = true;
+        self.requested = true;
+    }
+
+    pub fn rotate(&mut self, turns: u8) {
+        self.rotation = turns % 4;
+    }
+
+    pub fn update_sip_rect(&mut self, rect: [i32; 4]) -> bool {
+        self.default_sip_rect.replace(rect) != Some(rect)
+    }
+
+    /// Done hides the panel on pointer down. Consume the matching up even
+    /// after dismissal so the underlying application never receives it.
+    pub fn press(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<u32> {
+        let ch = self.tap(x, y, w, h)?;
+        self.pointer_captured = true;
+        Some(ch)
+    }
+    pub fn release_pointer(&mut self) {
+        self.pointer_captured = false;
+        self.pressed_key = None;
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fixture_panel(&mut self, visible: bool, sip: bool, target: u32) {
+        self.visible = visible;
+        self.sip = sip;
+        self.target = target;
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn pressed_key(&self) -> Option<usize> {
+        self.pressed_key
+    }
+    #[cfg(feature = "test-support")]
+    pub fn lowercase(&self) -> bool {
+        self.lowercase
+    }
+
     /// Same geometry as render; last row supplies delete and dismiss.
     pub fn tap(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<u32> {
         if self.sip {
@@ -58,13 +162,6 @@ impl ShellKeyboard {
             return None;
         }
         if y >= h - 28 {
-            if self.sip {
-                if x < w / 3 {
-                    self.lowercase = !self.lowercase;
-                    return Some(u32::MAX);
-                }
-                return Some(if x < w * 2 / 3 { 8 } else { 0 });
-            }
             return Some(if x < w / 2 { 8 } else { 0 });
         }
         let col = x / (w / 10).max(1);
@@ -371,4 +468,30 @@ mod pressed_tests {
             0x001f
         );
     }
+}
+
+#[test]
+fn deferred_focus_survives_modal_but_dismissal_cancels_the_request() {
+    let mut panel = ShellKeyboard::default();
+    panel.request_shell(true);
+    assert!(!panel.resolve_focus(0, false));
+    assert!(panel.resolve_focus(7, false));
+    assert!(panel.resolve_focus(0, true));
+    assert_eq!(panel.target(), 7);
+    assert!(panel.resolve_focus(8, false));
+    panel.request_shell(false);
+    assert!(!panel.resolve_focus(9, false));
+    assert!(!panel.visible());
+    assert_eq!(panel.target(), 8);
+}
+
+#[test]
+fn done_keeps_pointer_capture_until_release() {
+    let mut panel = ShellKeyboard::default();
+    assert!(panel.open_shell(7));
+    assert_eq!(panel.press(200, 319, 240, 320), Some(0));
+    panel.request_shell(false);
+    assert!(panel.pointer_captured());
+    panel.release_pointer();
+    assert!(!panel.pointer_captured());
 }

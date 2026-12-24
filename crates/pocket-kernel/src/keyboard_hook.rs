@@ -119,3 +119,108 @@ impl DesktopInput {
         std::mem::take(&mut queue.injected)
     }
 }
+
+/// The registration and the shared desktop slot have a single lifetime.
+/// An in-flight callback can finish after the hook has been removed.
+impl crate::window_aux::WindowAux {
+    pub fn bind_keyboard(&mut self, pid: u32, desktop: DesktopInput) {
+        if self.keyboard_hook.is_some() && !desktop.register(pid) {
+            self.keyboard_hook = None;
+        }
+        self.desktop_input = Some((pid, desktop));
+    }
+
+    pub fn install_keyboard_hook(&mut self, hook: Registration) -> bool {
+        let Some((pid, desktop)) = &self.desktop_input else {
+            return false;
+        };
+        if self.keyboard_hook.is_some() || !desktop.register(*pid) {
+            return false;
+        }
+        self.keyboard_hook = Some(hook);
+        true
+    }
+
+    pub fn remove_keyboard_hook(&mut self) -> bool {
+        if self.keyboard_hook.take().is_none() {
+            return false;
+        }
+        if let Some((pid, desktop)) = &self.desktop_input {
+            desktop.remove(*pid);
+        }
+        true
+    }
+
+    pub fn desktop_keyboard(&self) -> Option<&DesktopInput> {
+        self.desktop_input.as_ref().map(|(_, keyboard)| keyboard)
+    }
+
+    pub fn keyboard_callback_active(&self) -> bool {
+        self.keyboard_callback.is_some()
+    }
+
+    pub fn take_keyboard_request(&self, thread: usize) -> Option<(u32, Request)> {
+        let hook = self.keyboard_hook.filter(|hook| hook.thread == thread)?;
+        let (pid, desktop) = self.desktop_input.as_ref()?;
+        if self.keyboard_callback_active() {
+            return None;
+        }
+        Some((hook.callback, desktop.take(*pid)?))
+    }
+
+    pub fn begin_keyboard_callback(&mut self, callback: Callback) {
+        debug_assert!(!self.keyboard_callback_active());
+        self.keyboard_callback = Some(callback);
+    }
+
+    pub fn take_keyboard_return(
+        &mut self,
+        thread: usize,
+        thunk: u32,
+        stack: u32,
+    ) -> Option<Callback> {
+        self.keyboard_callback
+            .take_if(|f| f.thread == thread && f.thunk == thunk && f.frame.sp == stack)
+    }
+}
+
+#[test]
+fn desktop_hook_ownership_survives_competing_threads_and_releases_the_slot() {
+    let desktop = DesktopInput::default();
+    let mut a = crate::window_aux::WindowAux::default();
+    let mut b = crate::window_aux::WindowAux::default();
+    let hook = Registration {
+        thread: 3,
+        callback: 0x1000,
+    };
+    assert!(!a.install_keyboard_hook(hook));
+    a.bind_keyboard(10, desktop.clone());
+    b.bind_keyboard(11, desktop.clone());
+    assert!(a.install_keyboard_hook(hook));
+    assert!(!b.install_keyboard_hook(hook));
+    assert!(!b.remove_keyboard_hook());
+    let _reply = desktop
+        .request(65, true, Instant::now() + Duration::from_secs(10))
+        .unwrap();
+    assert!(a.take_keyboard_request(2).is_none());
+    let (address, request) = a.take_keyboard_request(3).unwrap();
+    assert_eq!(address, hook.callback);
+    a.begin_keyboard_callback(Callback {
+        request,
+        frame: GuestCallFrame {
+            args: [0; 4],
+            sp: 123,
+            lr: 0,
+        },
+        thunk: 77,
+        thread: 3,
+        parameter: 1,
+    });
+    assert!(a.remove_keyboard_hook());
+    assert!(b.install_keyboard_hook(hook));
+    for (thread, thunk, sp) in [(2, 77, 123), (3, 78, 123), (3, 77, 122)] {
+        assert!(a.take_keyboard_return(thread, thunk, sp).is_none());
+    }
+    assert!(a.take_keyboard_return(3, 77, 123).is_some());
+    assert!(!a.keyboard_callback_active());
+}

@@ -29,7 +29,7 @@ pub(crate) fn handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             return f.finish(ctx, 1);
         }
         let bits = ctx.cpu.read_u32_le(info + 8)?;
-        let up = u32::from(ctx.kernel.shell_keyboard.visible);
+        let up = u32::from(ctx.kernel.shell_keyboard.visible());
         ctx.cpu
             .write_mem(info + 8, &((bits & !1) | up).to_le_bytes())?;
         ctx.cpu.write_mem(f.address + 128, &48u32.to_le_bytes())?;

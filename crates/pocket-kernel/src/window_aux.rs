@@ -196,11 +196,11 @@ pub struct DeferFrame {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WindowAux {
     #[serde(skip)]
-    pub desktop_input: Option<(u32, crate::keyboard_hook::DesktopInput)>,
+    pub(crate) desktop_input: Option<(u32, crate::keyboard_hook::DesktopInput)>,
     #[serde(skip)]
-    pub keyboard_hook: Option<crate::keyboard_hook::Registration>,
+    pub(crate) keyboard_hook: Option<crate::keyboard_hook::Registration>,
     #[serde(skip)]
-    pub keyboard_callback: Option<crate::keyboard_hook::Callback>,
+    pub(crate) keyboard_callback: Option<crate::keyboard_hook::Callback>,
     #[serde(skip)]
     pub regions: WindowRegions,
     #[serde(skip)]
@@ -244,10 +244,7 @@ impl WindowAux {
     pub fn retire_threads(&mut self, heap: &mut Heap, finished: impl Fn(usize) -> bool) {
         self.carets.threads.retain(|thread, _| !finished(*thread));
         if self.keyboard_hook.is_some_and(|hook| finished(hook.thread)) {
-            self.keyboard_hook = None;
-            if let Some((pid, keyboard)) = &self.desktop_input {
-                keyboard.remove(*pid);
-            }
+            self.remove_keyboard_hook();
         }
         if self
             .keyboard_callback

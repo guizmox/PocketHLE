@@ -30,20 +30,34 @@ impl PocketLauncher {
     }
 
     pub(super) fn ui_gtshell_startup(&mut self, ctx: &egui::Context) {
-        if self.startup.reviewing_card() {
-            self.startup.ui_gtshell_card_import(
-                ctx,
-                &mut self.controller_ui,
-                &self.library,
-                &self.events_tx,
-                self.running_game.is_some() || self.pending_run.is_some(),
-            );
-            return;
-        }
-        match self
-            .startup
-            .ui_gtshell_startup(ctx, &mut self.controller_ui, &mut self.library)
-        {
+        let running = self.running_game.is_some() || self.pending_run.is_some();
+        match self.startup.ui_gtshell_startup(
+            ctx,
+            &mut self.controller_ui,
+            &mut self.library,
+            running,
+        ) {
+            ShellAction::ReplaceCard { id, path } => {
+                let root = self.library.root().to_path_buf();
+                let profile = self.library.profile();
+                run_startup_job(&self.events_tx, move || {
+                    let result = (|| -> anyhow::Result<std::path::PathBuf> {
+                        let name = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .ok_or_else(|| anyhow::anyhow!("Invalid SD card filename"))?;
+                        let mut library = Library::open_with_profile(root, profile)?;
+                        pocket_library::add_data::import_gtshell_card(
+                            &mut library,
+                            &id,
+                            &path,
+                            name,
+                        )
+                    })()
+                    .map_err(|error| format!("{error:#}"));
+                    UiEvent::GtshellCardImported(result)
+                });
+            }
             ShellAction::Wait => {}
             ShellAction::Import(purpose) => self.open_file_dialog(purpose, None, String::new()),
             ShellAction::Launch(game) => self.spawn_run_selected(&game),
@@ -68,11 +82,10 @@ impl PocketLauncher {
                 self.library_busy = true;
                 self.status = "Unlocking Turf Wars + Tag Editor…".into();
                 let root = self.library.root().to_path_buf();
-                let tx = self.events_tx.clone();
-                std::thread::spawn(move || {
+                run_startup_job(&self.events_tx, move || {
                     let result = pocket_library::colors_save::unlock_turf_wars(&game, &root)
                         .map_err(|error| error.to_string());
-                    let _ = tx.send(UiEvent::ColorsUnlocked(result));
+                    UiEvent::ColorsUnlocked(result)
                 });
             }
         }
@@ -222,4 +235,11 @@ impl PocketLauncher {
         }));
         self.status = "Starting emulator...".to_string();
     }
+}
+
+fn run_startup_job(events: &Sender<UiEvent>, job: impl FnOnce() -> UiEvent + Send + 'static) {
+    let events = events.clone();
+    std::thread::spawn(move || {
+        let _ = events.send(job());
+    });
 }

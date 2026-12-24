@@ -2327,17 +2327,13 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
             }
             if self.pad.devices().is_empty() {
                 ui.label("No controller detected.");
-            } else if self.pad.choose(ui) {
+            } else if let Some(released) = self.pad.choose(ui) {
                 if let Some(device) = self.pad.selected() {
                     crate::controller_labels::activate(ui.ctx(), device);
                 }
                 self.bindings_visual.clear_live();
                 self.deck_nav_repeat = None;
-                self.pad.reset_shortcuts();
-                let keys: Vec<_> = self.pad.held_controls();
-                for key in keys {
-                    self.release_gamepad_control(&key);
-                }
+                self.apply_gamepad_releases(released);
             }
             if !ui.ctx().input(|i| i.viewport().focused.unwrap_or(true)) {
                 ui.colored_label(

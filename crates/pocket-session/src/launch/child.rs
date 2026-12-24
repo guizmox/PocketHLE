@@ -179,7 +179,11 @@ pub fn take_pending(
     *launched_child = true;
     if !request.concurrent {
         if let Some(pending) = synchronous_launch {
-            state.launches.enqueue(request);
+            // take_process_launch just vacated the slot. If the source ever
+            // changes, dispatch inline rather than discard either request.
+            if let Err(request) = state.launches.enqueue(request) {
+                return Some(request);
+            }
             *pending = true;
             return None;
         }

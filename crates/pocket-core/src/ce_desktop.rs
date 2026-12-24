@@ -223,7 +223,7 @@ impl ProcessFrame {
                 image: None,
             });
         }
-        if state.shell_keyboard.visible {
+        if state.shell_keyboard.visible() {
             layers.push(Layer {
                 id: 4 << 32,
                 bounds: state

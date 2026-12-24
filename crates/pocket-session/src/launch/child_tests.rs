@@ -225,7 +225,7 @@ fn synchronous_checkpoint_preserves_the_request_until_consumed() {
     let (mut req, _) = request(&mut state);
     req.concurrent = false;
     let handle = req.process_handle;
-    state.launches.enqueue(req);
+    state.launches.enqueue(req).unwrap();
     let (mut launched, mut deferred) = (false, false);
     assert!(take_pending(&mut state, &mut launched, Some(&mut deferred)).is_none());
     assert!(launched && deferred);
@@ -242,7 +242,7 @@ fn concurrent_requests_and_inline_fallback_are_dispatched_once() {
         let mut state = fresh_kernel();
         let (mut req, _) = request(&mut state);
         req.concurrent = concurrent;
-        state.launches.enqueue(req);
+        state.launches.enqueue(req).unwrap();
         let (mut launched, mut deferred) = (false, false);
         let flag = concurrent.then_some(&mut deferred);
         let ready = take_pending(&mut state, &mut launched, flag).unwrap();

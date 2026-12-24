@@ -5,7 +5,7 @@ pub(super) use self::startup::{ColorsAction, ColorsInputs, ShellAction, StartupP
 mod cards;
 pub(super) use self::cards::CardCache;
 mod gamepads;
-pub(super) use self::gamepads::Gamepads;
+pub(super) use self::gamepads::{Gamepads, ReleasedControl};
 mod imports;
 pub(super) use self::imports::ImportQueue;
 mod grid;

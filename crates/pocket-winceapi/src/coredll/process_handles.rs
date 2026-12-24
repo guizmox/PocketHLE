@@ -787,6 +787,15 @@ pub(super) fn terminate_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     Ok(DispatchOutcome::Halt)
 }
 
+fn launch_slot_busy(ctx: &mut CallCtx<'_>) -> bool {
+    if ctx.kernel.launches.pending().is_none() {
+        return false;
+    }
+    const ERROR_BUSY: u32 = 170;
+    set_thread_error(ctx, ERROR_BUSY);
+    true
+}
+
 /// OS sdlaunch.dll forwards four arguments to CreateProcessW. PocketHLE
 /// suspends the preserved parent while its foreground child executes.
 pub(super) fn sd_create_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -796,6 +805,9 @@ pub(super) fn sd_create_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     let process_info = ctx.arg_u32(3)?;
     if !ctx.kernel.launches.enabled() || application == 0 || command == 0 || process_info == 0 {
         log::warn!("SDCreateProcess: foreground handoff unavailable or invalid arguments");
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if launch_slot_busy(ctx) {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let name = String::from_utf16_lossy(&read_wstr(ctx, application, 1024)?);
@@ -882,20 +894,23 @@ pub(super) fn sd_create_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
             },
         );
     }
-    ctx.kernel.launches.enqueue(pocket_kernel::ProcessLaunch {
-        executable: path,
-        guest_path: name,
-        process_handle,
-        thread_handle,
-        concurrent: false,
-        command_line: arguments,
-        creation_flags: flags,
-        call_key: Some((
-            ctx.kernel.current_thread,
-            ctx.thunk.thunk_va,
-            ctx.cpu.read_reg(ArmReg::Sp)?,
-        )),
-    });
+    ctx.kernel
+        .launches
+        .enqueue(pocket_kernel::ProcessLaunch {
+            executable: path,
+            guest_path: name,
+            process_handle,
+            thread_handle,
+            concurrent: false,
+            command_line: arguments,
+            creation_flags: flags,
+            call_key: Some((
+                ctx.kernel.current_thread,
+                ctx.thunk.thunk_va,
+                ctx.cpu.read_reg(ArmReg::Sp)?,
+            )),
+        })
+        .map_err(|_| KernelError::Dispatch("launch slot changed during process creation".into()))?;
     log::info!(
         "SDCreateProcess: suspending parent for selected child process 0x{process_handle:08x}"
     );
@@ -1063,6 +1078,9 @@ pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         set_thread_error(ctx, ERROR_NOT_SUPPORTED);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
+    if launch_slot_busy(ctx) {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     if app == 0
         || [2, 3, 4, 6, 7]
             .iter()
@@ -1186,16 +1204,19 @@ pub(super) fn queue_child_launch(
             .change_remote_suspend(table.process_id(), 0, true)
             .unwrap();
     }
-    ctx.kernel.launches.enqueue(pocket_kernel::ProcessLaunch {
-        executable: path,
-        guest_path: name,
-        process_handle: handle,
-        thread_handle: handle + 1,
-        concurrent: true,
-        command_line,
-        creation_flags: flags,
-        call_key: Some(key),
-    });
+    ctx.kernel
+        .launches
+        .enqueue(pocket_kernel::ProcessLaunch {
+            executable: path,
+            guest_path: name,
+            process_handle: handle,
+            thread_handle: handle + 1,
+            concurrent: true,
+            command_line,
+            creation_flags: flags,
+            call_key: Some(key),
+        })
+        .map_err(|_| KernelError::Dispatch("launch slot changed during process creation".into()))?;
     // The runner maps the child before this call commits its guest output.
     Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va))
 }

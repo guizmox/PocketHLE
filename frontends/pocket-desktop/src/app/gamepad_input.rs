@@ -204,28 +204,28 @@ impl PocketLauncher {
     }
 
     fn update_gamepad_devices(&mut self, devices: Vec<(usize, String)>) {
-        let connected = devices
-            .iter()
-            .any(|(id, _)| Some(*id) == self.pad.selected());
-        if !connected {
+        let change = self.pad.reconcile(devices);
+        if change.selection_missing {
             self.stylus.cancel_click();
-            if self.pad.selected().is_some() {
+            if change.lost_selection {
                 self.cancel_grid();
                 self.send_input(InputEvent::TouchSteeringPosition { x: 0, y: 0 });
                 self.steering_axes = (0, 0);
             }
         }
         self.deck_nav_repeat = None;
-        let disconnected = self.pad.disconnecting(&devices);
-        for id in disconnected {
+        for id in change.disconnected {
             let edges = self.input_gestures.cancel_prefix(&format!("pad:{id}:"));
             self.send_gesture_edges(edges);
         }
-        let gone = self.pad.reconcile(devices);
         self.bindings_visual.retain_live_devices(self.pad.devices());
         self.stylus.retain_devices(self.pad.devices());
-        for key in gone {
-            self.release_gamepad_control(&key);
+        self.apply_gamepad_releases(change.released);
+    }
+
+    pub(super) fn apply_gamepad_releases(&mut self, released: Vec<components::ReleasedControl>) {
+        for control in released {
+            self.apply_gamepad_release(&control.key, control.vk);
         }
     }
 
@@ -589,9 +589,14 @@ impl PocketLauncher {
         self.release_gamepad_control(&(device, control));
     }
 
-    pub(super) fn release_gamepad_control(&mut self, key: &(usize, String)) {
+    fn release_gamepad_control(&mut self, key: &(usize, String)) {
+        let vk = self.pad.release(key);
+        self.apply_gamepad_release(key, vk);
+    }
+
+    fn apply_gamepad_release(&mut self, key: &(usize, String), vk: Option<u16>) {
         self.stylus.release_control(key);
-        if let Some(vk) = self.pad.release(key) {
+        if let Some(vk) = vk {
             if self.held.release(InputSource::Gamepad, vk) {
                 self.send_input(InputEvent::KeyUp { vk });
             }

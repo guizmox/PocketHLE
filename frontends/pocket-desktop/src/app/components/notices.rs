@@ -18,8 +18,8 @@ impl RuntimeNotices {
             ..Self::default()
         };
     }
-    pub(in crate::app) fn gps_banner(&mut self) -> &mut Option<(String, Instant)> {
-        &mut self.gps
+    pub(in crate::app) fn gps_banner(&mut self, running: bool, now: Instant) -> Option<&str> {
+        frame_policy::visible_notice(&mut self.gps, running, now)
     }
     pub(in crate::app) fn poll_dependency_notice(&mut self, ctx: &egui::Context) {
         if self.dependency.is_none() {
@@ -63,11 +63,11 @@ fn a_new_session_retires_both_previous_notice_channels() {
     n.listen(d, g);
     old_g.send((1., 2.)).unwrap();
     n.poll_gps_notices();
-    assert!(n.gps_banner().is_some());
+    assert!(n.gps_banner(true, Instant::now()).is_some());
     let (_, d) = mpsc::channel();
     let (_, g) = mpsc::channel();
     n.listen(d, g);
-    assert!(n.gps_banner().is_none());
+    assert!(n.gps_banner(true, Instant::now()).is_none());
     assert!(old_d.send("stale".into()).is_err());
     assert!(old_g.send((3., 4.)).is_err());
 }

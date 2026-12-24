@@ -2153,8 +2153,8 @@ fn shell_keyboard_routes_text_through_guest_messages_and_done_through_keys() {
         .unwrap();
     let shell = pocket_kernel::shell_keyboard::HWND;
     assert_eq!(call(&mut ctx, send_message_w, &[shell, 0x4a, 0, 0x2100]), 1);
-    assert!(ctx.kernel.shell_keyboard.visible);
-    assert_eq!(ctx.kernel.shell_keyboard.target, edit);
+    assert!(ctx.kernel.shell_keyboard.visible());
+    assert_eq!(ctx.kernel.shell_keyboard.target(), edit);
     call(&mut ctx, send_message_w, &[shell, 0x100, 0x27, 0]);
     call(&mut ctx, send_message_w, &[shell, 0x100, 0xd, 0]);
     assert_eq!(ctx.kernel.controls.get(edit).unwrap().text, "WA");
@@ -2168,7 +2168,7 @@ fn shell_keyboard_routes_text_through_guest_messages_and_done_through_keys() {
         Some((edit, 0x102, 8, 1))
     );
     call(&mut ctx, send_message_w, &[shell, 0x100, 0x20, 0]);
-    assert!(!ctx.kernel.shell_keyboard.visible);
+    assert!(!ctx.kernel.shell_keyboard.visible());
     assert_eq!(
         ctx.kernel.posted_messages.pop_front(),
         Some((parent, 0x200, 0, 0))
@@ -2206,7 +2206,7 @@ fn shell_keyboard_rejects_unknown_copydata_and_does_not_capture_unrelated_querie
     ctx.cpu.write_mem(0x2200, &[0xff, 0xff, 1]).unwrap();
     assert_eq!(call(&mut ctx, send_message_w, &[shell, 0x4a, 0, 0x2100]), 0);
     assert_eq!(call(&mut ctx, send_message_w, &[shell, 0x100, 0xd, 0]), 0);
-    assert!(!ctx.kernel.shell_keyboard.visible);
+    assert!(!ctx.kernel.shell_keyboard.visible());
     assert!(ctx.kernel.posted_messages.is_empty());
 }
 
@@ -2239,8 +2239,7 @@ fn shell_keyboard_follows_the_current_page_instead_of_editing_hidden_state() {
     kernel.window_visibility.insert(0xdead1001, false);
     kernel.window_styles.insert(old, (0x50010000, 0));
     kernel.window_styles.insert(current, (0x50010000, 0));
-    kernel.shell_keyboard.visible = true;
-    kernel.shell_keyboard.target = old;
+    kernel.shell_keyboard.fixture_panel(true, false, old);
     kernel.controls.focus = current;
     let thunk = thunk_at(0x70000100);
     let mut ctx = CallCtx {
@@ -2254,7 +2253,7 @@ fn shell_keyboard_follows_the_current_page_instead_of_editing_hidden_state() {
         ctx.kernel.posted_messages.pop_front(),
         Some((current, 0x102, 0x41, 1))
     );
-    assert_eq!(ctx.kernel.shell_keyboard.target, current);
+    assert_eq!(ctx.kernel.shell_keyboard.target(), current);
     assert_eq!(ctx.kernel.controls.get(old).unwrap().text, "WA");
 }
 
@@ -2280,9 +2279,9 @@ fn shell_keyboard_can_open_before_focus_and_tab_between_address_fields() {
         .unwrap();
     ctx.cpu.write_mem(0x2200, &[0x90, 0, 1]).unwrap();
     assert_eq!(call(&mut ctx, send_message_w, &[shell, 0x4a, 0, 0x2100]), 1);
-    assert!(ctx.kernel.shell_keyboard.requested);
-    assert!(!ctx.kernel.shell_keyboard.visible);
-    assert_eq!(ctx.kernel.shell_keyboard.target, 0);
+    assert!(ctx.kernel.shell_keyboard.requested());
+    assert!(!ctx.kernel.shell_keyboard.visible());
+    assert_eq!(ctx.kernel.shell_keyboard.target(), 0);
     let number = ctx.kernel.controls.create(
         0xdead1001,
         ControlClass::Edit,
@@ -2307,7 +2306,7 @@ fn shell_keyboard_can_open_before_focus_and_tab_between_address_fields() {
     );
     ctx.kernel.controls.focus = number;
     crate::shell_keyboard::service(&mut ctx);
-    assert!(ctx.kernel.shell_keyboard.visible);
+    assert!(ctx.kernel.shell_keyboard.visible());
     call(&mut ctx, send_message_w, &[shell, 0x100, 0x09, 0]);
     assert_eq!(ctx.kernel.controls.focus, street);
     call(&mut ctx, send_message_w, &[shell, 0x100, 0x37, 0]);

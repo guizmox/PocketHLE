@@ -262,7 +262,7 @@ pub(crate) fn menu_input(
         Action::Open(owner, menu) => Some(Some((owner, 0x117, menu, 0))),
         Action::Close(owner) => Some(Some((owner, 0x10, 0, 0))),
         Action::Sip => {
-            crate::shell_keyboard::sip_show(ctx, !ctx.kernel.shell_keyboard.visible);
+            crate::shell_keyboard::sip_show(ctx, !ctx.kernel.shell_keyboard.visible());
             Some(None)
         }
         Action::Consumed => Some(None),
@@ -315,7 +315,7 @@ pub(crate) fn sh_init_dialog(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
             };
             let y = if has_caption { 0 } else { navigation };
             let mut available = (h - bottom - y).max(0);
-            if flags & 0x40 != 0 && flags & 0x14 == 0 && ctx.kernel.shell_keyboard.visible {
+            if flags & 0x40 != 0 && flags & 0x14 == 0 && ctx.kernel.shell_keyboard.visible() {
                 let sip_top = pocket_kernel::classic_sip::top(w, h);
                 available = available.min((sip_top - y).max(0));
             }

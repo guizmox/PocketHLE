@@ -428,10 +428,7 @@ impl Environment {
     }
 
     pub fn bind_keyboard(&self, pid: u32, state: &mut KernelState) {
-        if state.window_aux.keyboard_hook.is_some() && !self.keyboard.register(pid) {
-            state.window_aux.keyboard_hook = None;
-        }
-        state.window_aux.desktop_input = Some((pid, self.keyboard.clone()));
+        state.window_aux.bind_keyboard(pid, self.keyboard.clone());
     }
 
     pub fn lease(&self, pid: u32, foreground: Arc<AtomicU32>) -> ViewLease {

@@ -620,7 +620,7 @@ fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError
             if i32::from(y) >= ctx.kernel.framebuffer.height as i32 - 26
                 && u32::from(x) >= ctx.kernel.framebuffer.width - 26
             {
-                crate::shell_keyboard::sip_show(ctx, !ctx.kernel.shell_keyboard.visible);
+                crate::shell_keyboard::sip_show(ctx, !ctx.kernel.shell_keyboard.visible());
                 continue;
             }
         }

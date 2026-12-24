@@ -637,12 +637,11 @@ pub(super) fn keybd_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     } else {
         InputEvent::KeyDown { vk }
     };
-    if let Some((_, keyboard)) = ctx
+    if let Some(keyboard) = ctx
         .kernel
         .window_aux
-        .desktop_input
-        .as_ref()
-        .filter(|_| ctx.kernel.window_aux.keyboard_callback.is_some())
+        .desktop_keyboard()
+        .filter(|_| ctx.kernel.window_aux.keyboard_callback_active())
     {
         let _ = keyboard.inject(&[event]);
     } else if ctx.kernel.pending_input.len() < 256 {
@@ -1105,9 +1104,9 @@ pub(super) fn addressed_input_for_thread(
         | InputEvent::PointerMove { x, y }
         | InputEvent::MouseMessage { x, y, .. } => (i32::from(x), i32::from(y)),
         InputEvent::Text { .. }
-            if kernel.shell_keyboard.sip && kernel.shell_keyboard.target != 0 =>
+            if kernel.shell_keyboard.sip() && kernel.shell_keyboard.target() != 0 =>
         {
-            return Some((kernel.shell_keyboard.target, message, wp, lp))
+            return Some((kernel.shell_keyboard.target(), message, wp, lp))
         }
         _ => {
             let target = input_window(kernel);
@@ -1302,7 +1301,7 @@ pub(super) fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
             Some(event @ InputEvent::TouchSteeringPosition { x, y }) => {
                 if ctx.kernel.touch_steering.enabled
                     && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-                    && !ctx.kernel.shell_keyboard.visible
+                    && !ctx.kernel.shell_keyboard.visible()
                 {
                     if let Some(up) = ctx.kernel.stylus_stick.cancel() {
                         ctx.kernel.requeue_pending_front(event);
@@ -1311,7 +1310,7 @@ pub(super) fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
                     if let Some(mapped) = ctx.kernel.touch_steering.position(
                         x,
                         y,
-                        ctx.kernel.shell_keyboard.rotation,
+                        ctx.kernel.shell_keyboard.rotation(),
                         ctx.kernel.framebuffer.width,
                         ctx.kernel.framebuffer.height,
                     ) {
@@ -1322,7 +1321,7 @@ pub(super) fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
             }
             Some(event @ InputEvent::StylusAim { x, y }) => {
                 if ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-                    && !ctx.kernel.shell_keyboard.visible
+                    && !ctx.kernel.shell_keyboard.visible()
                 {
                     if x != 0 || y != 0 {
                         if let Some(up) = ctx.kernel.touch_steering.cancel() {
@@ -1357,11 +1356,11 @@ pub(super) fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
             Some(event) => {
                 if ctx.kernel.touch_steering.enabled
                     && ctx.kernel.gapi_action_key == pocket_kernel::gapi::VK_RETURN
-                    && !ctx.kernel.shell_keyboard.visible
+                    && !ctx.kernel.shell_keyboard.visible()
                 {
                     if let Some(mapped) = ctx.kernel.touch_steering.input(
                         event,
-                        ctx.kernel.shell_keyboard.rotation,
+                        ctx.kernel.shell_keyboard.rotation(),
                         ctx.kernel.framebuffer.width,
                         ctx.kernel.framebuffer.height,
                     ) {
@@ -1373,7 +1372,7 @@ pub(super) fn take_pending_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
                 }
             }
             None => {
-                if ctx.kernel.shell_keyboard.visible {
+                if ctx.kernel.shell_keyboard.visible() {
                     break ctx
                         .kernel
                         .touch_steering
@@ -1547,11 +1546,10 @@ pub(super) fn destroy_cursor(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
 }
 
 fn inject_pointer_events(state: &mut KernelState, events: &[InputEvent]) {
-    if let Some((_, desktop)) = state
+    if let Some(desktop) = state
         .window_aux
-        .desktop_input
-        .as_ref()
-        .filter(|(_, desktop)| desktop.is_active())
+        .desktop_keyboard()
+        .filter(|desktop| desktop.is_active())
     {
         let _ = desktop.inject(events);
     } else {

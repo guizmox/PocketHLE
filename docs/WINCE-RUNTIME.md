@@ -541,3 +541,15 @@ The [native Explorer test](../crates/pocket-core/tests/ce_image_guest.rs)
 requires an original extracted ARM CE6 image. Unit fixtures exercise
 PE, VFS, handles, callbacks, memory and restore independently of image
 availability. See [validation evidence](testing/README.md) for test scope.
+
+### Input and child process ownership
+
+ShellKeyboard keeps a deferred show request across temporary loss of focus.
+Dismissing the panel cancels that request. A touch that dismissed the panel
+still owns the matching pointer release. WindowAux pairs a low-level keyboard
+hook with its desktop registration and matches callback returns by thread,
+thunk and saved stack pointer, even after unregistration.
+
+LaunchQueue has one pending slot and a separate suspended child. A second
+launch while the slot is occupied fails with ERROR_BUSY before allocating
+handles. A restored child retains priority over a pending request.

@@ -813,3 +813,16 @@ The game menu uses one filtered list for controller navigation and pointer
 selection. Keep Android labels and the two update-confirmation branches covered
 by `tools/tests/test_frontend_parity.py`. That test checks source contracts.
 Exercise the actual Android dialog separately when testing a release.
+
+### Startup and input transitions
+
+A GTShell card confirmation consumes its path once. Cancellation wins over
+confirmation in the same frame. A running or pending game blocks replacement.
+The prompt returns the operation to the launcher, which starts the worker and
+routes the result. Colors edits stay in the draft until Start validates the
+endpoint and saves the settings. A failed write restores the previous config.
+
+Reconcile a controller list once per change. Gamepads returns the disconnected
+devices and released controls. The launcher forwards the resulting events to
+the gesture, stylus and guest input handlers. GPS notices expire inside
+RuntimeNotices when their deadline passes or the game screen closes.
