@@ -421,19 +421,15 @@ pub(super) fn duplicate_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         ctx.kernel.publish_handles();
     }
     let close_source = flags & 1 != 0;
-    let mut error = if source_pid.is_none() || target_pid.is_none() {
-        Some(ERROR_INVALID_HANDLE)
-    } else if !ctx.kernel.object_handles.is_active(source_pid.unwrap())
-        || !ctx.kernel.object_handles.is_active(target_pid.unwrap())
-    {
-        Some(ERROR_INVALID_HANDLE)
-    } else if object.is_none() {
-        Some(ERROR_INVALID_HANDLE)
-    } else if flags & !3 != 0 || (output == 0 && !close_source) {
-        Some(ERROR_INVALID_PARAMETER)
-    } else {
-        None
-    };
+    let active = |pid| ctx.kernel.object_handles.is_active(pid);
+    let mut error =
+        if !source_pid.is_some_and(active) || !target_pid.is_some_and(active) || object.is_none() {
+            Some(ERROR_INVALID_HANDLE)
+        } else if flags & !3 != 0 || (output == 0 && !close_source) {
+            Some(ERROR_INVALID_PARAMETER)
+        } else {
+            None
+        };
     let file_object = object.filter(|o| {
         matches!(
             o,
@@ -457,10 +453,8 @@ pub(super) fn duplicate_handle(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
             ctx.kernel.object_handles.file(o)
         }
     });
-    if error.is_none() && output != 0 && file_object.is_some() {
-        if file.is_none() {
-            error = Some(ERROR_NOT_SUPPORTED);
-        }
+    if error.is_none() && output != 0 && file_object.is_some() && file.is_none() {
+        error = Some(ERROR_NOT_SUPPORTED);
     }
     if let Some(error) = error {
         if close_source {

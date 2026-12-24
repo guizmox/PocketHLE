@@ -1241,13 +1241,16 @@ impl GameSettings {
         }
         let preset = &self.pocketpc_preset_id;
         if preset.len() > 8192
-            || preset.len() % 2 != 0
+            || !preset.len().is_multiple_of(2)
             || !preset.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err("Preset ID must use hexadecimal byte pairs (maximum 4096 bytes)".into());
         }
         let id = &self.pocketpc_device_id;
-        if id.len() > 8192 || id.len() % 2 != 0 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if id.len() > 8192
+            || !id.len().is_multiple_of(2)
+            || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
             return Err("PocketPC ID must use hexadecimal byte pairs (maximum 4096 bytes)".into());
         }
         Ok(())
@@ -2121,6 +2124,8 @@ pub struct InstallerCabinetChoice {
 /// Next decision for a sequential import wizard. Recompute it after every
 /// selection because choosing a platform can change the remaining choices.
 /// Batch callers can still inspect the individual lists directly.
+#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "step", rename_all = "snake_case")]
 pub enum ImportReview {
     Cabinet,
     Platform { id: String, name: String },
@@ -8785,7 +8790,7 @@ fn import_tree_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 impl LauncherConfig {
     pub fn preset_text(&self, gizmondo: bool) -> Result<String, String> {
         let hex = self.device_identity_hex(gizmondo).0;
-        if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid stored Preset ID".into());
         }
         let bytes: Vec<u8> = (0..hex.len())
@@ -8793,7 +8798,7 @@ impl LauncherConfig {
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect();
         if gizmondo {
-            if bytes.len() % 2 != 0 {
+            if !bytes.len().is_multiple_of(2) {
                 return Err("Preset ID is not UTF-16LE text".into());
             }
             let mut words: Vec<u16> = bytes

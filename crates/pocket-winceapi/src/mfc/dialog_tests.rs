@@ -122,8 +122,8 @@ fn modeless_creation_binds_before_virtual_initializers_and_releases_its_framewor
     assert!(!k.dynamic_exports[&1]
         .keys()
         .any(|key| key.starts_with("__PocketHLE_MFC_DialogBar:")));
-    assert!(k.dialog_frame.is_none());
-    assert!(k.dialog_default_frames.is_empty());
+    assert!(k.dialog_callbacks.frame.is_none());
+    assert!(k.dialog_callbacks.defaults.is_empty());
 }
 #[test]
 fn checkbox_exchange_uses_live_control_state_and_retains_the_native_constructor_tail() {

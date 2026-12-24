@@ -133,7 +133,7 @@ impl Service {
     pub fn play_pattern(&self, timings: &[i64], timeout_ms: Option<u32>) -> Result<()> {
         if timings.is_empty()
             || timings.len() > 2050
-            || timings.len() % 2 != 0
+            || !timings.len().is_multiple_of(2)
             || timings
                 .iter()
                 .any(|&v| !(0..=i64::from(u32::MAX)).contains(&v))

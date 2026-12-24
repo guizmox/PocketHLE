@@ -26,7 +26,7 @@ impl PocketLauncher {
                     | pocket_library::keybindings::STYLUS_RELEASE_COMMAND
             ) && !ctx.input(|i| i.viewport().focused.unwrap_or(true))
             {
-                self.stylus_pointer.cancel_click();
+                self.stylus.pointer.cancel_click();
                 continue;
             }
             match command {
@@ -37,7 +37,7 @@ impl PocketLauncher {
                 pocket_library::keybindings::LOAD_SNAPSHOT_COMMAND => self.restore_game_snapshot(),
                 pocket_library::keybindings::ROTATION_COMMAND => self.cycle_rotation(ctx),
                 pocket_library::keybindings::SCREENSHOT_COMMAND
-                    if self.last_frame_snapshot.is_some() =>
+                    if self.presentation.snapshot.is_some() =>
                 {
                     self.capture_screenshot()
                 }
@@ -173,7 +173,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn update_recording(&mut self) {
-        if self.screen != Screen::Run || self.last_frame_snapshot.is_none() {
+        if self.screen != Screen::Run || self.presentation.snapshot.is_none() {
             let mut r = self.recording.lock().unwrap_or_else(|e| e.into_inner());
             if r.active() {
                 r.stop();
@@ -202,20 +202,20 @@ impl PocketLauncher {
 
     pub(super) fn update_controller_holds(&mut self, ctx: &egui::Context) {
         if self.screen == Screen::Run {
-            if let Some((_, pressed_at)) = self.deck_view_press {
+            if let Some((_, pressed_at)) = self.pad.view_press {
                 if crate::deck_navigation::menu_action(pressed_at.elapsed(), false)
                     == Some(crate::deck_navigation::MenuAction::ReturnToLibrary)
                 {
-                    self.deck_view_press = None;
+                    self.pad.view_press = None;
                     self.return_to_library(ctx);
                 }
             }
             let mut toggle_right_recording = false;
-            if let Some((_, pressed_at)) = self.deck_menu_press {
+            if let Some((_, pressed_at)) = self.pad.menu_press {
                 if crate::deck_navigation::right_fn_action(pressed_at.elapsed(), false)
                     == Some(crate::deck_navigation::RightFnAction::ToggleRecording)
                 {
-                    self.deck_menu_press = None;
+                    self.pad.menu_press = None;
                     toggle_right_recording = true;
                 }
             }
@@ -225,13 +225,13 @@ impl PocketLauncher {
         }
         if self.screen != Screen::Library
             || !ctx.input(|i| i.viewport().focused.unwrap_or(true))
-            || self.colors_startup_prompt.is_some()
-            || self.gtshell_startup.is_some()
+            || self.startup.colors.is_some()
+            || self.startup.shell.is_some()
             || self.library_busy
             || self.rename_draft.is_some()
             || self.remove_game.is_some()
-            || self.demo_import.is_some()
-            || self.pending_import.is_some()
+            || self.imports.demo.is_some()
+            || self.imports.pending.is_some()
         {
             self.deck_nav_repeat = None;
         } else if let Some((control, next)) = self.deck_nav_repeat.as_mut() {
@@ -257,7 +257,7 @@ impl PocketLauncher {
             };
         }
         // A game can finish or leave the Run screen before the paint callback.
-        if self.screen != Screen::Run || self.last_frame_snapshot.is_none() {
+        if self.screen != Screen::Run || self.presentation.snapshot.is_none() {
             let mut capture = self.screenshot.lock().unwrap_or_else(|e| e.into_inner());
             if capture.pending.take().is_some() {
                 capture.busy = false;
@@ -281,7 +281,7 @@ impl PocketLauncher {
                     .unwrap_or(Vec2::new(1280.0, 800.0));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
-            if let Some(frame) = self.last_frame_snapshot.clone() {
+            if let Some(frame) = self.presentation.snapshot.clone() {
                 self.refresh_frame_texture(ctx, &frame);
             }
         }

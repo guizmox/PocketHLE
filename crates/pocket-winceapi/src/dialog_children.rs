@@ -61,8 +61,9 @@ pub(crate) fn initialize(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     if f.fresh {
         let instance = ctx
             .kernel
-            .dialog_frame
-            .filter(|_| ctx.kernel.dialog_frame_hwnd == hwnd)
+            .dialog_callbacks
+            .frame
+            .filter(|_| ctx.kernel.dialog_callbacks.hwnd == hwnd)
             .map(|frame| frame.args[0])
             .or_else(|| {
                 ctx.kernel

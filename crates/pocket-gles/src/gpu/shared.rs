@@ -498,7 +498,7 @@ impl FramePool {
                 // Temporary diagnosis: distinguish lease pressure from a driver
                 // failure without a per-frame trace or any extra GL query.
                 self.pressure_events = self.pressure_events.saturating_add(1);
-                if self.pressure_events == 1 || self.pressure_events % 64 == 0 {
+                if self.pressure_events == 1 || self.pressure_events.is_multiple_of(64) {
                     let leases: Vec<_> = self.slots.iter().map(Arc::strong_count).collect();
                     log::info!(
                         "SHARED_EXPORT=CPU reason=snapshot_pool_full slots={} lease_counts={leases:?} pressure_events={}",

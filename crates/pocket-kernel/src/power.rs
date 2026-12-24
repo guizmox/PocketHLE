@@ -88,7 +88,7 @@ pub fn install_host(backend: Arc<dyn Backend>) {
 }
 pub fn status(refresh: bool) -> Status {
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if refresh || c.at.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+    if refresh || c.at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
         c.sample = c
             .backend
             .as_ref()
@@ -108,7 +108,7 @@ pub fn host_display_is_on() -> Option<bool> {
     };
     if cache
         .display_at
-        .map_or(true, |time| time.elapsed() >= Duration::from_millis(100))
+        .is_none_or(|time| time.elapsed() >= Duration::from_millis(100))
     {
         cache.display_sample = backend.display_is_on();
         cache.display_at = Some(Instant::now());
@@ -594,7 +594,7 @@ impl GizmondoAlerts {
             let Some(id) = id else {
                 continue;
             };
-            if level == target && last.map_or(true, |old| level > old) {
+            if level == target && last.is_none_or(|old| level > old) {
                 if queue.len() >= 256 {
                     continue;
                 }
@@ -796,8 +796,8 @@ impl Requirements {
             .values()
             .filter(|r| {
                 r.device.eq_ignore_ascii_case(device)
-                    && r.system_state.as_deref().map_or(true, |s| {
-                        system_state.map_or(false, |current| s.eq_ignore_ascii_case(current))
+                    && r.system_state.as_deref().is_none_or(|s| {
+                        system_state.is_some_and(|current| s.eq_ignore_ascii_case(current))
                     })
                     && (r.state_flags == 0 || r.state_flags == state_flags)
             })

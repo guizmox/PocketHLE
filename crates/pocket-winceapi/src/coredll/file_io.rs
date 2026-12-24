@@ -176,30 +176,57 @@ pub(super) fn create_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ke
     }
 }
 
+enum StreamOperation {
+    Read,
+    Write,
+}
+
+/// Resolve devices before console aliases. The access checks that follow
+/// differ by direction, especially for memory faults on guest writes.
+fn device_stream(
+    kernel: &pocket_kernel::KernelState,
+    handle: u32,
+    op: StreamOperation,
+) -> Option<crate::Handler> {
+    use StreamOperation::*;
+    let vfs = &kernel.vfs;
+    if kernel.serial_ports.contains_key(&handle) {
+        return Some(match op {
+            Read => crate::serial::read,
+            Write => crate::serial::write,
+        });
+    }
+    if vfs.pal_open(handle).is_some() {
+        return Some(crate::pal::unsupported_stream);
+    }
+    if vfs.bluetooth_driver_open(handle).is_some() {
+        return Some(crate::bluetooth::driver_unsupported_stream);
+    }
+    if vfs.vibration_open(handle).is_some() {
+        return Some(crate::vibration::unsupported_stream);
+    }
+    if vfs.gps_open(handle).is_some() {
+        return Some(match op {
+            Read => crate::gps::read_file,
+            Write => crate::gps::write_file,
+        });
+    }
+    if vfs.bluetooth_open(handle).is_some() {
+        return Some(match op {
+            Read => crate::bluetooth::read_file,
+            Write => crate::bluetooth::write_file,
+        });
+    }
+    None
+}
+
 /// `BOOL ReadFile(HANDLE h, void* buf, DWORD count, DWORD* read,
 ///                LPOVERLAPPED ov)`
 pub(super) fn read_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let serial_handle = ctx.arg_u32(0)?;
-    if ctx.kernel.serial_ports.contains_key(&serial_handle) {
-        return crate::serial::read(ctx);
-    }
-    let bt_handle = ctx.arg_u32(0)?;
-    if ctx.kernel.vfs.pal_open(bt_handle).is_some() {
-        return crate::pal::unsupported_stream(ctx);
-    }
-    if ctx.kernel.vfs.bluetooth_driver_open(bt_handle).is_some() {
-        return crate::bluetooth::driver_unsupported_stream(ctx);
-    }
-    if ctx.kernel.vfs.vibration_open(bt_handle).is_some() {
-        return crate::vibration::unsupported_stream(ctx);
-    }
-    if ctx.kernel.vfs.gps_open(bt_handle).is_some() {
-        return crate::gps::read_file(ctx);
-    }
-    if ctx.kernel.vfs.bluetooth_open(bt_handle).is_some() {
-        return crate::bluetooth::read_file(ctx);
-    }
     let original = ctx.arg_u32(0)?;
+    if let Some(handler) = device_stream(ctx.kernel, original, StreamOperation::Read) {
+        return handler(ctx);
+    }
     let handle = console::file_handle(ctx, original).unwrap_or(INVALID_HANDLE_VALUE);
     let buf_p = ctx.arg_u32(1)?;
     let count = ctx.arg_u32(2)?;
@@ -269,33 +296,10 @@ pub(super) fn set_end_of_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
 
 /// `BOOL WriteFile(HANDLE h, const void* buf, DWORD count, DWORD* written, ...)`
 pub(super) fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let serial_handle = ctx.arg_u32(0)?;
-    if ctx.kernel.serial_ports.contains_key(&serial_handle) {
-        return crate::serial::write(ctx);
-    }
-    let driver_handle = ctx.arg_u32(0)?;
-    if ctx.kernel.vfs.pal_open(driver_handle).is_some() {
-        return crate::pal::unsupported_stream(ctx);
-    }
-    if ctx
-        .kernel
-        .vfs
-        .bluetooth_driver_open(driver_handle)
-        .is_some()
-    {
-        return crate::bluetooth::driver_unsupported_stream(ctx);
-    }
-    let bt_handle = ctx.arg_u32(0)?;
-    if ctx.kernel.vfs.vibration_open(bt_handle).is_some() {
-        return crate::vibration::unsupported_stream(ctx);
-    }
-    if ctx.kernel.vfs.gps_open(bt_handle).is_some() {
-        return crate::gps::write_file(ctx);
-    }
-    if ctx.kernel.vfs.bluetooth_open(bt_handle).is_some() {
-        return crate::bluetooth::write_file(ctx);
-    }
     let original = ctx.arg_u32(0)?;
+    if let Some(handler) = device_stream(ctx.kernel, original, StreamOperation::Write) {
+        return handler(ctx);
+    }
     let handle = console::file_handle(ctx, original).unwrap_or(INVALID_HANDLE_VALUE);
     let buf_p = ctx.arg_u32(1)?;
     let count = ctx.arg_u32(2)?;

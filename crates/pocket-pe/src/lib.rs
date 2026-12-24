@@ -1088,7 +1088,7 @@ fn apply_runtime_relocations(
             .ok_or_else(|| LoadError::NotPe("truncated relocation block".into()))?;
         let page = LittleEndian::read_u32(&header[..4]);
         let size = LittleEndian::read_u32(&header[4..]) as usize;
-        if size < 8 || size % 2 != 0 || size > data.len() - cursor {
+        if size < 8 || !size.is_multiple_of(2) || size > data.len() - cursor {
             return Err(LoadError::NotPe("invalid relocation block size".into()));
         }
         for entry in data[cursor + 8..cursor + size].chunks_exact(2) {

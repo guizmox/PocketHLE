@@ -398,8 +398,8 @@ impl Framebuffer {
             && height > 0
             && self.width > 0
             && self.height > 0
-            && width % self.width == 0
-            && height % self.height == 0
+            && width.is_multiple_of(self.width)
+            && height.is_multiple_of(self.height)
             && width / self.width >= if rgba { 1 } else { 2 }
             && width / self.width == height / self.height
             && (width as usize)

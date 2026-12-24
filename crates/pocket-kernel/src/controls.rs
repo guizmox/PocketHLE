@@ -3657,7 +3657,7 @@ impl Controls {
             )
             .filter(|c| {
                 let (ox, oy) = self.parent_origin(c.parent);
-                panel.map_or(true, |p| c.parent == p.hwnd)
+                panel.is_none_or(|p| c.parent == p.hwnd)
                     && !c.is_group_box()
                     && self.is_showing(c)
                     && c.contains(x - ox, y - oy)
@@ -5382,7 +5382,7 @@ mod tests {
         assert!(c.choice_popup_y < 0);
         assert_eq!(c.list_scroll_y, 6);
         let y = c.y + c.choice_popup_y + 1 + 5 * 16 + 8;
-        assert!(y >= 0 && y < 240);
+        assert!((0..240).contains(&y));
         // A later sibling must not steal the dropdown's click.
         controls.create(
             PARENT,

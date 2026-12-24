@@ -605,11 +605,9 @@ mod tests {
         let mut cpu = super::super::tests::scanf_cpu();
         let mut kernel = super::super::tests::fresh_kernel();
         windows(&mut kernel);
-        kernel
-            .modules
-            .push(super::super::tests::lifecycle_test_module(
-                0x30000000, 0x30001000,
-            ));
+        kernel.publish_module(super::super::tests::lifecycle_test_module(
+            0x30000000, 0x30001000,
+        ));
         kernel
             .begin_dll_notifications(&mut cpu, 3, DllContinuation::Resume(0x11000))
             .unwrap()

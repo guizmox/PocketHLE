@@ -41,18 +41,18 @@ impl PocketLauncher {
     }
 
     pub(super) fn show_startup_or_import(&mut self, ctx: &egui::Context) -> bool {
-        if self.gtshell_startup.is_some() {
+        if self.startup.shell.is_some() {
             self.ui_gtshell_startup(ctx);
             self.controller_ui.show(ctx);
             return true;
         }
-        if self.colors_startup_prompt.is_some() {
+        if self.startup.colors.is_some() {
             egui::CentralPanel::default().show(ctx, |_| {});
             self.ui_colors_startup(ctx);
             self.controller_ui.show(ctx);
             return true;
         }
-        if self.library_busy || self.demo_import.is_some() {
+        if self.library_busy || self.imports.demo.is_some() {
             self.ui_import_progress(ctx);
             return true;
         }
@@ -167,8 +167,7 @@ impl PocketLauncher {
             if let Some(path) = selected {
                 match self.library.switch_launch_executable(&id, path) {
                     Ok(()) => {
-                        self.screen_cache.remove(&id);
-                        self.analysis_cache.remove(&id);
+                        self.cards.invalidate_settings(&id);
                         self.queue_executable_compatibility(&id);
                         self.status = "Launch executable updated.".into();
                     }
@@ -272,9 +271,8 @@ impl PocketLauncher {
                     } else {
                         match self.library.remove(&prompt.id) {
                             Ok(()) => {
-                                self.analysis_cache.remove(&prompt.id);
-                                self.screen_cache.remove(&prompt.id);
-                                self.game_card_metadata.remove(&prompt.id);
+                                self.cards.invalidate_settings(&prompt.id);
+                                self.cards.invalidate_identity(&prompt.id);
                                 if self.selected_game.as_deref() == Some(&prompt.id) {
                                     self.selected_game = None;
                                 }

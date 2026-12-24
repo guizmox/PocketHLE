@@ -776,7 +776,7 @@ mod tests {
         kernel
             .dynamic_exports
             .insert(0x30000000, [("DllGetClassObject".into(), 0x6000)].into());
-        kernel.modules.push(LoadedModule {
+        kernel.publish_module(LoadedModule {
             dependencies: vec![],
             attached: true,
             satellites: vec![],

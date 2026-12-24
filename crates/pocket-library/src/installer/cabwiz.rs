@@ -8,7 +8,7 @@ const MAX_VARIANTS: usize = 32;
 type Sections = BTreeMap<String, Vec<String>>;
 fn text(bytes: &[u8]) -> Result<String> {
     if bytes.starts_with(&[0xff, 0xfe]) {
-        if bytes.len() % 2 != 0 {
+        if !bytes.len().is_multiple_of(2) {
             return Err("Truncated UTF-16 INF".into());
         }
         return String::from_utf16(

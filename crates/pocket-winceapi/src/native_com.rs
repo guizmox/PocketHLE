@@ -116,7 +116,7 @@ fn sweep_unused_servers(
         && ctx.kernel.com.native.scopes.len() == 1
         && ctx
             .kernel
-            .modules
+            .loaded_modules()
             .iter()
             .any(|m| m.base == previous && m.refcount != 0)
     {
@@ -475,7 +475,7 @@ fn loaded(
         .copied();
     let native = ctx
         .kernel
-        .modules
+        .loaded_modules()
         .iter()
         .any(|m| m.handle == base && m.attached);
     if !native || address.is_none() {

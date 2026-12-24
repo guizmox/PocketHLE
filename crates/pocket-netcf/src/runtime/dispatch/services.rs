@@ -15,20 +15,18 @@ impl<'image> Startup<'image> {
         match (kind, member, args) {
             (Some(("System.Collections", "Hashtable")), Some(".ctor"), [Value::Reference(id)]) => {
                 self.tables.insert(*id, Default::default());
-                return Ok(Handled(None));
+                Ok(Handled(None))
             }
             (
                 Some(("System.Collections", "Hashtable")),
                 Some("ContainsKey"),
                 [Value::Reference(id), Value::ManagedType(ty)],
-            ) => {
-                return Ok(Handled(Some(Value::Int(i32::from(
-                    self.tables
-                        .get(id)
-                        .ok_or(vm::Fault::Reference)?
-                        .contains(ty),
-                )))));
-            }
+            ) => Ok(Handled(Some(Value::Int(i32::from(
+                self.tables
+                    .get(id)
+                    .ok_or(vm::Fault::Reference)?
+                    .contains(ty),
+            ))))),
             (
                 Some(("System.Collections", "Hashtable")),
                 Some("Add"),
@@ -42,7 +40,7 @@ impl<'image> Startup<'image> {
                 {
                     return Err(vm::Fault::ManagedException);
                 }
-                return Ok(Handled(None));
+                Ok(Handled(None))
             }
             (
                 Some(("System.Collections", "Hashtable")),
@@ -53,20 +51,20 @@ impl<'image> Startup<'image> {
                     .get_mut(id)
                     .ok_or(vm::Fault::Reference)?
                     .remove(ty);
-                return Ok(Handled(None));
+                Ok(Handled(None))
             }
             (Some(("System", "Activator")), Some("CreateInstance"), [Value::ManagedType(ty)]) => {
                 let ctor = self
                     .assembly
                     .constructor(*ty)
                     .ok_or(vm::Fault::InvalidSignature)?;
-                return Ok(Handled(machine.construct(self, ctor, depth + 1).map(Some)?));
+                Ok(Handled(machine.construct(self, ctor, depth + 1).map(Some)?))
             }
             (
                 Some(("System.Runtime.CompilerServices", "RuntimeHelpers")),
                 Some("GetObjectValue"),
                 [value],
-            ) => return Ok(Handled(Some(*value))),
+            ) => Ok(Handled(Some(*value))),
             _ => Ok(Miss),
         }
     }
@@ -91,12 +89,12 @@ impl<'image> Startup<'image> {
                         self.data_slots.push((name, Value::Null));
                         self.data_slots.len() - 1
                     });
-                return Ok(Handled(Some(Value::DataSlot(id))));
+                Ok(Handled(Some(Value::DataSlot(id))))
             }
             (Some(("System.Threading", "Thread")), Some("GetData"), [Value::DataSlot(id)]) => {
-                return Ok(Handled(Some(
+                Ok(Handled(Some(
                     self.data_slots.get(*id).ok_or(vm::Fault::Reference)?.1,
-                )));
+                )))
             }
             (
                 Some(("System.Threading", "Thread")),
@@ -104,7 +102,7 @@ impl<'image> Startup<'image> {
                 [Value::DataSlot(id), value],
             ) => {
                 self.data_slots.get_mut(*id).ok_or(vm::Fault::Reference)?.1 = *value;
-                return Ok(Handled(None));
+                Ok(Handled(None))
             }
             _ => Ok(Miss),
         }

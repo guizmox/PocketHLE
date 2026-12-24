@@ -43,8 +43,8 @@ impl DeferredPresentation {
             || logical.1 == 0
             || native.0 == 0
             || native.1 == 0
-            || native.0 % logical.0 != 0
-            || native.1 % logical.1 != 0
+            || !native.0.is_multiple_of(logical.0)
+            || !native.1.is_multiple_of(logical.1)
             || native.0 / logical.0 != native.1 / logical.1
             || !(1..=4).contains(&(native.0 / logical.0))
         {
@@ -278,8 +278,8 @@ impl DeferredFramebuffer {
             || logical != self.logical_size()
             || native.0 == 0
             || native.1 == 0
-            || native.0 % logical.0 != 0
-            || native.1 % logical.1 != 0
+            || !native.0.is_multiple_of(logical.0)
+            || !native.1.is_multiple_of(logical.1)
             || native.0 / logical.0 != native.1 / logical.1
             || !(1..=4).contains(&(native.0 / logical.0))
         {

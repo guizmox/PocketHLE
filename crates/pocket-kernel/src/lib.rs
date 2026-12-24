@@ -63,6 +63,9 @@ pub mod file_mapping;
 pub mod font;
 pub mod framebuffer;
 mod initial_state;
+mod module_registry;
+mod runtime_tables;
+pub use runtime_tables::{FileSearches, ModuleSlots};
 pub mod keyboard_hook;
 mod process_mapping;
 pub mod property_sheets;
@@ -1488,16 +1491,12 @@ pub struct KernelState {
     /// DLLs that opted out of thread attach/detach callbacks; cleared on unload.
     pub disabled_dll_thread_notifications: std::collections::BTreeSet<u32>,
     pub dll_notification_frame: Option<dll_lifecycle::DllNotificationFrame>,
-    pub next_module_handle: u32,
+    next_module_handle: u32,
     /// DLLs the guest brought in at runtime via `LoadLibraryW`, in load
     /// order. Contains resource satellites and executable companion DLLs;
     /// HLE system DLLs use fixed synthetic handles.
-    pub modules: Vec<LoadedModule>,
-    /// Base address the next `LoadLibraryW` will map at. Starts at
-    /// [`MODULE_REGION_BASE`] and walks up by [`MODULE_REGION_STRIDE`].
-    pub next_module_base: u32,
-    /// Slots returned by completed module teardown.
-    pub free_module_bases: Vec<u32>,
+    modules: Vec<LoadedModule>,
+    pub module_slots: ModuleSlots,
     pub image_metadata: image_metadata::State,
     /// Host directories searched for a runtime-loaded module, most
     /// specific first. Normally just the directory the EXE came from
@@ -1631,11 +1630,7 @@ pub struct KernelState {
     /// `WM_PAINT` left them spinning in `PeekMessage` with a single
     /// frame on screen.
     pub pending_startup: std::collections::VecDeque<(u32, u32, u32)>,
-    /// Open `FindFirstFileW` enumerations: handle -> remaining
-    /// `(name, size, is_dir)` entries.
-    pub find_handles: HashMap<u32, std::collections::VecDeque<vfs::FindEntry>>,
-    /// Next `FindFirstFileW` handle to hand out.
-    pub next_find_handle: u32,
+    pub searches: FileSearches,
     /// In-memory Windows CE registry. Seeded from the CAB's
     /// `_setup.xml` `Registry` section so a title finds the values its
     /// installer would have written.
@@ -1703,18 +1698,13 @@ pub struct KernelState {
     /// round-trip idiom as [`create_frame`](Self::create_frame): the
     /// dialog HWND is only returned to the caller once the callback
     /// unwinds, otherwise the caller stores the callback's `BOOL`.
-    pub dialog_frame: Option<GuestCallFrame>,
-    /// Modeless dialogs can create more dialogs during WM_INITDIALOG.
-    pub dialog_frame_hwnd: u32,
+    pub dialog_callbacks: DialogCallbackState,
     pub active_window: u32,
     pub window_ids: HashMap<u32, u32>,
     pub serial_ports: HashMap<u32, serial::Port>,
     pub scroll_info: HashMap<(u32, u32), [i32; 5]>,
     pub window_extra: HashMap<(u32, i32), u32>,
-    pub dialog_default_frames: Vec<(usize, u32, GuestCallFrame)>,
-    pub dialog_frame_stack: Vec<(GuestCallFrame, u32)>,
-    /// Dialog continuations parked with their owning guest thread.
-    pub parked_dialog_callbacks: HashMap<usize, DialogCallbackState>,
+    parked_dialog_callbacks: HashMap<usize, DialogCallbackState>,
     pub window_destroy_frames: Vec<WindowDestroyFrame>,
     pub control_notify_frames: Vec<ControlNotifyFrame>,
     /// Synchronous SHRecognizeGesture notification continuations.
@@ -1956,12 +1946,10 @@ pub struct KernelState {
     /// `(hwnd, msg, wparam, lparam)`.
     pub posted_messages: VecDeque<(u32, u32, u32, u32)>,
     pub msg_queues: HashMap<u32, MsgQueue>,
-    pub next_msg_queue_handle: u32,
+    next_msg_queue_handle: u32,
     pub registry_notifications: registry::QueueNotifications,
     pub power_notifications: power::Notifications,
-    /// Device-interface registrations, keyed by notification handle.
-    pub device_notification_queues: HashMap<u32, u32>,
-    pub next_device_notification: u32,
+    device_subscriptions: runtime_tables::DeviceSubscriptions,
     pub battery_alerts: power::GizmondoAlerts,
     /// Per-menu table of `(item_id -> flags)`. We track the flags so
     /// that `CheckMenuItem`/`GetMenuState` round-trip the previously
@@ -2090,22 +2078,13 @@ impl KernelState {
             // A WM_INITDIALOG or DefDlgProc callback may load resources for seconds.
             // Park its continuation with its owner so audio workers can run, and
             // another thread cannot consume its return frame or nested dialog stack.
-            let current = DialogCallbackState {
-                frame: self.dialog_frame.take(),
-                hwnd: std::mem::take(&mut self.dialog_frame_hwnd),
-                stack: std::mem::take(&mut self.dialog_frame_stack),
-                defaults: std::mem::take(&mut self.dialog_default_frames),
-            };
-            self.parked_dialog_callbacks
-                .insert(self.current_thread, current);
             let resumed = self
                 .parked_dialog_callbacks
                 .remove(&next)
                 .unwrap_or_default();
-            self.dialog_frame = resumed.frame;
-            self.dialog_frame_hwnd = resumed.hwnd;
-            self.dialog_frame_stack = resumed.stack;
-            self.dialog_default_frames = resumed.defaults;
+            let current = std::mem::replace(&mut self.dialog_callbacks, resumed);
+            self.parked_dialog_callbacks
+                .insert(self.current_thread, current);
         }
     }
 
@@ -2782,7 +2761,7 @@ impl KernelState {
         self.legacy_winsock.startups = 0;
         self.ipv4.clear();
         self.notification_icons.clear();
-        self.device_notification_queues.clear();
+        self.device_subscriptions.queues.clear();
         self.tls_slots_used = 0;
         self.thread_tls.clear();
         self.dll_notification_frame = None;
@@ -7645,6 +7624,19 @@ pub struct DialogCallbackState {
     pub defaults: Vec<(usize, u32, GuestCallFrame)>,
 }
 
+impl DialogCallbackState {
+    /// A modeless WM_INITDIALOG can synchronously create another dialog.
+    pub fn enter(&mut self, frame: GuestCallFrame, hwnd: u32) {
+        if let Some(parent) = self.frame.replace(frame) {
+            self.stack.push((parent, self.hwnd));
+        }
+        self.hwnd = hwnd;
+    }
+    /// Normal return and nonlocal unwinding restore the same parent pair.
+    pub fn leave(&mut self) {
+        (self.frame, self.hwnd) = self.stack.pop().map_or((None, 0), |(f, h)| (Some(f), h));
+    }
+}
 #[cfg(test)]
 mod standalone_egl_tests {
     use super::*;

@@ -140,7 +140,7 @@ fn register_direct_methods(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     // The test loader identifies its resident kernel modules by their ROM
     // address range. The user-mode COREDLL export always fails.
     let kernel_provider = ctx.kernel.is_ce6_image()
-        && ctx.kernel.modules.iter().any(|module| {
+        && ctx.kernel.loaded_modules().iter().any(|module| {
             module.base >= CE6_KERNEL_MODULE_BASE
                 && caller
                     .checked_sub(module.base)

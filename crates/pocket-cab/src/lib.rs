@@ -1236,23 +1236,7 @@ impl WinCeSetupScript {
     /// install root, which is what made Xtrakt fail to initialise.
     /// Returns `None` for a traversal attempt or an empty tail.
     pub fn relative_destination<'a>(&self, long: &'a str, root: Option<&str>) -> Option<&'a str> {
-        let relative = root
-            .and_then(|prefix| {
-                long.strip_prefix(prefix)
-                    .and_then(|tail| tail.strip_prefix('\\'))
-            })
-            .unwrap_or_else(|| {
-                // No install root to anchor against (or the file lands
-                // outside it): keep the historical basename behaviour.
-                long.rsplit('\\')
-                    .next()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(long)
-            });
-        let safe = !relative.is_empty()
-            && !relative.starts_with('\\')
-            && relative.split('\\').all(|seg| seg != ".." && seg != ".");
-        safe.then_some(relative)
+        relative_to_root(long, root)
     }
 }
 

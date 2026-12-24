@@ -804,7 +804,7 @@ fn set(ctx: &mut CallCtx<'_>) -> std::result::Result<DispatchOutcome, KernelErro
     let device_size = ctx.arg_u32(5)?;
     finish((|| {
         let key = key(&name(ctx, n)?)?;
-        if size < ENTRY_SIZE || size > MAX_BYTES {
+        if !(ENTRY_SIZE..=MAX_BYTES).contains(&size) {
             return Err(632);
         }
         let properties = read(ctx, p, size)?;

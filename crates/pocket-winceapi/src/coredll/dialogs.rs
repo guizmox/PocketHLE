@@ -1139,12 +1139,12 @@ pub(super) fn create_dialog_indirect_param_w(
 ) -> Result<DispatchOutcome, KernelError> {
     // Must come first: on re-entry R0..R3 hold the callback's result,
     // not our arguments.
-    if let Some(frame) = ctx.kernel.dialog_frame {
+    if let Some(frame) = ctx.kernel.dialog_callbacks.frame {
         // A nested `CreateDialogIndirectParamW` from inside the
         // `DialogProc` runs on a deeper stack; only SP back at its
         // saved value means our callback has actually returned.
         if ctx.cpu.read_reg(ArmReg::Sp)? >= frame.sp {
-            let hwnd = ctx.kernel.dialog_frame_hwnd;
+            let hwnd = ctx.kernel.dialog_callbacks.hwnd;
             finish_modeless_dialog_show(ctx, hwnd);
             if ctx.cpu.read_reg(ArmReg::R0)? != 0 {
                 let focus = ctx.kernel.controls.children_of(hwnd).into_iter().find(|h| {
@@ -1177,13 +1177,7 @@ pub(super) fn create_dialog_indirect_param_w(
                 queue_window_size(ctx.kernel, hwnd, w, h);
             }
             queue_window_paint(ctx.kernel, hwnd);
-            if let Some((parent, parent_hwnd)) = ctx.kernel.dialog_frame_stack.pop() {
-                ctx.kernel.dialog_frame = Some(parent);
-                ctx.kernel.dialog_frame_hwnd = parent_hwnd;
-            } else {
-                ctx.kernel.dialog_frame = None;
-                ctx.kernel.dialog_frame_hwnd = 0;
-            }
+            ctx.kernel.dialog_callbacks.leave();
             frame.restore_preserving_r0(ctx.cpu)?;
             log::debug!("CreateDialogIndirectParamW -> hwnd=0x{hwnd:08x}");
             return Ok(DispatchOutcome::ReturnedR0(hwnd));
@@ -1243,13 +1237,7 @@ pub(super) fn create_dialog_indirect_param_w(
         ctx.thunk.thunk_va,
         [hwnd, WM_INITDIALOG, 0, init_param],
     )?;
-    if let Some(parent) = ctx.kernel.dialog_frame.take() {
-        ctx.kernel
-            .dialog_frame_stack
-            .push((parent, ctx.kernel.dialog_frame_hwnd));
-    }
-    ctx.kernel.dialog_frame_hwnd = hwnd;
-    ctx.kernel.dialog_frame = Some(frame);
+    ctx.kernel.dialog_callbacks.enter(frame, hwnd);
     if custom_children {
         return dialog_children::begin(ctx, hwnd, dialog_proc, lp_template, init_param);
     }

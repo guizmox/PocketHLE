@@ -59,7 +59,7 @@ fn server(k: &mut KernelState) {
         .insert(r"\windows\class.dll".into(), 0x30000000);
     k.dynamic_exports
         .insert(0x30000000, [("DllGetClassObject".into(), 0x6000)].into());
-    k.modules.push(pocket_kernel::LoadedModule {
+    k.publish_module(pocket_kernel::LoadedModule {
         dependencies: vec![],
         attached: true,
         satellites: vec![],
@@ -78,8 +78,9 @@ fn server(k: &mut KernelState) {
 fn free_unused_libraries_checks_the_server_and_balances_one_loader_reference() {
     let (mut cpu, mut k, mut d) = fixture();
     server(&mut k);
-    k.modules[0].refcount = 2;
-    let base = k.modules[0].base;
+    k.retain_module(0x30000000);
+    k.retain_module(0x30000000);
+    let base = k.loaded_modules()[0].base;
     k.dynamic_exports
         .get_mut(&base)
         .unwrap()
@@ -103,7 +104,7 @@ fn free_unused_libraries_checks_the_server_and_balances_one_loader_reference() {
             0
         );
         assert_eq!(calls, 1);
-        assert_eq!(k.modules[0].refcount, remaining);
+        assert_eq!(k.loaded_modules()[0].refcount, remaining);
         assert_eq!(k.heap.free_bytes(), before);
     }
     assert!(k.com.native.servers.is_empty());

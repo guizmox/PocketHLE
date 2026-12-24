@@ -206,7 +206,6 @@ impl Context {
             if let Err(e) = result {
                 self.gpu_failure("draw", e);
             }
-            return;
         }
     }
 

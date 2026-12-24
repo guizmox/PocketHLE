@@ -151,7 +151,7 @@ impl Device {
             || format[3] == 0
             || format[2] > 640
             || format[3] > 480
-            || format[2] % 8 != 0
+            || !format[2].is_multiple_of(8)
         // Colors' Tag Editor requests a 192x148 RGB565 preview.
         // Height need not be a multiple of 8: preview() handles each row.
         {
@@ -242,8 +242,8 @@ pub fn from_i420(width: u32, height: u32, serial: u64, data: &[u8]) -> Result<Fr
         || height == 0
         || width > 4096
         || height > 4096
-        || width % 2 != 0
-        || height % 2 != 0
+        || !width.is_multiple_of(2)
+        || !height.is_multiple_of(2)
     {
         return Err(13);
     }

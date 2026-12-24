@@ -356,7 +356,7 @@ pub(crate) fn sip_info(ctx: &mut CallCtx<'_>, p: u32) -> Result<DispatchOutcome,
     let w = ctx.kernel.framebuffer.width;
     let h = ctx.kernel.framebuffer.height;
     let on = ctx.kernel.shell_keyboard.visible;
-    let (dw, dh) = if ctx.kernel.shell_keyboard.rotation % 2 == 0 {
+    let (dw, dh) = if ctx.kernel.shell_keyboard.rotation.is_multiple_of(2) {
         (w, h)
     } else {
         (h, w)
@@ -748,7 +748,7 @@ pub(crate) fn sip_default_rect(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     let raw = ctx.cpu.read_mem(pointer, 16)?;
     let rect: [i32; 4] =
         std::array::from_fn(|i| i32::from_le_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap()));
-    let (w, h) = if ctx.kernel.shell_keyboard.rotation % 2 == 0 {
+    let (w, h) = if ctx.kernel.shell_keyboard.rotation.is_multiple_of(2) {
         (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height)
     } else {
         (ctx.kernel.framebuffer.height, ctx.kernel.framebuffer.width)

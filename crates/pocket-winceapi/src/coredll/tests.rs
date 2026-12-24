@@ -413,7 +413,7 @@ fn resource_lookup_normalizes_ascii_names_and_preserves_module_scope_and_ids() {
     kernel.resources = vec![entry("NFS.ini", 0x100), entry("NFS.INI", 0x200)];
     let mut module = lifecycle_test_module(0x30000000, 0);
     module.resources = vec![entry("NFS.INI", 0x500)];
-    kernel.modules.push(module);
+    kernel.publish_module(module);
     let ty = ResourceKey::Name("TXT".into());
     assert_eq!(
         lookup_resource(&kernel, 0, &ty, &ResourceKey::Name("NFS.ini".into()))
@@ -839,7 +839,7 @@ fn default_dialog_proc_delivers_init_once_and_restores_its_caller() {
     );
     assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x1234);
     assert_eq!(ctx.cpu.read_reg(ArmReg::R2).unwrap(), 7);
-    assert!(ctx.kernel.dialog_default_frames.is_empty());
+    assert!(ctx.kernel.dialog_callbacks.defaults.is_empty());
     ctx.cpu.write_reg(ArmReg::R0, FAKE_HWND).unwrap();
     ctx.cpu.write_reg(ArmReg::R1, 59393).unwrap();
     assert_eq!(
@@ -1203,7 +1203,7 @@ fn modeless_dialog_show_waits_for_initializer_and_honors_explicit_visibility() {
             create_dialog_indirect_param_w(&mut ctx).unwrap(),
             DispatchOutcome::JumpTo(0x4000)
         );
-        let hwnd = ctx.kernel.dialog_frame_hwnd;
+        let hwnd = ctx.kernel.dialog_callbacks.hwnd;
         assert!(!window_is_visible(ctx.kernel, hwnd));
         ctx.kernel.composite_controls();
         assert_eq!(ctx.kernel.framebuffer.cpu().unwrap().pixels, previous);
@@ -1267,7 +1267,7 @@ fn nested_modeless_dialogs_keep_parent_panel_and_return_each_hwnd() {
             DispatchOutcome::JumpTo(callback)
         );
     }
-    let child = ctx.kernel.dialog_frame_hwnd;
+    let child = ctx.kernel.dialog_callbacks.hwnd;
     assert_ne!(child, FAKE_DIALOG_HWND);
     assert_eq!(ctx.kernel.window_extra[&(FAKE_DIALOG_HWND, 4)], 0x4000);
     assert_eq!(ctx.kernel.window_extra[&(child, 4)], 0x4100);
@@ -1280,7 +1280,7 @@ fn nested_modeless_dialogs_keep_parent_panel_and_return_each_hwnd() {
         DispatchOutcome::ReturnedR0(child)
     );
     assert!(ctx.kernel.controls.panel(child).unwrap().visible);
-    assert_eq!(ctx.kernel.dialog_frame_hwnd, FAKE_DIALOG_HWND);
+    assert_eq!(ctx.kernel.dialog_callbacks.hwnd, FAKE_DIALOG_HWND);
     assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x4568);
     ctx.cpu.write_reg(ArmReg::Sp, 0x8800).unwrap();
     assert_eq!(
@@ -1288,8 +1288,8 @@ fn nested_modeless_dialogs_keep_parent_panel_and_return_each_hwnd() {
         DispatchOutcome::ReturnedR0(FAKE_DIALOG_HWND)
     );
     assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x1234);
-    assert!(ctx.kernel.dialog_frame.is_none());
-    assert!(ctx.kernel.dialog_frame_stack.is_empty());
+    assert!(ctx.kernel.dialog_callbacks.frame.is_none());
+    assert!(ctx.kernel.dialog_callbacks.stack.is_empty());
 }
 
 #[test]
@@ -3764,6 +3764,39 @@ pub(super) fn lifecycle_test_module(base: u32, entry: u32) -> pocket_kernel::Loa
 }
 
 #[test]
+fn dll_reference_overflow_respects_the_load_mode() {
+    let mut module = lifecycle_test_module(0x30000000, 0);
+    module.refcount = u32::MAX;
+    module.retain();
+    assert!(!module.try_retain());
+    assert_eq!(module.refcount, u32::MAX);
+    assert!(module.release_reference());
+    assert_eq!(module.refcount, u32::MAX - 1);
+    module.refcount = 0;
+    assert!(!module.release_reference());
+    assert_eq!(module.refcount, 0);
+}
+#[test]
+fn ordering_does_not_drop_unlisted_resident_mappings() {
+    let mut kernel = fresh_kernel();
+    let [old, a, b, c] = [0x30000000, 0x31000000, 0x32000000, 0x33000000];
+    for base in [old, a, b, c] {
+        kernel.publish_module(lifecycle_test_module(base, 0));
+    }
+    kernel.order_new_modules(&[a, b, c], &[b, a]);
+    assert_eq!(
+        kernel
+            .loaded_modules()
+            .iter()
+            .map(|m| m.base)
+            .collect::<Vec<_>>(),
+        [old, b, a, c]
+    );
+    kernel.record_module_dependency(a, b);
+    kernel.record_module_dependency(a, b);
+    assert_eq!(kernel.module_by_handle(a).unwrap().dependencies, [b]);
+}
+#[test]
 fn imported_shared_module_lives_until_all_roots_close() {
     let mut kernel = fresh_kernel();
     let mut leaf = lifecycle_test_module(0x30000000, 0);
@@ -3774,17 +3807,19 @@ fn imported_shared_module_lives_until_all_roots_close() {
     let mut second = lifecycle_test_module(0x32000000, 0);
     second.refcount = 1;
     second.dependencies.push(leaf.base);
-    kernel.modules = vec![leaf, first, second];
+    for module in [leaf, first, second] {
+        kernel.publish_module(module);
+    }
     assert!(kernel.unreachable_runtime_modules().is_empty());
-    kernel.modules[1].refcount = 0;
+    assert_eq!(kernel.release_module_reference(0x31000000), Some(true));
     assert_eq!(kernel.unreachable_runtime_modules(), vec![0x31000000]);
-    kernel.modules[2].refcount = 0;
-    kernel.modules[0].refcount = 1; // explicit LoadLibrary of the dependency
+    assert_eq!(kernel.release_module_reference(0x32000000), Some(true));
+    kernel.retain_module(0x30000000); // explicit LoadLibrary of the dependency
     assert_eq!(
         kernel.unreachable_runtime_modules(),
         vec![0x31000000, 0x32000000]
     );
-    kernel.modules[0].refcount = 0;
+    assert_eq!(kernel.release_module_reference(0x30000000), Some(true));
     assert_eq!(
         kernel.unreachable_runtime_modules(),
         vec![0x30000000, 0x31000000, 0x32000000]
@@ -3800,9 +3835,11 @@ fn native_dependency_cycles_are_collected_after_the_last_root() {
     let mut second = lifecycle_test_module(0x31000000, 0);
     second.refcount = 0;
     second.dependencies.push(first.base);
-    kernel.modules = vec![second, first]; // dependency initialization order
+    for module in [second, first] {
+        kernel.publish_module(module);
+    } // dependency initialization order
     assert!(kernel.unreachable_runtime_modules().is_empty());
-    kernel.modules[1].refcount = 0;
+    assert_eq!(kernel.release_module_reference(0x30000000), Some(true));
     assert_eq!(
         kernel.unreachable_runtime_modules(),
         vec![0x31000000, 0x30000000]
@@ -3836,12 +3873,8 @@ fn dll_thread_opt_out_validates_handles_and_keeps_process_detach() {
     use pocket_kernel::dll_lifecycle::DllContinuation;
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
-    kernel
-        .modules
-        .push(lifecycle_test_module(0x30000000, 0x30001000));
-    kernel
-        .modules
-        .push(lifecycle_test_module(0x31000000, 0x31001000));
+    kernel.publish_module(lifecycle_test_module(0x30000000, 0x30001000));
+    kernel.publish_module(lifecycle_test_module(0x31000000, 0x31001000));
     for handle in [0, kernel.image_base, 0x40000000] {
         assert_eq!(
             disable_test_thread_notifications(&mut cpu, &mut kernel, handle),
@@ -3887,11 +3920,9 @@ fn dll_thread_opt_out_validates_handles_and_keeps_process_detach() {
         Some(0x30001000)
     );
     kernel.next_dll_notification(&mut cpu).unwrap();
-    assert!(kernel.modules.is_empty());
+    assert!(kernel.loaded_modules().is_empty());
     assert!(kernel.disabled_dll_thread_notifications.is_empty());
-    kernel
-        .modules
-        .push(lifecycle_test_module(0x30000000, 0x30001000));
+    kernel.publish_module(lifecycle_test_module(0x30000000, 0x30001000));
     assert_eq!(
         kernel
             .begin_dll_notifications(&mut cpu, 2, DllContinuation::Resume(0x11000))
@@ -3905,12 +3936,8 @@ fn dll_thread_opt_out_applies_to_an_already_pending_callback() {
     use pocket_kernel::dll_lifecycle::DllContinuation;
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
-    kernel
-        .modules
-        .push(lifecycle_test_module(0x30000000, 0x30001000));
-    kernel
-        .modules
-        .push(lifecycle_test_module(0x31000000, 0x31001000));
+    kernel.publish_module(lifecycle_test_module(0x30000000, 0x30001000));
+    kernel.publish_module(lifecycle_test_module(0x31000000, 0x31001000));
     assert_eq!(
         kernel
             .begin_dll_notifications(&mut cpu, 2, DllContinuation::Resume(0x11000))
@@ -3932,9 +3959,7 @@ fn dll_thread_opt_out_survives_a_process_checkpoint() {
     use pocket_kernel::dll_lifecycle::DllContinuation;
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
-    kernel
-        .modules
-        .push(lifecycle_test_module(0x30000000, 0x30001000));
+    kernel.publish_module(lifecycle_test_module(0x30000000, 0x30001000));
     assert_eq!(
         disable_test_thread_notifications(&mut cpu, &mut kernel, 0x30000000),
         1
@@ -3959,13 +3984,9 @@ fn dll_thread_callbacks_restore_context_and_reverse_detach_order() {
     for reason in [2, 3] {
         let mut cpu = scanf_cpu();
         let mut kernel = fresh_kernel();
-        kernel
-            .modules
-            .push(lifecycle_test_module(0x30000000, 0x30001000));
-        kernel
-            .modules
-            .push(lifecycle_test_module(0x31000000, 0x31001000));
-        kernel.modules.push(lifecycle_test_module(0x32000000, 0)); // passive resources
+        kernel.publish_module(lifecycle_test_module(0x30000000, 0x30001000));
+        kernel.publish_module(lifecycle_test_module(0x31000000, 0x31001000));
+        kernel.publish_module(lifecycle_test_module(0x32000000, 0)); // passive resources
         cpu.write_reg(ArmReg::R0, 77).unwrap();
         cpu.write_reg(ArmReg::R4, 123).unwrap();
         cpu.write_fpscr(0x400000).unwrap();
@@ -4021,7 +4042,7 @@ fn process_detach_keeps_all_modules_resident_until_final_callback() {
         kernel.heap.retain_resident(base, 4096);
         let mut module = lifecycle_test_module(base, base + 0x100);
         module.resident_regions.push((base, 4096));
-        kernel.modules.push(module);
+        kernel.publish_module(module);
     }
     assert_eq!(
         kernel
@@ -4041,7 +4062,7 @@ fn process_detach_keeps_all_modules_resident_until_final_callback() {
     assert_eq!(kernel.next_dll_notification(&mut cpu).unwrap(), None);
     assert_eq!(ram.snapshot().program_used, 0);
     assert_eq!(kernel.process_exit_code, Some(77));
-    assert!(kernel.modules.is_empty());
+    assert!(kernel.loaded_modules().is_empty());
     assert!(cpu.read_mem(0x30000000, 1).is_err());
     assert!(cpu.read_mem(0x31000000, 1).is_err());
 }
@@ -4051,9 +4072,7 @@ fn forced_process_termination_does_not_enter_dll_callbacks() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let thunk = dummy_thunk();
-    kernel
-        .modules
-        .push(lifecycle_test_module(0x30000000, 0x30001000));
+    kernel.publish_module(lifecycle_test_module(0x30000000, 0x30001000));
     cpu.write_reg(ArmReg::R0, FAKE_CURRENT_PROCESS_HANDLE)
         .unwrap();
     cpu.write_reg(ArmReg::R1, 77).unwrap();
@@ -4096,7 +4115,7 @@ fn bundled_middleware_is_loaded_instead_of_returning_fake_success() {
         DispatchOutcome::ReturnedR0(0)
     );
     assert_eq!(kernel.last_error(), 193);
-    assert!(kernel.modules.is_empty());
+    assert!(kernel.loaded_modules().is_empty());
 }
 
 #[test]
@@ -4172,10 +4191,10 @@ fn invalid_runtime_image_sets_error_without_consuming_module_slot_or_ram() {
         DispatchOutcome::ReturnedR0(193)
     );
     assert_eq!(
-        ctx.kernel.next_module_base,
+        ctx.kernel.module_slots.high_water_mark(),
         pocket_kernel::MODULE_REGION_BASE
     );
-    assert!(ctx.kernel.modules.is_empty());
+    assert!(ctx.kernel.loaded_modules().is_empty());
     assert_eq!(ram.snapshot().program_used, 0);
     assert_eq!(load_resource_module(&mut ctx, "absent.dll").unwrap(), None);
     assert_eq!(
@@ -4204,7 +4223,7 @@ fn repeated_module_loads_reuse_slots_and_release_owned_satellites() {
     for _ in 0..40 {
         let base = load_resource_module(&mut ctx, "test.dll").unwrap().unwrap();
         assert_eq!(base, pocket_kernel::MODULE_REGION_BASE);
-        assert_eq!(ctx.kernel.modules.len(), 2);
+        assert_eq!(ctx.kernel.loaded_modules().len(), 2);
         assert_eq!(ram.snapshot().program_used, 0); // both images are still cold
         assert_eq!(ctx.cpu.read_mem(base + 0x1000, 1).unwrap(), vec![17]);
         assert_eq!(ram.snapshot().program_used, 1);
@@ -4213,11 +4232,11 @@ fn repeated_module_loads_reuse_slots_and_release_owned_satellites() {
             free_library(&mut ctx).unwrap(),
             DispatchOutcome::ReturnedR0(1)
         );
-        assert!(ctx.kernel.modules.is_empty());
+        assert!(ctx.kernel.loaded_modules().is_empty());
         assert_eq!(ram.snapshot().program_used, 0);
         assert!(ctx.cpu.read_mem(base + 0x1000, 1).is_err());
         assert_eq!(
-            ctx.kernel.next_module_base,
+            ctx.kernel.module_slots.high_water_mark(),
             pocket_kernel::MODULE_REGION_BASE + 2 * MODULE_REGION_STRIDE
         );
     }
@@ -4291,9 +4310,9 @@ fn mapping_failure_unmaps_partial_image_and_refunds_its_full_reservation() {
     };
     assert!(map_resource_module(&mut ctx, &path, "test.dll").is_err());
     assert_eq!(ram.snapshot().program_used, 0);
-    assert!(ctx.kernel.modules.is_empty());
+    assert!(ctx.kernel.loaded_modules().is_empty());
     assert_eq!(
-        ctx.kernel.next_module_base,
+        ctx.kernel.module_slots.high_water_mark(),
         pocket_kernel::MODULE_REGION_BASE
     );
     assert!(ctx
@@ -4374,7 +4393,7 @@ fn dll_last_reference_detaches_then_unmaps_and_refunds_ram() {
         let base = pocket_kernel::MODULE_REGION_BASE;
         cpu.map_region(base, 0x2000, Prot::ALL).unwrap();
         kernel.heap.retain_resident(base, 0x2000);
-        kernel.modules.push(LoadedModule {
+        kernel.publish_module(LoadedModule {
             dependencies: vec![],
             attached: accept_attach,
             satellites: Vec::new(),
@@ -4404,7 +4423,7 @@ fn dll_last_reference_detaches_then_unmaps_and_refunds_ram() {
                 free_library(&mut ctx).unwrap(),
                 DispatchOutcome::ReturnedR0(1)
             );
-            assert_eq!(ctx.kernel.modules[0].refcount, 1);
+            assert_eq!(ctx.kernel.loaded_modules()[0].refcount, 1);
             assert_eq!(ram.snapshot().program_used, 2);
             assert_eq!(
                 free_library(&mut ctx).unwrap(),
@@ -4426,9 +4445,9 @@ fn dll_last_reference_detaches_then_unmaps_and_refunds_ram() {
         assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x12340);
         assert!(ctx.cpu.read_mem(base, 1).is_err());
         assert_eq!(ram.snapshot().program_used, 0);
-        assert!(ctx.kernel.modules.is_empty());
+        assert!(ctx.kernel.loaded_modules().is_empty());
         assert!(!ctx.kernel.dynamic_exports.contains_key(&base));
-        assert_eq!(ctx.kernel.free_module_bases, vec![base]);
+        assert_eq!(ctx.kernel.module_slots.recycled(), vec![base]);
         ctx.cpu.write_reg(ArmReg::R0, base).unwrap();
         assert_eq!(
             free_library(&mut ctx).unwrap(),
@@ -4704,7 +4723,7 @@ fn ce_native_loader_uses_the_mounted_overlay_for_dependency_resolution() {
         free_library(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(1)
     );
-    assert!(ctx.kernel.modules.is_empty());
+    assert!(ctx.kernel.loaded_modules().is_empty());
     assert!(ctx.cpu.read_mem(base + 0x1000, 1).is_err());
     assert!(ctx.cpu.read_mem(dependency_base + 0x1000, 1).is_err());
 }
@@ -4725,8 +4744,8 @@ fn native_decoder_imports_use_hle_zlib_without_a_host_dll() {
     let base = map_resource_module(&mut ctx, &fixture, "decoder.dll")
         .unwrap()
         .unwrap();
-    assert_eq!(ctx.kernel.modules.len(), 1);
-    assert!(ctx.kernel.modules[0].dependencies.is_empty());
+    assert_eq!(ctx.kernel.loaded_modules().len(), 1);
+    assert!(ctx.kernel.loaded_modules()[0].dependencies.is_empty());
     assert!(ctx.kernel.runtime_thunks.values().any(|import| {
         import.dll.eq_ignore_ascii_case("zlib.dll")
             && import.binding == pocket_pe::ImportBinding::Name("inflate".into())
@@ -4752,7 +4771,7 @@ fn native_decoder_keeps_a_supplied_zlib_and_its_exports() {
     let base = map_resource_module(&mut ctx, &fixture, "decoder.dll")
         .unwrap()
         .unwrap();
-    assert_eq!(ctx.kernel.modules.len(), 2);
+    assert_eq!(ctx.kernel.loaded_modules().len(), 2);
     let dependency = ctx.kernel.module_by_name("zlib.dll").unwrap().base;
     assert_eq!(
         ctx.kernel
@@ -4773,7 +4792,7 @@ fn native_decoder_keeps_a_supplied_zlib_and_its_exports() {
     // This low-level helper unloads one image; normal FreeLibrary walks
     // the collected dependency group after its detach callbacks.
     unload_module(&mut ctx, dependency).unwrap();
-    assert!(ctx.kernel.modules.is_empty());
+    assert!(ctx.kernel.loaded_modules().is_empty());
 }
 
 #[test]
@@ -4787,7 +4806,7 @@ fn image_entry_page_oom_rolls_back_loader_reservations() {
     let fixtures = tempfile::tempdir().unwrap();
     let fixture = fixtures.path().join("pageprobe.dll");
     std::fs::write(&fixture, loader_fixture_dll(None)).unwrap();
-    let next = kernel.next_module_base;
+    let next = kernel.module_slots.high_water_mark();
     let mut ctx = CallCtx {
         cpu: &mut cpu,
         kernel: &mut kernel,
@@ -4798,9 +4817,9 @@ fn image_entry_page_oom_rolls_back_loader_reservations() {
         None
     );
     assert_eq!(ctx.kernel.recorded_error(0), Some(8));
-    assert_eq!(ctx.kernel.next_module_base, next);
-    assert!(ctx.kernel.free_module_bases.is_empty());
-    assert!(ctx.kernel.modules.is_empty());
+    assert_eq!(ctx.kernel.module_slots.high_water_mark(), next);
+    assert!(ctx.kernel.module_slots.recycled().is_empty());
+    assert!(ctx.kernel.loaded_modules().is_empty());
     assert!(ctx.kernel.dynamic_exports.is_empty());
     assert!(ctx.cpu.read_mem(next + 0x1000, 1).is_err());
     assert_eq!(ram.snapshot().program_used, 1);
@@ -4830,7 +4849,7 @@ fn driver_load_requires_resident_ram_and_releases_it_on_unload() {
     assert!(kernel.heap.attach_ram(Some(ram.clone())));
     let allocation = kernel.heap.alloc(40 * 4096).unwrap();
     let initial_usage = ram.snapshot().program_used;
-    let next = kernel.next_module_base;
+    let next = kernel.module_slots.high_water_mark();
     let thunk = dummy_thunk();
     let mut ctx = CallCtx {
         cpu: &mut cpu,
@@ -4843,8 +4862,8 @@ fn driver_load_requires_resident_ram_and_releases_it_on_unload() {
         None
     );
     assert_eq!(ctx.kernel.recorded_error(0), Some(8));
-    assert!(ctx.kernel.modules.is_empty());
-    assert_eq!(ctx.kernel.next_module_base, next);
+    assert!(ctx.kernel.loaded_modules().is_empty());
+    assert_eq!(ctx.kernel.module_slots.high_water_mark(), next);
     assert_eq!(ram.snapshot().program_used, initial_usage);
     assert!(ctx.cpu.read_mem(next + 0x3000, 1).is_err());
 
@@ -4882,11 +4901,11 @@ fn failed_native_import_preserves_cached_dependency_and_slot_allocator() {
     let leaf = map_resource_module(&mut ctx, &fixture.join("depleaf.dll"), "depleaf.dll")
         .unwrap()
         .unwrap();
-    ctx.kernel.modules[0].attached = true;
+    ctx.kernel.set_module_attached(leaf, true);
     ctx.cpu.read_mem(leaf + 0x1000, 1).unwrap();
     let pages = ctx.kernel.heap.program_pages();
-    let next = ctx.kernel.next_module_base;
-    let slots = ctx.kernel.free_module_bases.clone();
+    let next = ctx.kernel.module_slots.high_water_mark();
+    let slots = ctx.kernel.module_slots.recycled().to_vec();
     let exports = ctx.kernel.dynamic_exports[&leaf].clone();
     let hooks = ctx.kernel.runtime_thunks.len();
     for (name, error) in [("depmissing.dll", 126), ("depbadexport.dll", 127)] {
@@ -4894,12 +4913,12 @@ fn failed_native_import_preserves_cached_dependency_and_slot_allocator() {
             map_resource_module(&mut ctx, &fixture.join(name), name).unwrap(),
             None
         );
-        assert_eq!(ctx.kernel.modules.len(), 1);
-        assert_eq!(ctx.kernel.modules[0].refcount, 1);
-        assert!(ctx.kernel.modules[0].attached);
+        assert_eq!(ctx.kernel.loaded_modules().len(), 1);
+        assert_eq!(ctx.kernel.loaded_modules()[0].refcount, 1);
+        assert!(ctx.kernel.loaded_modules()[0].attached);
         assert_eq!(ctx.kernel.heap.program_pages(), pages);
-        assert_eq!(ctx.kernel.next_module_base, next);
-        assert_eq!(ctx.kernel.free_module_bases, slots);
+        assert_eq!(ctx.kernel.module_slots.high_water_mark(), next);
+        assert_eq!(ctx.kernel.module_slots.recycled(), slots);
         assert_eq!(ctx.kernel.dynamic_exports[&leaf], exports);
         assert_eq!(ctx.kernel.runtime_thunks.len(), hooks);
         assert_eq!(ctx.kernel.recorded_error(0), Some(error));
@@ -4917,7 +4936,9 @@ fn rejected_importer_detaches_only_new_dependencies_and_keeps_cached_leaf() {
     importer.attached = false;
     importer.refcount = 1;
     importer.dependencies.push(leaf.base);
-    kernel.modules = vec![leaf, importer];
+    for module in [leaf, importer] {
+        kernel.publish_module(module);
+    }
     let thunk = dummy_thunk();
     let mut ctx = CallCtx {
         cpu: &mut cpu,
@@ -4933,10 +4954,10 @@ fn rejected_importer_detaches_only_new_dependencies_and_keeps_cached_leaf() {
         finish_module_attach(&mut ctx).unwrap(),
         Some(DispatchOutcome::ReturnedR0(0))
     );
-    assert_eq!(ctx.kernel.modules.len(), 1);
-    assert_eq!(ctx.kernel.modules[0].base, 0x30000000);
-    assert_eq!(ctx.kernel.modules[0].refcount, 2);
-    assert!(ctx.kernel.modules[0].attached);
+    assert_eq!(ctx.kernel.loaded_modules().len(), 1);
+    assert_eq!(ctx.kernel.loaded_modules()[0].base, 0x30000000);
+    assert_eq!(ctx.kernel.loaded_modules()[0].refcount, 2);
+    assert!(ctx.kernel.loaded_modules()[0].attached);
     assert_eq!(ctx.kernel.recorded_error(0), Some(1114));
     assert!(ctx.kernel.module_attach_frames.is_empty());
 }
@@ -4960,7 +4981,7 @@ fn supplied_mfc_runtime_preference_is_optional_and_scoped() {
     assert!(!native_import_preferred(&kernel, &thunk));
     let mut resident = lifecycle_test_module(0x30000000, 0x30001000);
     resident.name = "mfcce300.dll".into();
-    kernel.modules.push(resident);
+    kernel.publish_module(resident);
     std::fs::remove_file(root.path().join("MFCCE300.DLL")).unwrap();
     thunk.dll = "mfcce300.dll".into();
     assert!(native_import_preferred(&kernel, &thunk));
@@ -4975,7 +4996,7 @@ fn native_import_preserves_btdrt_discovery_thunks() {
     let mut module = lifecycle_test_module(0x31000000, 0x31001000);
     module.name = "btdrt.dll".into();
     module.attached = true;
-    kernel.modules.push(module);
+    kernel.publish_module(module);
     let names = [
         "BthSetSecurityUI",
         "BthNsLookupServiceBegin",
@@ -5045,7 +5066,7 @@ fn native_data_import_is_bound_and_pins_the_dll_before_main() {
     });
     cpu.write_reg(ArmReg::R0, 0x1234).unwrap();
     let entry = attach_static_imports(&mut cpu, &mut kernel, false).unwrap();
-    let base = kernel.modules[0].base;
+    let base = kernel.loaded_modules()[0].base;
     assert_eq!(entry, Some(base + 0x1000));
     assert_eq!(cpu.read_u32_le(0x1100).unwrap(), base + 0x3000);
     cpu.write_reg(ArmReg::R0, 1).unwrap();
@@ -5054,8 +5075,8 @@ fn native_data_import_is_bound_and_pins_the_dll_before_main() {
         None
     );
     assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 0x1234);
-    assert!(kernel.modules[0].attached);
-    assert_eq!(kernel.modules[0].refcount, 0);
+    assert!(kernel.loaded_modules()[0].attached);
+    assert_eq!(kernel.loaded_modules()[0].refcount, 0);
     assert!(kernel.unreachable_runtime_modules().is_empty());
 }
 
@@ -5070,7 +5091,7 @@ fn native_import_binds_function_and_data_iat_as_one_runtime() {
         let mut module = lifecycle_test_module(0x31000000, 0x31001000);
         module.name = "mfcce300.dll".into();
         module.attached = true;
-        kernel.modules.push(module);
+        kernel.publish_module(module);
         let mut exports = std::collections::HashMap::from([
             ("#644".to_owned(), 0x31001000),
             ("#181".to_owned(), 0x31001100),
@@ -5161,7 +5182,7 @@ fn runtime_module_attach_restores_caller_and_scopes_exports() {
         let mut kernel = fresh_kernel();
         let thunk = dummy_thunk();
         let base = 0x30000000;
-        kernel.modules.push(LoadedModule {
+        kernel.publish_module(LoadedModule {
             dependencies: vec![],
             attached: false,
             satellites: Vec::new(),
@@ -5218,7 +5239,7 @@ fn runtime_module_attach_restores_caller_and_scopes_exports() {
         assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x12340);
         assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), 23);
         assert!(ctx.kernel.module_attach_frames.is_empty());
-        assert_eq!(ctx.kernel.modules.len(), usize::from(success));
+        assert_eq!(ctx.kernel.loaded_modules().len(), usize::from(success));
         assert_eq!(resolve_dynamic_export(&ctx, base, "Start") != 0, success);
     }
 }
@@ -6328,7 +6349,7 @@ fn flash_card_search_enumerates_real_mounts_and_validates_output_without_consumi
         find_first_flash_card(&mut c).unwrap(),
         DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE)
     );
-    assert!(c.kernel.find_handles.is_empty());
+    assert!(c.kernel.searches.is_empty());
     c.cpu.write_reg(ArmReg::R0, 0x2000).unwrap();
     let DispatchOutcome::ReturnedR0(handle) = find_first_flash_card(&mut c).unwrap() else {
         panic!()
@@ -13237,11 +13258,12 @@ fn dialog_callbacks_follow_their_thread_across_audio_preemption() {
         lr: 0x12000,
         sp: 0x1ff00,
     };
-    kernel.dialog_frame = Some(nested);
-    kernel.dialog_frame_hwnd = 42;
-    kernel.dialog_frame_stack.push((outer, 41));
+    kernel.dialog_callbacks.frame = Some(nested);
+    kernel.dialog_callbacks.hwnd = 42;
+    kernel.dialog_callbacks.stack.push((outer, 41));
     kernel
-        .dialog_default_frames
+        .dialog_callbacks
+        .defaults
         .push((0, thunk.thunk_va, outer));
     let mut ctx = CallCtx {
         cpu: &mut cpu,
@@ -13250,24 +13272,24 @@ fn dialog_callbacks_follow_their_thread_across_audio_preemption() {
     };
     switch_guest_fp(&mut ctx, 1).unwrap();
     ctx.kernel.current_thread = 1;
-    assert!(ctx.kernel.dialog_frame.is_none());
-    assert!(ctx.kernel.dialog_frame_stack.is_empty());
-    assert!(ctx.kernel.dialog_default_frames.is_empty());
-    ctx.kernel.dialog_frame = Some(outer);
-    ctx.kernel.dialog_frame_hwnd = 99;
+    assert!(ctx.kernel.dialog_callbacks.frame.is_none());
+    assert!(ctx.kernel.dialog_callbacks.stack.is_empty());
+    assert!(ctx.kernel.dialog_callbacks.defaults.is_empty());
+    ctx.kernel.dialog_callbacks.frame = Some(outer);
+    ctx.kernel.dialog_callbacks.hwnd = 99;
     switch_guest_fp(&mut ctx, 0).unwrap();
     ctx.kernel.current_thread = 0;
-    assert_eq!(ctx.kernel.dialog_frame.unwrap().sp, nested.sp);
-    assert_eq!(ctx.kernel.dialog_frame_hwnd, 42);
-    assert_eq!(ctx.kernel.dialog_frame_stack[0].1, 41);
-    assert_eq!(ctx.kernel.dialog_default_frames[0].0, 0);
+    assert_eq!(ctx.kernel.dialog_callbacks.frame.unwrap().sp, nested.sp);
+    assert_eq!(ctx.kernel.dialog_callbacks.hwnd, 42);
+    assert_eq!(ctx.kernel.dialog_callbacks.stack[0].1, 41);
+    assert_eq!(ctx.kernel.dialog_callbacks.defaults[0].0, 0);
     // Completing the main callback cannot consume the worker's frame.
-    ctx.kernel.dialog_frame = None;
+    ctx.kernel.dialog_callbacks.frame = None;
     switch_guest_fp(&mut ctx, 1).unwrap();
     ctx.kernel.current_thread = 1;
-    assert_eq!(ctx.kernel.dialog_frame.unwrap().sp, outer.sp);
-    assert_eq!(ctx.kernel.dialog_frame_hwnd, 99);
-    assert!(ctx.kernel.dialog_default_frames.is_empty());
+    assert_eq!(ctx.kernel.dialog_callbacks.frame.unwrap().sp, outer.sp);
+    assert_eq!(ctx.kernel.dialog_callbacks.hwnd, 99);
+    assert!(ctx.kernel.dialog_callbacks.defaults.is_empty());
 }
 
 #[test]

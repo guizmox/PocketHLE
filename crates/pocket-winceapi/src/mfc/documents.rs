@@ -361,30 +361,7 @@ fn final_release(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     f.call_args(ctx, 1, target, &[doc])
 }
 fn command(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let f = Frame::enter(ctx)?;
-    let doc = f.arg(ctx, 0)?;
-    if f.fresh {
-        let info = ctx.arg_u32(4)?;
-        f.set(ctx, 0, info)?;
-        let args = [doc, f.arg(ctx, 1)?, f.arg(ctx, 2)?, f.arg(ctx, 3)?, info];
-        return f.call_service(ctx, 1, super::command_routing::BASE, &args);
-    }
-    let result = ctx.cpu.read_reg(ArmReg::R0)?;
-    if f.phase(ctx)? == 1 && result == 0 {
-        let template = word(ctx, doc + 0x28)?;
-        if template != 0 {
-            let target = virtual_function(ctx, template, 5)?;
-            let args = [
-                template,
-                f.arg(ctx, 1)?,
-                f.arg(ctx, 2)?,
-                f.arg(ctx, 3)?,
-                f.get(ctx, 0)?,
-            ];
-            return f.call_args(ctx, 2, target, &args);
-        }
-    }
-    f.finish(ctx, u32::from(result != 0))
+    super::command_routing::forward(ctx, super::command_routing::Source::Document)
 }
 
 pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[

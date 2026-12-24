@@ -917,6 +917,121 @@ fn detect_hardware(a: &mut GameAnalysis, text: &str, bytes: &[u8], giz: bool) {
         ));
     }
 }
+
+fn record_ce_target(
+    a: &mut GameAnalysis,
+    game: &GameEntry,
+    root: &std::path::Path,
+    metadata: Option<&pocket_pe::FileMetadata>,
+) {
+    let bounds @ [min, max] = installed_bounds(&game.extracted_dir(root));
+    if let Some((major, minor)) = metadata.and_then(|m| m.ce_target) {
+        a.executable
+            .push(("PE target".into(), format!("Windows CE {major}.{minor}")));
+        if let Some((version, minimum)) = detected_version((major, minor), bounds) {
+            let source = if minimum {
+                "Automatic (CAB minimum)"
+            } else {
+                "Automatic (EXE)"
+            };
+            a.executable.push((source.into(), version.label().into()));
+        }
+    }
+    for (label, bound) in [("CAB minimum OS", min), ("CAB maximum OS", max)] {
+        if let Some((major, minor)) = bound {
+            a.executable
+                .push((label.into(), format!("{major}.{minor}")));
+        }
+    }
+}
+/// Only Gizmondo uses the shared CE4.2 ordinal map. Pocket PC tables vary.
+fn record_ce42_ordinals(a: &mut GameAnalysis, text: &mut String, img: &pocket_pe::FileMetadata) {
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../pocket-winceapi/data/coredll-ordinals.json"
+    ))
+    .unwrap_or_default();
+    for import in &img.imports {
+        if !import.dll.eq_ignore_ascii_case("coredll.dll") {
+            continue;
+        }
+        let pocket_pe::ImportBinding::Ordinal(ordinal) = import.binding else {
+            continue;
+        };
+        if let Some(name) = table["ordinals"][ordinal.to_string()].as_str() {
+            text.push(' ');
+            text.push_str(&name.to_ascii_lowercase());
+            a.evidence
+                .push(format!("Import: COREDLL #{ordinal} = {name} (CE4.2 map)"));
+        }
+    }
+}
+fn record_pe_imports(a: &mut GameAnalysis, img: &pocket_pe::FileMetadata, text: &str) {
+    a.executable.push((
+        "Architecture".into(),
+        pocket_pe::machine_name(img.machine).into(),
+    ));
+    a.executable
+        .push(("Format".into(), "PE32 / Windows CE".into()));
+    let dlls: std::collections::BTreeSet<_> = img
+        .imports
+        .iter()
+        .map(|i| i.dll.to_ascii_lowercase())
+        .collect();
+    if dlls.iter().any(|d| d.contains("gles")) {
+        for dll in dlls.iter().filter(|dll| gles_driver_label(dll).is_some()) {
+            a.evidence.push(format!("OpenGL ES import: {dll}"));
+        }
+    }
+    if dlls.iter().any(|d| d.contains("fmod")) || text.contains("fmodce.dll") {
+        a.game_data
+            .push(("Audio middleware".into(), "FMOD CE".into()));
+        a.evidence.push("Audio: fmodce.dll / FMOD symbols".into());
+    }
+    a.evidence.push(format!(
+        "PE imports: {} entries analysed",
+        img.imports.len()
+    ));
+}
+fn record_resources(a: &mut GameAnalysis, strings: &[String], text: &str) {
+    if let Some(save) = first_matching_string(strings, |s| s.contains("\\flash disk\\mygames")) {
+        a.game_data
+            .push(("Save support".into(), "✓ Detected".into()));
+        a.game_data.push(("Save path".into(), save.clone()));
+        a.evidence.push(format!("Save path: {save}"));
+    } else if text.contains(".sav") || text.contains("defaultprofile.dat") {
+        a.game_data
+            .push(("Save support".into(), "✓ Detected".into()));
+    }
+    if let Some(cfg) =
+        first_matching_string(strings, |s| s.ends_with(".cfg") || s.contains(".cfg "))
+    {
+        a.game_data
+            .push(("Configuration".into(), "✓ Detected".into()));
+        a.evidence.push(format!("Config resource: {cfg}"));
+    }
+    for (needle, label) in [
+        ("\\maps\\", "Maps"),
+        ("\\textures\\", "Textures"),
+        ("\\sound\\", "Audio resources"),
+    ] {
+        if text.contains(needle) {
+            a.game_data.push((label.into(), "✓ Detected".into()));
+        }
+    }
+    for (needles, label) in [
+        (["choisissez une langue", "french.tga"], "French"),
+        (["wählen sie eine sprache", "german.tga"], "German"),
+        (["selezioni una lingua", "italian.tga"], "Italian"),
+        (["select a language", "english.tga"], "English"),
+        (["spanish.tga", "español"], "Spanish"),
+    ] {
+        if needles.iter().any(|n| text.contains(n)) {
+            a.languages
+                .push((label.into(), "✓ Resource detected".into()));
+            a.evidence.push(format!("Language resource: {label}"));
+        }
+    }
+}
 pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     let mut a = GameAnalysis::default();
     let giz = is_gizmondo_game(game, root);
@@ -933,49 +1048,12 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     let bytes = std::fs::read(&path).unwrap_or_default();
     let metadata = pocket_pe::file_metadata(&bytes).ok();
     if !giz && !game.is_windows_ce() {
-        let bounds @ [min, max] = installed_bounds(&game.extracted_dir(root));
-        if let Some((major, minor)) = metadata.as_ref().and_then(|m| m.ce_target) {
-            a.executable
-                .push(("PE target".into(), format!("Windows CE {major}.{minor}")));
-            if let Some((version, minimum)) = detected_version((major, minor), bounds) {
-                let source = if minimum {
-                    "Automatic (CAB minimum)"
-                } else {
-                    "Automatic (EXE)"
-                };
-                a.executable.push((source.into(), version.label().into()));
-            }
-        }
-        for (label, bound) in [("CAB minimum OS", min), ("CAB maximum OS", max)] {
-            if let Some((major, minor)) = bound {
-                a.executable
-                    .push((label.into(), format!("{major}.{minor}")));
-            }
-        }
+        record_ce_target(&mut a, game, root, metadata.as_ref());
     }
     let strings = binary_strings(&bytes);
     let mut text = strings.join(" ").to_ascii_lowercase();
-    // Resolve the shared CE4.2 ordinal map for Gizmondo; Pocket PC versions
-    // can use different tables, so do not infer their features from these ordinals.
-    if giz {
-        if let Some(img) = &metadata {
-            let table: serde_json::Value = serde_json::from_str(include_str!(
-                "../../pocket-winceapi/data/coredll-ordinals.json"
-            ))
-            .unwrap_or_default();
-            for import in &img.imports {
-                if import.dll.eq_ignore_ascii_case("coredll.dll") {
-                    if let pocket_pe::ImportBinding::Ordinal(ordinal) = import.binding {
-                        if let Some(name) = table["ordinals"][ordinal.to_string()].as_str() {
-                            text.push(' ');
-                            text.push_str(&name.to_ascii_lowercase());
-                            a.evidence
-                                .push(format!("Import: COREDLL #{ordinal} = {name} (CE4.2 map)"));
-                        }
-                    }
-                }
-            }
-        }
+    if let Some(img) = metadata.as_ref().filter(|_| giz) {
+        record_ce42_ordinals(&mut a, &mut text, img);
     }
     a.title_id = game_gizmondo_title_id(game, root);
 
@@ -985,19 +1063,12 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     for (key, label) in [
         ("CompanyName", "Developer / company"),
         ("LegalCopyright", "Copyright"),
-    ] {
-        if let Some(v) = version_value(&strings, key) {
-            a.identity.push((label.into(), v.clone()));
-            a.evidence.push(format!("VERSIONINFO {key}: {v}"));
-        }
-    }
-    for (key, label) in [
         ("FileVersion", "File version"),
         ("ProductVersion", "Product version"),
     ] {
         if let Some(v) = version_value(&strings, key) {
-            a.identity.push((label.into(), v.clone()));
             a.evidence.push(format!("VERSIONINFO {key}: {v}"));
+            a.identity.push((label.into(), v));
         }
     }
 
@@ -1014,31 +1085,7 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
             .push(("Support libraries".into(), libraries.join(", ")));
     }
     if let Some(img) = &metadata {
-        a.executable.push((
-            "Architecture".into(),
-            pocket_pe::machine_name(img.machine).into(),
-        ));
-        a.executable
-            .push(("Format".into(), "PE32 / Windows CE".into()));
-        let dlls: std::collections::BTreeSet<_> = img
-            .imports
-            .iter()
-            .map(|i| i.dll.to_ascii_lowercase())
-            .collect();
-        if dlls.iter().any(|d| d.contains("gles")) {
-            for dll in dlls.iter().filter(|dll| gles_driver_label(dll).is_some()) {
-                a.evidence.push(format!("OpenGL ES import: {dll}"));
-            }
-        }
-        if dlls.iter().any(|d| d.contains("fmod")) || text.contains("fmodce.dll") {
-            a.game_data
-                .push(("Audio middleware".into(), "FMOD CE".into()));
-            a.evidence.push("Audio: fmodce.dll / FMOD symbols".into());
-        }
-        a.evidence.push(format!(
-            "PE imports: {} entries analysed",
-            img.imports.len()
-        ));
+        record_pe_imports(&mut a, img, &text);
     }
     if let Some(ts) = pe_timestamp(&bytes).filter(|v| *v > 315532800 && *v < 4102444800) {
         a.executable
@@ -1072,44 +1119,7 @@ pub fn analyze_game(game: &GameEntry, root: &std::path::Path) -> GameAnalysis {
     }
     detect_hardware(&mut a, &text, &bytes, giz);
 
-    if let Some(save) = first_matching_string(&strings, |s| s.contains("\\flash disk\\mygames")) {
-        a.game_data
-            .push(("Save support".into(), "✓ Detected".into()));
-        a.game_data.push(("Save path".into(), save.clone()));
-        a.evidence.push(format!("Save path: {save}"));
-    } else if text.contains(".sav") || text.contains("defaultprofile.dat") {
-        a.game_data
-            .push(("Save support".into(), "✓ Detected".into()));
-    }
-    if let Some(cfg) =
-        first_matching_string(&strings, |s| s.ends_with(".cfg") || s.contains(".cfg "))
-    {
-        a.game_data
-            .push(("Configuration".into(), "✓ Detected".into()));
-        a.evidence.push(format!("Config resource: {cfg}"));
-    }
-    for (needle, label) in [
-        ("\\maps\\", "Maps"),
-        ("\\textures\\", "Textures"),
-        ("\\sound\\", "Audio resources"),
-    ] {
-        if text.contains(needle) {
-            a.game_data.push((label.into(), "✓ Detected".into()));
-        }
-    }
-    for (needles, label) in [
-        (["choisissez une langue", "french.tga"], "French"),
-        (["wählen sie eine sprache", "german.tga"], "German"),
-        (["selezioni una lingua", "italian.tga"], "Italian"),
-        (["select a language", "english.tga"], "English"),
-        (["spanish.tga", "español"], "Spanish"),
-    ] {
-        if needles.iter().any(|n| text.contains(n)) {
-            a.languages
-                .push((label.into(), "✓ Resource detected".into()));
-            a.evidence.push(format!("Language resource: {label}"));
-        }
-    }
+    record_resources(&mut a, &strings, &text);
     if let Some(id) = &a.title_id {
         a.evidence.push(format!("Gizmondo Title ID: {id}"));
     }

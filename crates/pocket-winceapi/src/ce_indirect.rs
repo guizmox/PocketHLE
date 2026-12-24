@@ -368,7 +368,7 @@ mod tests {
         assert!(
             matches!(kernel.registry.value("HKCU\\Names","DisplayName"),Some(RegistryValue::Raw {kind:21,bytes}) if bytes==raw)
         );
-        assert!(kernel.modules.is_empty());
+        assert!(kernel.loaded_modules().is_empty());
     }
     #[test]
     fn shell_literal_aliases_copy_unicode_and_preserve_buffer_bounds() {
@@ -485,7 +485,7 @@ mod tests {
                 DispatchOutcome::ReturnedR0(0)
             );
             assert_eq!(get(&mut cpu, 0x1000), "Параметры");
-            assert!(kernel.modules.is_empty());
+            assert!(kernel.loaded_modules().is_empty());
             assert_eq!(kernel.recorded_error(0), Some(0x1234));
         }
         for input in [

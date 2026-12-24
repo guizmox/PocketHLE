@@ -1,6 +1,14 @@
 //! egui application: library screen, settings, per-game sheet.
 
+mod application_files;
 mod async_reply;
+mod cards;
+mod components;
+mod import_prompts;
+mod launch;
+mod pointer;
+mod presentation;
+use components::*;
 mod frame_dialogs;
 mod frame_policy;
 mod frame_update;
@@ -313,25 +321,24 @@ struct SnapshotSlotStatus {
 
 /// Top-level egui app.
 pub struct PocketLauncher {
-    icon_cache: std::collections::HashMap<String, Option<egui::TextureHandle>>,
-    game_card_metadata: std::collections::HashMap<String, (bool, Option<String>)>,
-    screen_cache:
-        std::collections::HashMap<String, (ScreenPref, pocket_library::analysis::CardDisplay)>,
-    analysis_cache: std::collections::HashMap<String, GameAnalysis>,
+    notifications: RuntimeNotices,
+    startup: StartupPrompts,
+    grid: GridSession,
+    stylus: StylusInput,
+    presentation: FramePresentation,
+    pad: Gamepads,
+    imports: ImportQueue,
+    cards: CardCache,
     upscale_x2: bool,
     shader_library: crate::shader_library::ShaderLibrary,
     upscale_filter: UpscaleFilter,
     control_notice: Option<(String, Instant)>,
-    deck_menu_press: Option<(usize, Instant)>,
-    deck_view_press: Option<(usize, Instant)>,
-    /// PocketPC only: additional Steam / Quick Access FN buttons, when exposed by SDL.
     library_viewport: LibraryViewport,
     library_restore_pending: Option<LibraryViewport>,
     game_viewport_active: bool,
     run_repaint_context: egui::Context,
     run_diagnostic: Option<(pocket_library::session_diagnostic::Diagnostic, bool)>,
     diagnostic_can_resume: bool,
-    menu_host_press: std::collections::HashMap<(usize, String), Instant>,
     display_fullscreen: bool,
     startup_window: Option<bool>,
     fullscreen_window_size: Option<Vec2>,
@@ -353,17 +360,9 @@ pub struct PocketLauncher {
     controller_ui: crate::controller_ui::Navigation,
     recordings_gallery: crate::recordings_gallery::Gallery,
     rename_draft: Option<(String, String, bool)>,
-    import_names: std::collections::VecDeque<(String, String)>,
     remove_game: Option<crate::remove_game::Prompt>,
     add_data: Option<DataPrompt>,
     data_game: Option<String>,
-    demo_import: Option<(String, String)>,
-    pending_import: Option<PreparedImport>,
-    first_import_setups: std::collections::VecDeque<pocket_library::import_setup::Platform>,
-    first_import_setup: Option<import_setup_ui::ImportSetupDraft>,
-    pocketpc_import_options:
-        std::collections::VecDeque<(String, pocket_library::gpu_profile::ImportAdvice)>,
-    updating_import: bool,
     library_busy: bool,
     restore_archive: Option<std::path::PathBuf>,
     #[cfg(feature = "unicorn")]
@@ -378,16 +377,6 @@ pub struct PocketLauncher {
     snapshot_preflight:
         Option<PendingReply<GameEntry, Option<pocket_session::snapshot::PreparedRestore>>>,
     snapshot_slot: Option<SnapshotSlotStatus>,
-    gtshell_startup: Option<(GameEntry, pocket_library::gizmondo_profile::Settings)>,
-    gtshell_data_notice: Option<String>,
-    gtshell_data_importing: bool,
-    gtshell_card_import: Option<std::path::PathBuf>,
-    colors_startup_prompt: Option<(
-        GameEntry,
-        Vec<pocket_library::ColorsLanguage>,
-        LauncherConfig,
-    )>,
-    colors_startup_notice: Option<(String, String)>,
     screen: Screen,
     about_parent: Screen,
     runner: Runner,
@@ -400,10 +389,6 @@ pub struct PocketLauncher {
     /// is running. `Some` between [`Self::spawn_run`] and
     /// `UiEvent::RunFinished`; `None` otherwise.
     frame_rx: Option<crate::latest_frame::Receiver<FrameSnapshot>>,
-    gps_notice_rx: Option<Receiver<(f64, f64)>>,
-    dependency_notice_rx: Option<Receiver<String>>,
-    dependency_notice: Option<String>,
-    gps_notice: Option<(String, Instant)>,
     /// Channel for sending [`InputCommand`]s (taps / D-pad / stop)
     /// to the running emulator. Mirrors `frame_rx`.
     input_tx: Option<Sender<InputCommand>>,
@@ -413,17 +398,8 @@ pub struct PocketLauncher {
     /// source, so we can fire the matching `WM_KEYUP` on release.
     held: HeldButtons,
     gamepad_rx: crate::gamepad::Monitor,
-    gamepad_devices: Vec<(usize, String)>,
-    gamepad_selected: Option<usize>,
-    gamepad_error: Option<String>,
-    gamepad_held: std::collections::HashMap<(usize, String), u16>,
-    /// `Some` while a stylus drag is in progress — carries the last
-    /// reported game-space coordinates so we don't spam the guest
-    /// with redundant events.
     pending_binding_commands: std::cell::RefCell<Vec<u16>>,
     center_tap: std::cell::RefCell<pocket_library::center_tap::CenterTap>,
-    pointer_down_at: Option<(u16, u16)>,
-    right_pointer_down_at: Option<(u16, u16)>,
     running_game: Option<RunningGame>,
     status: String,
     import_error: Option<String>,
@@ -433,14 +409,7 @@ pub struct PocketLauncher {
     game_settings_draft: Option<(String, GameSettings, Option<DisplayChoices>)>,
     launch_executable_choices: Option<(String, Vec<std::path::PathBuf>)>,
     executable_picker: crate::executable_picker::Picker,
-    last_frame_texture: Option<egui::TextureHandle>,
     loading_logo: Option<egui::TextureHandle>,
-    uploaded_image_id: Option<u64>,
-    /// Latest native guest framebuffer, retained for input and filtered screenshots.
-    last_frame_snapshot: Option<FrameSnapshot>,
-    last_frame_status: Option<String>,
-    frame_stats: FrameStats,
-    rate_badge: Option<(Instant, String)>,
     host_usage: Option<crate::host_usage::Monitor>,
     /// How far the presented frame is turned. Initialised from the
     /// running game's persisted [`RotationPref`] and editable live on
@@ -459,23 +428,7 @@ pub struct PocketLauncher {
     input_gesture_clock: Instant,
     input_controller: bool,
     bindings_visual: crate::bindings_visual::Editor,
-    stylus_keyboard: std::collections::HashSet<String>,
-    stylus_gamepad: std::collections::HashMap<(usize, String), f32>,
-    stylus_touch: [f32; 4],
-    stylus_last: (i16, i16),
-    stylus_pointer: pocket_library::stylus::StylusPointer,
-    stylus_clock: Instant,
-    stylus_tick: Instant,
     steering_axes: (i16, i16),
-    stylus_editor: Option<StylusEditor>,
-    grid_launch_confirmation: bool,
-    grid_preview: bool,
-    live_grid_dirty: bool,
-    live_grid: bool,
-    live_grid_launch_id: Option<String>,
-    grid_chords: [bool; 6],
-    stylus_grid_router: GridRouter,
-    grid_modifiers: [bool; 4],
     running_controls_mode: ControlsMode,
     running_swap_button_groups: bool,
     running_smartphone_keypad: bool,
@@ -867,50 +820,7 @@ enum UiEvent {
     ),
 }
 
-#[derive(Debug)]
-pub struct ImportedGames {
-    entries: Vec<GameEntry>,
-    first_import_setups: Vec<pocket_library::import_setup::Platform>,
-    pocketpc_import_options: Vec<(String, pocket_library::gpu_profile::ImportAdvice)>,
-}
-
-impl ImportedGames {
-    /// Take the before-image exactly once for both automatic and reviewed imports.
-    fn apply(
-        lib: &mut Library,
-        pending: PreparedImport,
-        allow_updates: bool,
-    ) -> Result<Self, pocket_library::LibraryError> {
-        let before = pocket_library::import_setup::Presence::read(lib.games(), lib.root());
-        let existing_ids: Vec<_> = lib.games().iter().map(|game| game.id.clone()).collect();
-        let entries = lib.apply_prepared_import(pending, allow_updates)?;
-        Ok(Self::analyze(entries, lib, &existing_ids, before))
-    }
-    fn analyze(
-        entries: Vec<GameEntry>,
-        library: &Library,
-        existing_ids: &[String],
-        before: pocket_library::import_setup::Presence,
-    ) -> Self {
-        let first_import_setups = library.config().first_import_setup.requests(
-            before,
-            pocket_library::import_setup::Presence::read(&entries, library.root()),
-        );
-        let pocketpc_import_options = entries
-            .iter()
-            .filter(|game| !existing_ids.contains(&game.id) && !library.is_demo_card(&game.id))
-            .filter_map(|game| {
-                pocket_library::gpu_profile::ImportAdvice::for_game(game, library.root())
-                    .map(|advice| (game.id.clone(), advice))
-            })
-            .collect();
-        Self {
-            entries,
-            first_import_setups,
-            pocketpc_import_options,
-        }
-    }
-}
+pub use pocket_library::import_setup::ImportedGames;
 
 /// Frontend draw completions, never guest submissions or queued uploads.
 #[derive(Debug, Clone, Default)]
@@ -1022,23 +932,24 @@ impl PocketLauncher {
             game_menu_parent: None,
             controller_ui: Default::default(),
             recordings_gallery: Default::default(),
-            icon_cache: std::collections::HashMap::new(),
-            game_card_metadata: std::collections::HashMap::new(),
-            screen_cache: std::collections::HashMap::new(),
-            analysis_cache: std::collections::HashMap::new(),
+            cards: CardCache::default(),
+            imports: ImportQueue::default(),
+            pad: Gamepads::default(),
+            presentation: FramePresentation::default(),
+            stylus: StylusInput::default(),
+            grid: GridSession::default(),
+            startup: StartupPrompts::default(),
+            notifications: RuntimeNotices::default(),
             upscale_x2: false,
             shader_library: Default::default(),
             upscale_filter: UpscaleFilter::None,
             control_notice: None,
-            deck_menu_press: None,
-            deck_view_press: None,
             library_viewport: LibraryViewport::capture(&cc.egui_ctx),
             library_restore_pending: None,
             game_viewport_active: false,
             run_repaint_context: cc.egui_ctx.clone(),
             run_diagnostic: None,
             diagnostic_can_resume: false,
-            menu_host_press: Default::default(),
             display_fullscreen: false,
             startup_window: None,
             fullscreen_window_size: None,
@@ -1065,16 +976,9 @@ impl PocketLauncher {
             library_columns: 1,
             deck_nav_repeat: None,
             rename_draft: None,
-            import_names: Default::default(),
             remove_game: None,
             add_data: None,
             data_game: None,
-            demo_import: None,
-            pending_import: None,
-            first_import_setups: Default::default(),
-            first_import_setup: None,
-            pocketpc_import_options: Default::default(),
-            updating_import: false,
             library_busy: false,
             restore_archive: None,
             #[cfg(feature = "unicorn")]
@@ -1088,11 +992,6 @@ impl PocketLauncher {
             #[cfg(feature = "unicorn")]
             snapshot_preflight: None,
             snapshot_slot: None,
-            colors_startup_prompt: None,
-            gtshell_startup: None,
-            gtshell_data_notice: None,
-            gtshell_data_importing: false,
-            gtshell_card_import: None,
             screen: Screen::Library,
             about_parent: Screen::Library,
             runner,
@@ -1101,12 +1000,7 @@ impl PocketLauncher {
             events_rx: rx,
             events_tx: tx,
             release_update: None,
-            colors_startup_notice: None,
             frame_rx: None,
-            gps_notice_rx: None,
-            dependency_notice_rx: None,
-            dependency_notice: None,
-            gps_notice: None,
             input_tx: None,
             system_media: SystemMediaView::default(),
             media_keys_down: [false; 2],
@@ -1115,14 +1009,8 @@ impl PocketLauncher {
                 cc.egui_ctx.clone(),
                 profile == pocket_library::LauncherProfile::SteamDeck,
             ),
-            gamepad_devices: Vec::new(),
-            gamepad_selected: None,
-            gamepad_error: None,
-            gamepad_held: Default::default(),
             pending_binding_commands: Default::default(),
             center_tap: Default::default(),
-            pointer_down_at: None,
-            right_pointer_down_at: None,
             running_game: None,
             status: String::new(),
             import_error: None,
@@ -1132,13 +1020,7 @@ impl PocketLauncher {
             game_settings_draft: None,
             launch_executable_choices: None,
             executable_picker: Default::default(),
-            last_frame_texture: None,
             loading_logo: None,
-            uploaded_image_id: None,
-            last_frame_snapshot: None,
-            last_frame_status: None,
-            frame_stats: FrameStats::default(),
-            rate_badge: None,
             host_usage: None,
             game_rotation: RotationPref::None,
             running_is_gizmondo: false,
@@ -1149,23 +1031,7 @@ impl PocketLauncher {
             input_gesture_clock: Instant::now(),
             input_controller: false,
             bindings_visual: Default::default(),
-            stylus_keyboard: Default::default(),
-            stylus_gamepad: Default::default(),
-            stylus_touch: [0.0; 4],
-            stylus_last: (0, 0),
-            stylus_pointer: Default::default(),
-            stylus_clock: Instant::now(),
-            stylus_tick: Instant::now(),
             steering_axes: (0, 0),
-            stylus_editor: None,
-            grid_launch_confirmation: false,
-            grid_preview: false,
-            live_grid_dirty: false,
-            live_grid: false,
-            live_grid_launch_id: None,
-            grid_chords: [false; 6],
-            stylus_grid_router: Default::default(),
-            grid_modifiers: [false; 4],
             running_controls_mode: ControlsMode::Normal,
             running_swap_button_groups: false,
             running_smartphone_keypad: false,
@@ -1179,10 +1045,10 @@ impl PocketLauncher {
         self.release_update.is_some()
             && self.screen == Screen::Library
             && !self.library_busy
-            && self.colors_startup_prompt.is_none()
-            && self.gtshell_startup.is_none()
-            && self.demo_import.is_none()
-            && self.pending_import.is_none()
+            && self.startup.colors.is_none()
+            && self.startup.shell.is_none()
+            && self.imports.demo.is_none()
+            && self.imports.pending.is_none()
             && self.rename_draft.is_none()
             && self.pending_run.is_none()
     }
@@ -1261,7 +1127,8 @@ impl PocketLauncher {
 
     fn upload_frame_texture(&mut self, ctx: &egui::Context, frame: &FrameSnapshot) {
         if self
-            .last_frame_snapshot
+            .presentation
+            .snapshot
             .as_ref()
             .map(|old| (old.width, old.height, old.texture_width, old.texture_height))
             != Some((
@@ -1272,7 +1139,8 @@ impl PocketLauncher {
             ))
         {
             if self
-                .last_frame_snapshot
+                .presentation
+                .snapshot
                 .as_ref()
                 .is_some_and(|old| (old.width, old.height) != (frame.width, frame.height))
             {
@@ -1281,14 +1149,15 @@ impl PocketLauncher {
         }
         if frame.text_input
             && !self
-                .last_frame_snapshot
+                .presentation
+                .snapshot
                 .as_ref()
                 .is_some_and(|f| f.text_input)
         {
             self.release_all_keys();
         }
         // Keep native pixels for input coordinates and rebuilding filtered images.
-        self.last_frame_snapshot = Some(frame.clone());
+        self.presentation.snapshot = Some(frame.clone());
         self.refresh_frame_texture(ctx, frame);
     }
 
@@ -1312,8 +1181,8 @@ impl PocketLauncher {
                 .queue(frame, self.upscale_filter.gpu_filter());
         }
         if self.reconstruction.is_some() {
-            if self.last_frame_texture.is_none() {
-                self.last_frame_texture = Some(ctx.load_texture(
+            if self.presentation.texture.is_none() {
+                self.presentation.texture = Some(ctx.load_texture(
                     "pockethle-frame-ready",
                     egui::ColorImage::new([1, 1], Color32::BLACK),
                     egui::TextureOptions::NEAREST,
@@ -1339,12 +1208,12 @@ impl PocketLauncher {
         } else {
             egui::TextureOptions::NEAREST
         };
-        if let Some(tex) = self.last_frame_texture.as_mut() {
+        if let Some(tex) = self.presentation.texture.as_mut() {
             tex.set(img, options);
         } else {
-            self.last_frame_texture = Some(ctx.load_texture("pockethle-fb", img, options));
+            self.presentation.texture = Some(ctx.load_texture("pockethle-fb", img, options));
         }
-        self.uploaded_image_id = Some(frame.image_id);
+        self.presentation.uploaded_image_id = Some(frame.image_id);
     }
 
     fn pocketpc_panel_size(frame: &FrameSnapshot, rotation: RotationPref) -> [u32; 2] {
@@ -1396,7 +1265,7 @@ impl PocketLauncher {
             self.status = "Saving video…".into();
             return;
         }
-        if self.screen != Screen::Run || self.last_frame_snapshot.is_none() {
+        if self.screen != Screen::Run || self.presentation.snapshot.is_none() {
             return;
         }
         recording.set_gizmondo(self.running_is_gizmondo);
@@ -1468,7 +1337,7 @@ impl PocketLauncher {
     }
 
     fn capture_screenshot(&mut self) {
-        if self.screen != Screen::Run || self.last_frame_snapshot.is_none() {
+        if self.screen != Screen::Run || self.presentation.snapshot.is_none() {
             self.status = "Screenshot failed: return to a visible game first.".into();
             return;
         }
@@ -1492,8 +1361,7 @@ impl PocketLauncher {
             Ok(lib) => {
                 self.library = lib;
                 self.snapshot_slot = None;
-                self.analysis_cache.clear();
-                self.screen_cache.clear();
+                self.cards.clear_analysis();
             }
             Err(e) => self.status = format!("Could not reload library: {e}"),
         }
@@ -1548,8 +1416,8 @@ impl PocketLauncher {
             import: !self.library_busy && self.file_dialog.is_none(),
             backup: !self.library_busy && self.running_game.is_none() && self.pending_run.is_none(),
             game: has_game,
-            frame: self.last_frame_snapshot.is_some(),
-            capture: self.screen == Screen::Run && self.last_frame_snapshot.is_some(),
+            frame: self.presentation.snapshot.is_some(),
+            capture: self.screen == Screen::Run && self.presentation.snapshot.is_some(),
             recording,
             encoding,
             upscale: self.upscale_x2,
@@ -1661,7 +1529,7 @@ impl PocketLauncher {
             pocket_library::session_diagnostic::snapshot_failure(
                 restore,
                 error,
-                self.last_frame_status.clone().unwrap_or_default(),
+                self.presentation.status.clone().unwrap_or_default(),
             ),
             false,
         ));
@@ -1683,7 +1551,7 @@ impl PocketLauncher {
     }
     fn can_save_game_snapshot(&self) -> bool {
         cfg!(feature = "unicorn")
-            && self.last_frame_snapshot.is_some()
+            && self.presentation.snapshot.is_some()
             && !self.snapshot_operation_busy()
             && self.running_entry().is_some()
     }
@@ -1784,11 +1652,11 @@ impl PocketLauncher {
             self.shader_library.draft = None;
         }
         self.run_diagnostic = None;
-        self.grid_preview = false;
-        self.live_grid = false;
-        self.live_grid_launch_id = None;
-        self.stylus_editor = None;
-        self.grid_chords = [false; 6];
+        self.grid.preview = false;
+        self.grid.live = false;
+        self.grid.launch_id = None;
+        self.stylus.editor = None;
+        self.grid.chords = [false; 6];
         self.remove_game = None;
         self.add_data = None;
         self.data_game = None;
@@ -1853,7 +1721,11 @@ impl PocketLauncher {
         for index in 0..self.library.games().len() {
             if self.library.games()[index].is_windows_ce() {
                 wince.push(index);
-            } else if self.cached_game_card_metadata(index).0 {
+            } else if self
+                .cards
+                .metadata(&self.library.games()[index], self.library.root())
+                .0
+            {
                 gizmondo.push(index);
             } else {
                 pocketpc.push(index);
@@ -1928,7 +1800,7 @@ impl PocketLauncher {
             self.game_menu = None;
             ui.memory_mut(|m| m.close_popup());
         }
-        if !self.gamepad_devices.is_empty() {
+        if !self.pad.devices.is_empty() {
             ui.label(
                 crate::controller_labels::text(ui.ctx(), "D-pad / stick: select • {South}: play • Shoulders / triggers: tabs • {North}: game options"),
             );
@@ -2092,548 +1964,9 @@ impl PocketLauncher {
         }
     }
 
-    fn cached_game_card_metadata(&mut self, index: usize) -> &(bool, Option<String>) {
-        let game = &self.library.games()[index];
-        if !self.game_card_metadata.contains_key(&game.id) {
-            let metadata = pocket_library::analysis::game_card_identity(game, self.library.root());
-            self.game_card_metadata.insert(game.id.clone(), metadata);
-        }
-        &self.game_card_metadata[&game.id]
-    }
-
-    fn cached_game_icon(
-        &mut self,
-        ctx: &egui::Context,
-        game: &GameEntry,
-    ) -> Option<(egui::TextureId, Vec2)> {
-        let texture = self.icon_cache.entry(game.id.clone()).or_insert_with(|| {
-            let path = game.icon_path(self.library.root())?;
-            let bytes = std::fs::read(path).ok()?;
-            let image = load_image_bytes(&bytes).ok()?;
-            Some(ctx.load_texture(
-                format!("icon-{}", game.id),
-                image,
-                egui::TextureOptions::LINEAR,
-            ))
-        });
-        texture
-            .as_ref()
-            .map(|texture| (texture.id(), texture.size_vec2()))
-    }
-
-    fn ui_game_card(&mut self, ui: &mut egui::Ui, game_index: usize, size: Vec2, selected: bool) {
-        let (card_rect, card_response) = ui.allocate_exact_size(size, Sense::click());
-        if selected && self.deck_scroll_selection {
-            ui.scroll_to_rect(card_rect, Some(egui::Align::Center));
-            self.deck_scroll_selection = false;
-        }
-        if !ui.is_rect_visible(card_rect) {
-            return;
-        }
-        let game = &self.library.games()[game_index].clone();
-        let stroke = if selected {
-            egui::Stroke::new(2.0_f32, Color32::from_rgb(95, 170, 225))
-        } else {
-            egui::Stroke::new(1.0_f32, Color32::from_rgb(82, 86, 96))
-        };
-        ui.painter()
-            .rect(card_rect, 14.0, Color32::from_rgb(35, 38, 46), stroke);
-
-        let menu_rect = Rect::from_min_size(
-            Pos2::new(card_rect.right() - 36.0, card_rect.top() + 3.0),
-            Vec2::splat(30.0),
-        );
-        let mut menu_ui = ui.child_ui(menu_rect, egui::Layout::right_to_left(egui::Align::Center));
-        let popup_id = egui::Id::new("library_game_menu");
-        let menu_response = crate::controller_ui::button(&mut menu_ui, "   ");
-        if menu_response.clicked() {
-            if self
-                .game_menu
-                .as_ref()
-                .is_some_and(|(id, _)| id == &game.id)
-            {
-                self.game_menu = None;
-                ui.memory_mut(|m| m.close_popup());
-            } else {
-                self.selected_game = Some(game.id.clone());
-                self.game_menu = Some((game.id.clone(), 0));
-                self.game_menu_activate = false;
-                ui.memory_mut(|m| m.open_popup(popup_id));
-            }
-        }
-        if let Some((_, selection)) = self.game_menu.as_ref().filter(|(id, _)| id == &game.id) {
-            let selection = *selection;
-            let activate = std::mem::take(&mut self.game_menu_activate);
-            let mut chosen = None;
-            egui::popup_below_widget(ui, popup_id, &menu_response, |ui| {
-                ui.set_min_width(170.0);
-                let gizmondo = self.library_tab == crate::deck_navigation::LibraryTab::Gizmondo;
-                for (index, (action, label)) in GAME_MENU_LABELS
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(action, _)| !gizmondo || *action != 5)
-                    .enumerate()
-                {
-                    let enabled = !matches!(action, 4 | 5)
-                        || (self.running_game.is_none() && self.pending_run.is_none());
-                    if (ui
-                        .add_enabled(
-                            enabled,
-                            egui::SelectableLabel::new(index == selection, label),
-                        )
-                        .clicked()
-                        || (activate && index == selection))
-                        && enabled
-                    {
-                        chosen = Some(action);
-                    }
-                }
-            });
-            if let Some(index) = chosen {
-                self.game_menu = None;
-                self.deck_nav_repeat = None;
-                ui.memory_mut(|m| m.close_popup());
-                self.game_menu_parent =
-                    matches!(index, 0 | 2 | 3).then(|| (game.id.clone(), index));
-                match index {
-                    0 => {
-                        self.analysis_cache.remove(&game.id);
-                        self.information_game = Some(game.id.clone());
-                    }
-                    1 => self.spawn_run(game),
-                    2 => {
-                        self.rename_draft = Some((game.id.clone(), game.display_name.clone(), true))
-                    }
-                    3 => {
-                        self.game_settings_draft =
-                            Some((game.id.clone(), game.settings.clone(), None));
-                        self.screen = Screen::GameSettings;
-                    }
-                    4 => {
-                        self.data_game = Some(game.id.clone());
-                        self.open_file_dialog(
-                            crate::file_dialog::Purpose::AddData,
-                            None,
-                            String::new(),
-                        );
-                    }
-                    5 => match self.library.launch_executables(&game.id) {
-                        Ok(choices) => {
-                            self.executable_picker.reset();
-                            self.launch_executable_choices = Some((game.id.clone(), choices))
-                        }
-                        Err(error) => {
-                            self.add_data = Some(DataPrompt::Notice {
-                                title: "Could not list executables",
-                                message: error.to_string(),
-                            });
-                        }
-                    },
-                    6 => {
-                        self.remove_game = Some(crate::remove_game::Prompt {
-                            id: game.id.clone(),
-                            name: game.display_name.clone(),
-                        });
-                        self.deck_library_actions.clear();
-                        self.deck_nav_repeat = None;
-                        self.game_menu = None;
-                        self.game_menu_parent = None;
-                    }
-                    7 => {
-                        ui.ctx().output_mut(|o| o.copied_text = game.id.clone());
-                        self.game_id_popup = Some(game.id.clone());
-                    }
-                    _ => unreachable!(),
-                }
-            } else if !ui.memory(|m| m.is_popup_open(popup_id)) {
-                self.game_menu = None;
-                self.deck_nav_repeat = None;
-            }
-        }
-
-        let icon_rect = Rect::from_min_size(
-            Pos2::new(card_rect.left(), card_rect.top() + 4.0),
-            Vec2::new(size.x, 126.0),
-        );
-        let (giz, title_id) = self.cached_game_card_metadata(game_index).clone();
-        let display = match self.screen_cache.get(&game.id) {
-            Some((pref, display)) if *pref == game.settings.screen => *display,
-            _ => {
-                let display =
-                    pocket_library::analysis::game_card_display(game, self.library.root(), giz);
-                self.screen_cache
-                    .insert(game.id.clone(), (game.settings.screen, display));
-                display
-            }
-        };
-        if giz {
-            let artwork = if game.icon.as_deref() == Some(std::path::Path::new("cartridge.png")) {
-                self.cached_game_icon(ui.ctx(), game)
-            } else {
-                None
-            };
-            draw_gizmondo_sd(
-                ui,
-                icon_rect,
-                &game.display_name,
-                title_id.as_deref(),
-                artwork,
-            );
-        } else {
-            let device = Rect::from_center_size(icon_rect.center(), Vec2::new(82.0, 116.0));
-            let painter = ui.painter();
-            painter.rect(
-                device,
-                10.0,
-                Color32::from_rgb(98, 112, 130),
-                egui::Stroke::new(1.5, Color32::from_rgb(158, 174, 193)),
-            );
-            let screen = Rect::from_min_max(
-                device.min + Vec2::new(8.0, 11.0),
-                device.max - Vec2::new(8.0, 24.0),
-            );
-            painter.rect_filled(screen, 3.0, Color32::from_rgb(38, 61, 80));
-            let artwork = self.cached_game_icon(ui.ctx(), game);
-            let mut center = screen.center();
-            if let Some((texture, size)) = artwork {
-                let available = if display.target.is_some() {
-                    center.y -= 9.0;
-                    Vec2::splat(52.0)
-                } else {
-                    screen.shrink(5.0).size()
-                };
-                let scale = (available.x / size.x).min(available.y / size.y);
-                painter.image(
-                    texture,
-                    Rect::from_center_size(center, size * scale),
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-                center.y = screen.bottom() - 11.0;
-            }
-            if display.target.is_some() || artwork.is_none() {
-                painter.text(
-                    center,
-                    egui::Align2::CENTER_CENTER,
-                    display.target.unwrap_or("Pocket PC"),
-                    egui::FontId::proportional(if display.target.is_some_and(|s| s.len() > 10) {
-                        10.0
-                    } else {
-                        11.0
-                    }),
-                    Color32::from_rgb(220, 234, 246),
-                );
-            }
-            painter.circle_filled(
-                Pos2::new(device.center().x, device.bottom() - 12.0),
-                5.0,
-                Color32::from_rgb(204, 214, 225),
-            );
-        }
-
-        let dots = menu_response.rect.center();
-        for dx in [-6.0, 0.0, 6.0] {
-            ui.painter().circle_filled(
-                dots + Vec2::new(dx, 0.0),
-                1.8,
-                Color32::from_rgb(210, 218, 228),
-            );
-        }
-        menu_response.clone().on_hover_text("Game actions");
-
-        let label_rect = Rect::from_min_size(
-            Pos2::new(card_rect.left(), card_rect.bottom() - 78.0),
-            Vec2::new(size.x, 78.0),
-        );
-        ui.painter()
-            .rect_filled(label_rect, 0.0, Color32::from_rgb(28, 29, 32));
-        let mut text_ui = ui.child_ui(
-            label_rect.shrink2(Vec2::new(10.0, 7.0)),
-            egui::Layout::top_down(egui::Align::Min),
-        );
-        text_ui.spacing_mut().item_spacing.y = 1.0;
-        library_title(&mut text_ui, &game.id, &game.display_name);
-        let (width, height) = display.size;
-        let caption = match display.graphics_api {
-            Some(api) => format!("{width}×{height} • {api}"),
-            None => format!("{width}×{height}"),
-        };
-        text_ui.label(
-            RichText::new(caption)
-                .size(12.0)
-                .color(Color32::from_gray(185)),
-        );
-        if game.settings.has_custom_settings(self.library.config()) {
-            text_ui.label(
-                RichText::new("Custom settings")
-                    .size(11.0)
-                    .color(Color32::from_rgb(215, 181, 116)),
-            );
-        }
-        if let Some(id) = title_id {
-            text_ui.label(
-                RichText::new(id)
-                    .monospace()
-                    .size(11.0)
-                    .color(Color32::from_gray(145)),
-            );
-        }
-
-        if card_response.clicked() && !menu_response.clicked() {
-            self.selected_game = Some(game.id.clone());
-        }
-        if card_response.double_clicked() {
-            self.spawn_run(game);
-        }
-    }
-
-    fn queue_executable_compatibility(&mut self, id: &str) -> bool {
-        if let Some(advice) = self.library.get(id).and_then(|game| {
-            pocket_library::gpu_profile::ImportAdvice::for_game(game, self.library.root())
-        }) {
-            self.pocketpc_import_options
-                .push_back((id.to_owned(), advice));
-            true
-        } else {
-            false
-        }
-    }
-
-    fn ui_pocketpc_import_options(&mut self, ctx: &egui::Context) -> bool {
-        if self.screen != Screen::Library || self.rename_draft.is_some() {
-            return false;
-        }
-        let Some((id, advice)) = self.pocketpc_import_options.front() else {
-            return false;
-        };
-        let Some(game) = self.library.get(id) else {
-            self.pocketpc_import_options.pop_front();
-            ctx.request_repaint();
-            return false;
-        };
-        self.deck_nav_repeat = None;
-        let id = id.clone();
-        let advice = *advice;
-        let name = game.display_name.clone();
-        type Draft = (
-            ScreenPref,
-            pocket_library::gpu_profile::GpuCompatibilityProfile,
-            Option<String>,
-        );
-        let draft_id = egui::Id::new(("pocketpc_compatibility", &id));
-        let (mut screen, mut profile, mut error) = ctx
-            .data(|data| data.get_temp::<Draft>(draft_id))
-            .unwrap_or((
-                game.settings.screen,
-                game.settings.gpu_compatibility_profile,
-                None,
-            ));
-        let mut open_settings = false;
-        let mut dismiss = false;
-        egui::CentralPanel::default().show(ctx, |_| {});
-        egui::Window::new("Compatibility")
-            .id(draft_id.with("window"))
-            .vscroll(true)
-            .collapsible(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                crate::controller_ui::page_scope(ui, "pocketpc_launch_options", |ui| {
-                    ui.set_max_width(480.0);
-                    ui.strong(name);
-                    ui.label(advice.message());
-                    egui::Grid::new("compatibility_display")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            compatibility_display(ui, advice.display, &mut screen);
-                            ui.end_row();
-                        });
-                    if advice.choose_gpu_profile {
-                        ui.label("OpenGL ES profile");
-                        crate::controller_ui::ComboBox::from_id_source("launch_gpu_profile")
-                            .selected_text(profile.label())
-                            .show_ui(ui, |ui| {
-                                for choice in
-                                    pocket_library::gpu_profile::GpuCompatibilityProfile::ALL
-                                {
-                                    crate::controller_ui::selectable_value(
-                                        ui,
-                                        &mut profile,
-                                        choice,
-                                        choice.label(),
-                                    );
-                                }
-                            });
-                    }
-                    if let Some(message) = &error {
-                        ui.colored_label(ui.visuals().error_fg_color, message);
-                    }
-                    dismiss = crate::controller_ui::button(ui, "Confirm").clicked();
-                    open_settings =
-                        crate::controller_ui::button(ui, "Save and open game settings").clicked();
-                });
-            });
-        if dismiss || open_settings {
-            let mut settings = game.settings.clone();
-            if settings.screen != screen || settings.gpu_compatibility_profile != profile {
-                settings.screen = screen;
-                settings.gpu_compatibility_profile = profile;
-                if let Err(reason) = self.library.update_settings(&id, settings.clone()) {
-                    error = Some(format!("Could not save compatibility settings. {reason}"));
-                    ctx.data_mut(|data| data.insert_temp(draft_id, (screen, profile, error)));
-                    return true;
-                }
-            }
-            if open_settings {
-                self.selected_game = Some(id.clone());
-                self.game_settings_draft = Some((id.clone(), settings, Some(advice.display)));
-                self.screen = Screen::GameSettings;
-            }
-            ctx.data_mut(|data| data.remove::<Draft>(draft_id));
-            self.pocketpc_import_options.pop_front();
-            ctx.request_repaint();
-        } else {
-            ctx.data_mut(|data| data.insert_temp(draft_id, (screen, profile, error)));
-        }
-        self.controller_ui.show(ctx);
-        true
-    }
-
-    fn ui_demo_import(&mut self, ctx: &egui::Context) {
-        let Some((id, name)) = self.demo_import.clone() else {
-            return;
-        };
-        let actions = std::mem::take(&mut self.deck_library_actions);
-        let mut split = actions.iter().any(|action| action == "South");
-        let mut keep = actions.iter().any(|action| action == "East");
-        crate::controller_ui::claim_modal_input(ctx);
-        egui::Window::new("Import demo card")
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label("Keep the original launcher or create a separate library entry for each game?");
-                ui.label("Separate games each have their own directory. Shared card resources are copied.");
-                keep |= crate::controller_ui::button(
-                    ui,
-                    crate::controller_labels::text(ctx, "Keep launcher ({East})"),
-                ).clicked();
-                split |= crate::controller_ui::button(
-                    ui,
-                    crate::controller_labels::text(ctx, "Separate games ({South})"),
-                ).clicked();
-            });
-        if keep {
-            self.demo_import = None;
-            self.rename_draft = Some((id, name, true));
-        } else if split {
-            self.demo_import = None;
-            self.library_busy = true;
-            self.status = "Separating demo card games…".into();
-            let profile = self.library.profile();
-            let root = self.library.root().to_path_buf();
-            let tx = self.events_tx.clone();
-            std::thread::spawn(move || {
-                let result = Library::open_with_profile(root, profile)
-                    .and_then(|mut library| library.split_demo_card(&id))
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(UiEvent::DemoSplitFinished(id, result));
-            });
-        }
-    }
-
-    fn queue_import_names(&mut self, entries: &[GameEntry]) {
-        self.import_names.extend(
-            entries
-                .iter()
-                .map(|entry| (entry.id.clone(), entry.display_name.clone())),
-        );
-        self.advance_import_name();
-    }
-
-    fn advance_import_name(&mut self) {
-        if self.rename_draft.is_none() {
-            self.rename_draft = self
-                .import_names
-                .pop_front()
-                .map(|(id, name)| (id, name, true));
-        }
-    }
-
-    fn ui_rename_game(&mut self, ctx: &egui::Context) {
-        self.advance_import_name();
-        let Some((id, mut name, first_frame)) = self.rename_draft.take() else {
-            return;
-        };
-        let mut save = false;
-        let mut cancel = false;
-        let mut open = true;
-        egui::Window::new("Application name")
-            .id(egui::Id::new("rename_game"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label("Application name");
-                let edit = crate::controller_ui::text_edit(ui, &mut name, "");
-                if first_frame {
-                    edit.request_focus();
-                }
-                let valid = !name.trim().is_empty();
-                ui.horizontal(|ui| {
-                    save = crate::controller_ui::add_enabled(ui, valid, egui::Button::new("Save"))
-                        .clicked();
-                    cancel = crate::controller_ui::button(ui, "Cancel").clicked();
-                });
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
-                    save = true;
-                }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    cancel = true;
-                }
-            });
-        if cancel
-            || !open
-            || (save
-                && self
-                    .library
-                    .get(&id)
-                    .is_some_and(|entry| entry.display_name == name.trim()))
-        {
-            self.advance_import_name();
-            ctx.request_repaint();
-            return;
-        }
-        if save {
-            match self.library.rename_game(&id, &name) {
-                Ok(()) => {
-                    self.status = format!("Renamed application to {}", name.trim());
-                    self.advance_import_name();
-                    ctx.request_repaint();
-                    return;
-                }
-                Err(error) => {
-                    self.status = format!("Rename failed: {error}");
-                }
-            }
-        }
-        self.rename_draft = Some((id, name, false));
-    }
-
     fn ui_game_details(&mut self, ui: &mut egui::Ui, game: &GameEntry) {
         let root = self.library.root().to_path_buf();
-        let analysis = self
-            .analysis_cache
-            .entry(game.id.clone())
-            .or_insert_with(|| {
-                let mut analysis = analyze_game(game, &root);
-                if !is_gizmondo_game(game, &root) {
-                    analysis.dependencies =
-                        pocket_core::dependencies::information(&game.launch_path(&root), &root);
-                }
-                analysis
-            })
-            .clone();
+        let analysis = self.cards.details(game, &root);
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_source("game_details")
@@ -3171,8 +2504,8 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 Screen::Library
             };
         } else if cancel_clicked {
-            self.grid_preview = false;
-            self.stylus_editor = None;
+            self.grid.preview = false;
+            self.stylus.editor = None;
             self.screen = if self.running_game.is_some() {
                 Screen::Run
             } else {
@@ -3197,43 +2530,44 @@ Self::ui_diagnostics_settings(ui,&mut draft);
             ui.separator();
             ui.heading("Controller");
             ui.label("Connect your controller by USB or pair it in the operating system's Bluetooth settings.");
-            if let Some(error) = &self.gamepad_error {
+            if let Some(error) = &self.pad.error {
                 ui.colored_label(
                     Color32::LIGHT_RED,
                     format!("Controller input unavailable: {error}"),
                 );
             }
-            if self.gamepad_devices.is_empty() {
+            if self.pad.devices.is_empty() {
                 ui.label("No controller detected.");
             } else {
-                let old = self.gamepad_selected;
+                let old = self.pad.selected;
                 crate::controller_ui::ComboBox::from_id_source("selected_controller")
                     .selected_text(
-                        self.gamepad_devices
+                        self.pad
+                            .devices
                             .iter()
                             .find(|(id, _)| Some(*id) == old)
                             .map(|(_, name)| name.as_str())
                             .unwrap_or("Controller"),
                     )
                     .show_ui(ui, |ui| {
-                        for (id, name) in &self.gamepad_devices {
+                        for (id, name) in &self.pad.devices {
                             crate::controller_ui::selectable_value(
                                 ui,
-                                &mut self.gamepad_selected,
+                                &mut self.pad.selected,
                                 Some(*id),
                                 name,
                             );
                         }
                     });
-                if old != self.gamepad_selected {
-                    if let Some(device) = self.gamepad_selected {
+                if old != self.pad.selected {
+                    if let Some(device) = self.pad.selected {
                         crate::controller_labels::activate(ui.ctx(), device);
                     }
                     self.bindings_visual.clear_live();
                     self.deck_nav_repeat = None;
-                    self.deck_menu_press = None;
-                    self.deck_view_press = None;
-                    let keys: Vec<_> = self.gamepad_held.keys().cloned().collect();
+                    self.pad.menu_press = None;
+                    self.pad.view_press = None;
+                    let keys: Vec<_> = self.pad.held.keys().cloned().collect();
                     for key in keys {
                         self.release_gamepad_control(&key);
                     }
@@ -3356,7 +2690,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 cancel_clicked = true;
             }
         });
-        if self.grid_launch_confirmation {
+        if self.grid.launch_confirmation {
             let mut open = true;
             let mut start = false;
             egui::Window::new("Configure Grid").open(&mut open).collapsible(false)
@@ -3367,17 +2701,17 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                             start = true;
                         }
                         if crate::controller_ui::button(ui, "Cancel").clicked() {
-                            self.grid_launch_confirmation = false;
+                            self.grid.launch_confirmation = false;
                         }
                     });
                 });
-            self.grid_launch_confirmation &= open;
+            self.grid.launch_confirmation &= open;
             if start {
-                self.grid_launch_confirmation = false;
+                self.grid.launch_confirmation = false;
                 match self.library.update_settings(&id, draft.clone()) {
                     Ok(()) => {
                         if let Some(game) = self.library.get(&id).cloned() {
-                            self.live_grid_launch_id = Some(game.id.clone());
+                            self.grid.launch_id = Some(game.id.clone());
                             self.spawn_run(&game);
                         }
                     }
@@ -3392,7 +2726,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         if save_clicked {
             self.save_game_options(id, draft, display);
         } else if cancel_clicked {
-            self.stylus_editor = None;
+            self.stylus.editor = None;
             self.screen = if self.running_game.is_some() {
                 Screen::Run
             } else {
@@ -3531,10 +2865,10 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                                 ControlsMode::Grid => {
                                     ui.horizontal(|ui| {
                                         if crate::controller_ui::button(ui, "Configure Grid").clicked() {
-                                            self.grid_launch_confirmation = true;
+                                            self.grid.launch_confirmation = true;
                                         }
                                         if crate::controller_ui::button(ui, "View Grid").clicked() {
-                                            self.grid_preview = true;
+                                            self.grid.preview = true;
                                         }
                                     });
                                 }
@@ -3543,7 +2877,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                                         let (width, height) = draft.screen.size();
                                         let portrait = (height > width) ^ draft.rotation.is_quarter_turn();
                                         self.controller_ui.stop_repeat();
-                                        self.stylus_editor = Some(StylusEditor::new(true, portrait));
+                                        self.stylus.editor = Some(StylusEditor::new(true, portrait));
                                     }
                                 }
                                 ControlsMode::Normal => {}
@@ -3726,8 +3060,8 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         draft: GameSettings,
         display: Option<DisplayChoices>,
     ) {
-        self.grid_preview = false;
-        self.stylus_editor = None;
+        self.grid.preview = false;
+        self.stylus.editor = None;
         if self.screen != Screen::Run {
             self.release_all_keys();
         }
@@ -3736,7 +3070,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
             self.game_settings_draft = Some((id, draft, display));
             return;
         }
-        self.screen_cache.remove(&id);
+        self.cards.invalidate_display(&id);
         self.status = "Application settings saved.".into();
         self.screen = if self.running_game.is_some() {
             Screen::Run
@@ -3771,9 +3105,9 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 ui.heading(&game.display_name);
                 let running = self.running_game.as_ref().is_some_and(|game| game.id == id);
                 let live = running
-                    && self.last_frame_snapshot.is_some()
+                    && self.presentation.snapshot.is_some()
                     && self.reconstruction.is_some()
-                    && !self.live_grid;
+                    && !self.grid.live;
                 self.shader_library
                     .choose(ui, &id, self.library.root(), &mut draft, live);
                 ui.add_space(10.0);
@@ -3995,331 +3329,6 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enabled));
     }
 
-    fn paint_stylus_pointer(&self, ui: &egui::Ui, rect: Rect) {
-        if self.direct_keyboard || self.running_is_gizmondo || !self.stylus_pointer.pointer {
-            return;
-        }
-        let (Some(frame), Some((x, y))) = (
-            self.last_frame_snapshot.as_ref(),
-            self.stylus_pointer.position(),
-        ) else {
-            return;
-        };
-        let (x, y) = (f32::from(x), f32::from(y));
-        let (w, h) = (frame.width as f32, frame.height as f32);
-        let (u, v) = match rotation_turns(self.game_rotation) {
-            1 => ((h - 1.0 - y) / h, x / w),
-            2 => ((w - 1.0 - x) / w, (h - 1.0 - y) / h),
-            3 => (y / h, (w - 1.0 - x) / w),
-            _ => (x / w, y / h),
-        };
-        let point = rect.min + Vec2::new(u * rect.width(), v * rect.height());
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        for (width, color) in [(4.0, Color32::BLACK), (2.0, Color32::WHITE)] {
-            painter.line_segment(
-                [point - Vec2::new(7.0, 0.0), point + Vec2::new(7.0, 0.0)],
-                egui::Stroke::new(width, color),
-            );
-            painter.line_segment(
-                [point - Vec2::new(0.0, 7.0), point + Vec2::new(0.0, 7.0)],
-                egui::Stroke::new(width, color),
-            );
-        }
-    }
-
-    fn paint_guest_frame(&mut self, ui: &egui::Ui, rect: Rect) {
-        if !rect.intersect(ui.clip_rect()).is_positive() {
-            let mut capture = self.screenshot.lock().unwrap_or_else(|e| e.into_inner());
-            if capture.pending.take().is_some() {
-                capture.busy = false;
-                capture.completed = Some(Err("game screen is not visible".into()));
-            }
-            return;
-        }
-        if let Some(renderer) = self.reconstruction.as_ref() {
-            let renderer = std::sync::Arc::clone(renderer);
-            let frame_stats = self.frame_stats.clone();
-            let filter = self.upscale_filter.gpu_filter();
-            let capture = std::sync::Arc::clone(&self.screenshot);
-            let recording = self.recording.clone();
-            let video_size = self
-                .last_frame_snapshot
-                .as_ref()
-                .map(|f| (f.width, f.height))
-                .unwrap_or((1, 1));
-            let video_turns = rotation_turns(self.game_rotation);
-            let ctx = ui.ctx().clone();
-            let transform = rotation_transform(self.game_rotation);
-            let original = self
-                .shader_library
-                .tuner
-                .as_ref()
-                .filter(|t| !t.is_material())
-                .map_or(self.shader_library.bypass, |t| t.original);
-            ui.painter().add(egui::PaintCallback {
-                rect,
-                callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
-                    move |info, painter| {
-                        let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
-                        renderer.paint_image(painter.gl(), transform, filter, original);
-                        if let Some(image_id) = renderer.drawn_image_id() {
-                            frame_stats.record_frame(image_id);
-                        }
-                        drop(renderer);
-                        crate::screenshot::capture(
-                            painter.gl(),
-                            egui::PaintCallbackInfo {
-                                viewport: info.viewport,
-                                clip_rect: info.clip_rect,
-                                pixels_per_point: info.pixels_per_point,
-                                screen_size_px: info.screen_size_px,
-                            },
-                            &capture,
-                            &ctx,
-                        );
-                        crate::recording::capture(
-                            painter.gl(),
-                            info,
-                            &recording,
-                            video_size,
-                            video_turns,
-                        );
-                    },
-                )),
-            });
-            self.paint_stylus_pointer(ui, rect);
-            self.paint_recording_indicator(ui, rect);
-            self.paint_rate_indicators(ui, rect);
-            self.ui_system_media(ui.ctx(), rect);
-            return;
-        }
-        if let Some(tex) = self.last_frame_texture.as_ref() {
-            let uv = rotation_uv(self.game_rotation);
-            let mut mesh = Mesh::with_texture(tex.id());
-            for (pos, uv) in [
-                (rect.left_top(), uv[0]),
-                (rect.right_top(), uv[1]),
-                (rect.left_bottom(), uv[2]),
-                (rect.right_bottom(), uv[3]),
-            ] {
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos,
-                    uv,
-                    color: Color32::WHITE,
-                });
-            }
-            mesh.indices.extend_from_slice(&[0, 1, 2, 2, 1, 3]);
-            ui.painter().add(egui::Shape::mesh(mesh));
-            {
-                let frame_stats = self.frame_stats.clone();
-                let image_id = self.uploaded_image_id;
-                let capture = std::sync::Arc::clone(&self.screenshot);
-                let recording = self.recording.clone();
-                let video_size = self
-                    .last_frame_snapshot
-                    .as_ref()
-                    .map(|f| (f.width, f.height))
-                    .unwrap_or((1, 1));
-                let video_turns = rotation_turns(self.game_rotation);
-                let ctx = ui.ctx().clone();
-                ui.painter().add(egui::PaintCallback {
-                    rect,
-                    callback: std::sync::Arc::new(eframe::egui_glow::CallbackFn::new(
-                        move |info, painter| {
-                            if let Some(image_id) = image_id {
-                                frame_stats.record_frame(image_id);
-                            }
-                            crate::screenshot::capture(
-                                painter.gl(),
-                                egui::PaintCallbackInfo {
-                                    viewport: info.viewport,
-                                    clip_rect: info.clip_rect,
-                                    pixels_per_point: info.pixels_per_point,
-                                    screen_size_px: info.screen_size_px,
-                                },
-                                &capture,
-                                &ctx,
-                            );
-                            crate::recording::capture(
-                                painter.gl(),
-                                info,
-                                &recording,
-                                video_size,
-                                video_turns,
-                            );
-                        },
-                    )),
-                });
-            }
-        }
-        self.paint_stylus_pointer(ui, rect);
-        self.paint_recording_indicator(ui, rect);
-        self.paint_rate_indicators(ui, rect);
-        self.ui_system_media(ui.ctx(), rect);
-    }
-
-    /// Host overlay: use the actual displayed image bounds, including rotation
-    /// and internal GLES resolution. Captures above keep the original image.
-    fn paint_rate_indicators(&mut self, ui: &egui::Ui, rect: Rect) {
-        let config = self.library.config();
-        if config.show_cpu_gpu && self.running_game.is_some() {
-            let usage = self
-                .host_usage
-                .get_or_insert_with(crate::host_usage::Monitor::start);
-            Self::paint_rate_badge(ui, rect, usage.label(), egui::Align::LEFT);
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
-        } else {
-            self.host_usage = None;
-        }
-        if config.show_ips {
-            let Some(frame) = &self.last_frame_snapshot else {
-                return;
-            };
-            let now = Instant::now();
-            let interval = Duration::from_secs(1);
-            if self
-                .rate_badge
-                .as_ref()
-                .is_none_or(|(sampled_at, _)| now.duration_since(*sampled_at) >= interval)
-            {
-                let ips = frame.presentation_stats.ips().unwrap_or(0.0);
-                let fps = config.show_fps.then(|| self.frame_stats.current_fps());
-                let text = match fps {
-                    Some(fps) => format!("{fps:.0} FPS / {ips:.0} IPS"),
-                    None => format!("{ips:.0} IPS"),
-                };
-                self.rate_badge = Some((now, text));
-            }
-            if let Some((sampled_at, text)) = &self.rate_badge {
-                Self::paint_rate_badge(ui, rect, text.clone(), egui::Align::RIGHT);
-                ui.ctx()
-                    .request_repaint_after(interval - now.duration_since(*sampled_at));
-            }
-        } else if config.show_fps {
-            Self::paint_rate_badge(
-                ui,
-                rect,
-                format!("{:.1} FPS", self.frame_stats.current_fps()),
-                egui::Align::RIGHT,
-            );
-        }
-    }
-
-    fn paint_rate_badge(ui: &egui::Ui, rect: Rect, text: String, align: egui::Align) {
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        let galley = painter.layout_no_wrap(
-            text,
-            egui::FontId::proportional(13.0),
-            Color32::from_white_alpha(220),
-        );
-        let size = galley.size() + Vec2::new(10.0, 6.0);
-        let origin = align
-            .align_size_within_range(size.x, rect.shrink(6.0).x_range())
-            .min;
-        let origin = egui::pos2(origin, rect.top() + 6.0);
-        let badge = Rect::from_min_size(origin, size);
-        painter.rect_filled(badge, 3.0, Color32::from_black_alpha(115));
-        painter.galley(badge.min + Vec2::new(5.0, 3.0), galley, Color32::WHITE);
-    }
-
-    // Painted after the framebuffer capture callbacks: visible locally only.
-    fn paint_recording_indicator(&self, ui: &egui::Ui, rect: Rect) {
-        if !self
-            .recording
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .active()
-        {
-            return;
-        }
-        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        let offset = if self.library.config().show_cpu_gpu {
-            3.0 * ui.fonts(|f| f.row_height(&egui::FontId::proportional(13.0))) + 6.0
-        } else {
-            0.0
-        };
-        let origin = rect.left_top() + Vec2::new(14.0, 14.0 + offset);
-        if ui.ctx().input(|i| i.time).rem_euclid(1.0) < 0.5 {
-            painter.circle_filled(origin, 5.0, Color32::from_rgb(255, 45, 45));
-        }
-        let text = origin + Vec2::new(12.0, 0.0);
-        let font = egui::FontId::proportional(15.0);
-        painter.text(
-            text + Vec2::new(1.0, 1.0),
-            egui::Align2::LEFT_CENTER,
-            "REC",
-            font.clone(),
-            Color32::BLACK,
-        );
-        painter.text(
-            text,
-            egui::Align2::LEFT_CENTER,
-            "REC",
-            font,
-            Color32::from_rgb(255, 70, 70),
-        );
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
-    }
-
-    fn paint_game_loading(&mut self, ui: &egui::Ui, screen: Rect) {
-        if self.running_game.is_none() || !screen.is_positive() {
-            return;
-        }
-        let painter = ui
-            .painter()
-            .with_clip_rect(screen.intersect(ui.clip_rect()));
-        painter.rect_filled(screen, 0.0, Color32::BLACK);
-        let logo = self.loading_logo.get_or_insert_with(|| {
-            let image = image::load_from_memory(include_bytes!("../assets/pockethle_logo.png"))
-                .expect("embedded PocketHLE-Reborn logo is valid")
-                .into_rgba8();
-            let size = [image.width() as usize, image.height() as usize];
-            ui.ctx().load_texture(
-                "game_loading_logo",
-                egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
-                egui::TextureOptions::LINEAR,
-            )
-        });
-        let size = (screen.width().min(screen.height()) * 0.22).min(44.0);
-        let caption = painter.layout_no_wrap(
-            "Loading...".into(),
-            egui::FontId::proportional(12.0),
-            Color32::from_gray(180),
-        );
-        let gap = 8.0;
-        let top = screen.center().y - (size + gap + caption.size().y) * 0.5;
-        let logo_rect = Rect::from_center_size(
-            Pos2::new(screen.center().x, top + size * 0.5),
-            Vec2::splat(size),
-        );
-        painter.image(
-            logo.id(),
-            logo_rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        painter.galley(
-            Pos2::new(
-                screen.center().x - caption.size().x * 0.5,
-                logo_rect.bottom() + gap,
-            ),
-            caption,
-            Color32::from_gray(180),
-        );
-    }
-
-    fn gizmondo_presentation_size(&self, frame: &FrameSnapshot) -> [u32; 2] {
-        let mut size = pocket_core::winceapi::gles::gizmondo_presentation_size(
-            self.running_gizmondo_presentation_policy,
-            [frame.width, frame.height],
-            [frame.texture_width, frame.texture_height],
-        );
-        if self.game_rotation.is_quarter_turn() {
-            size.swap(0, 1);
-        }
-        size
-    }
-
     fn ui_game_only(&mut self, ui: &mut egui::Ui, fullscreen: bool) {
         let bounds = ui.available_rect_before_wrap();
         if self.direct_keyboard {
@@ -4332,7 +3341,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 self.ui_pocketpc_host_actions(ui);
             });
         }
-        let Some(frame) = self.last_frame_snapshot.as_ref() else {
+        let Some(frame) = self.presentation.snapshot.as_ref() else {
             self.paint_game_loading(ui, ui.available_rect_before_wrap());
             return;
         };
@@ -4345,10 +3354,10 @@ Self::ui_diagnostics_settings(ui,&mut draft);
             [frame.texture_width, frame.texture_height]
         };
         let mut available = ui.available_rect_before_wrap();
-        if self.live_grid {
+        if self.grid.live {
             available.max.y -= crate::fullscreen_layout::LIVE_GRID_CONTROLS_HEIGHT;
         }
-        self.stylus_touch = [0.0; 4];
+        self.stylus.touch = [0.0; 4];
         let dpi = ui.ctx().pixels_per_point();
         let physical = [
             (available.width() * dpi).floor() as u32,
@@ -4376,7 +3385,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         if self.direct_keyboard && self.shader_library.tuner.is_some() {
             self.ui_tune_shader(ui, bounds, rect);
         }
-        if self.live_grid {
+        if self.grid.live {
             self.ui_live_grid(ui, rect, available.bottom());
         }
         if self.running_windows_ce {
@@ -4425,7 +3434,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
     /// Host presentation only: fixed controls, native pixels and the existing inverse input transform.
     fn ui_pocketpc(&mut self, ui: &mut egui::Ui) {
         let mut bounds = ui.available_rect_before_wrap();
-        if self.live_grid {
+        if self.grid.live {
             bounds.max.y -= crate::fullscreen_layout::LIVE_GRID_CONTROLS_HEIGHT;
         }
         ui.painter()
@@ -4437,13 +3446,13 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         if self.shader_library.tuner.is_none() {
             self.ui_pocketpc_controls(ui, bounds, side, top);
         } else {
-            self.stylus_touch = [0.0; 4];
+            self.stylus.touch = [0.0; 4];
         }
         let room = Rect::from_min_max(
             Pos2::new(bounds.left() + side + 2.0 * gap, top),
             Pos2::new(bounds.right() - side - 2.0 * gap, bounds.bottom() - gap),
         );
-        if let Some(frame) = self.last_frame_snapshot.as_ref() {
+        if let Some(frame) = self.presentation.snapshot.as_ref() {
             let guest = Vec2::new(frame.width as f32, frame.height as f32);
             let panel = Self::pocketpc_panel_size(frame, self.game_rotation);
             let dpi = ui.ctx().pixels_per_point();
@@ -4472,7 +3481,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
             if self.shader_library.tuner.is_some() {
                 self.ui_tune_shader(ui, bounds, rect);
             }
-            if self.live_grid {
+            if self.grid.live {
                 self.ui_live_grid(ui, rect, bounds.bottom());
             }
         } else {
@@ -4563,7 +3572,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
                 }
             }
         }
-        self.stylus_touch = [
+        self.stylus.touch = [
             (-offset.y).max(0.0),
             offset.y.max(0.0),
             (-offset.x).max(0.0),
@@ -4615,7 +3624,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         } else {
             response.on_hover_text(format!("{} — {keys}", guest.label()))
         };
-        let now_pressed = !(self.live_grid && self.stylus_editor.is_some())
+        let now_pressed = !(self.grid.live && self.stylus.editor.is_some())
             && pointer_held_in(ui.ctx(), &response.rect.intersect(ui.clip_rect()));
         self.update_pointer_button(vk, now_pressed);
     }
@@ -4624,11 +3633,13 @@ Self::ui_diagnostics_settings(ui,&mut draft);
     fn ui_gizmondo(&mut self, ui: &mut egui::Ui) {
         let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
         let native = self
-            .last_frame_snapshot
+            .presentation
+            .snapshot
             .as_ref()
             .map_or([320, 240], |f| self.gizmondo_presentation_size(f));
         let guest = self
-            .last_frame_snapshot
+            .presentation
+            .snapshot
             .as_ref()
             .map_or(Vec2::new(320., 240.), |f| {
                 Vec2::new(f.width as f32, f.height as f32)
@@ -4660,7 +3671,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         );
         let screen = rect(layout.screen);
         ui.painter().rect_filled(screen, 0., Color32::BLACK);
-        if self.last_frame_texture.is_some() {
+        if self.presentation.texture.is_some() {
             self.paint_guest_frame(ui, screen);
             self.handle_pointer(ui.ctx(), &screen, guest);
         } else {
@@ -4866,269 +3877,6 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         });
     }
 
-    fn release_pointer_buttons(&mut self) {
-        if let Some((x, y)) = self.pointer_down_at.take() {
-            self.send_input(InputEvent::PointerUp { x, y });
-        }
-        if let Some((x, y)) = self.right_pointer_down_at.take() {
-            self.send_input(InputEvent::MouseMessage {
-                message: 0x205,
-                x,
-                y,
-                data: 0,
-            });
-        }
-    }
-
-    fn handle_pointer(&mut self, ctx: &egui::Context, rect: &Rect, size: Vec2) {
-        self.handle_pointer_clipped(ctx, rect, size, *rect);
-    }
-
-    fn handle_pointer_clipped(&mut self, ctx: &egui::Context, rect: &Rect, size: Vec2, clip: Rect) {
-        if self.live_grid && self.stylus_editor.is_some() {
-            return;
-        }
-        let events = ctx.input(|input| input.events.clone());
-        let focused = ctx.input(|input| input.viewport().focused.unwrap_or(true));
-        let rotation = self.game_rotation;
-        let strokes = crate::desktop_pointer::gestures(
-            &events,
-            &mut self.pointer_down_at,
-            &mut self.right_pointer_down_at,
-            rect.intersect(clip),
-            focused,
-            |pos| rotated_pointer_to_game(pos - rect.min, rect.size(), size, rotation),
-        );
-        for stroke in strokes {
-            let event = match stroke {
-                crate::desktop_pointer::Stroke::Down(x, y) => {
-                    // The guest cancels its emulated stroke on physical Down.
-                    // Rearm a held stick after even a same-frame touch tap.
-                    self.cancel_grid();
-                    self.stylus_pointer.cancel_click();
-                    self.stylus_last = (0, 0);
-                    InputEvent::PointerDown { x, y }
-                }
-                crate::desktop_pointer::Stroke::Move(x, y) => InputEvent::PointerMove { x, y },
-                crate::desktop_pointer::Stroke::Up(x, y) => InputEvent::PointerUp { x, y },
-                crate::desktop_pointer::Stroke::RightDown(x, y) => {
-                    self.cancel_grid();
-                    self.stylus_pointer.cancel_click();
-                    InputEvent::MouseMessage {
-                        message: 0x204,
-                        x,
-                        y,
-                        data: 0,
-                    }
-                }
-                crate::desktop_pointer::Stroke::RightUp(x, y) => InputEvent::MouseMessage {
-                    message: 0x205,
-                    x,
-                    y,
-                    data: 0,
-                },
-            };
-            self.send_input(event);
-        }
-        if self.running_windows_ce && focused {
-            let region = rect.intersect(clip);
-            let pos = ctx.input(|i| i.pointer.hover_pos());
-            if let Some(pos) = pos.filter(|p| region.contains(*p)) {
-                let (x, y) = rotated_pointer_to_game(pos - rect.min, rect.size(), size, rotation);
-                if self.pointer_down_at.is_none()
-                    && self.right_pointer_down_at.is_none()
-                    && events
-                        .iter()
-                        .any(|e| matches!(e, egui::Event::PointerMoved(_)))
-                {
-                    self.send_input(InputEvent::MouseMessage {
-                        message: 0x0200,
-                        x,
-                        y,
-                        data: 0,
-                    });
-                }
-                for event in events {
-                    if let egui::Event::MouseWheel { unit, delta, .. } = event {
-                        let scale = match unit {
-                            egui::MouseWheelUnit::Point => 3.0,
-                            egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => 120.0,
-                        };
-                        let data = (delta.y * scale).round() as i16;
-                        if data != 0 {
-                            self.send_input(InputEvent::MouseMessage {
-                                message: 0x20a,
-                                x,
-                                y,
-                                data,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn persist_rotation(&mut self, rotation: RotationPref) {
-        self.cancel_grid();
-        if !self.running_is_gizmondo {
-            self.send_input(InputEvent::KeyboardRotation {
-                turns: rotation_turns(rotation),
-            });
-        }
-
-        let Some(id) = self.running_game.as_ref().map(|game| game.id.clone()) else {
-            return;
-        };
-        let Some(mut settings) = self.library.get(&id).map(|g| g.settings.clone()) else {
-            return;
-        };
-        settings.rotation = rotation;
-        if let Err(e) = self.library.update_settings(&id, settings) {
-            self.status = format!("Could not save rotation: {e}");
-        } else if let Some((game, draft, _)) = &mut self.game_settings_draft {
-            if game == &id {
-                draft.rotation = rotation;
-            }
-        }
-    }
-
-    fn stylus_button(&mut self, down: bool) {
-        if self.screen != Screen::Run
-            || self.direct_keyboard
-            || self.running_is_gizmondo
-            || self
-                .last_frame_snapshot
-                .as_ref()
-                .is_some_and(|f| f.text_input)
-        {
-            return;
-        }
-        if self
-            .stylus_pointer
-            .button(down, self.stylus_clock.elapsed().as_millis() as u64)
-        {
-            self.send_input(InputEvent::StylusAim { x: 0, y: 0 });
-            self.stylus_last = (0, 0);
-            let mode = if self.stylus_pointer.pointer {
-                "Pointer"
-            } else {
-                "Stick"
-            };
-            self.control_notice = Some((
-                format!("Stylus mode: {mode}"),
-                Instant::now() + Duration::from_secs(3),
-            ));
-        }
-    }
-
-    fn update_stylus_input(&mut self, ctx: &egui::Context) {
-        if self.direct_keyboard {
-            return;
-        }
-        let mut strengths = self.stylus_touch;
-        let config = &self.library.config().stylus_stick;
-        for i in 0..4 {
-            if config.keyboard[i].iter().any(|name| {
-                self.stylus_keyboard
-                    .iter()
-                    .any(|k| pocket_library::keybindings::keys_match(k, name))
-            }) {
-                strengths[i] = 1.0;
-            }
-            for ((_, name), value) in &self.stylus_gamepad {
-                if pocket_library::stylus::controller_direction(name) == Some(i) {
-                    strengths[i] = strengths[i].max(*value);
-                }
-            }
-        }
-
-        let active = self.screen == Screen::Run
-            && !self.running_is_gizmondo
-            && self.running_game.is_some()
-            && ctx.input(|i| i.viewport().focused.unwrap_or(true))
-            && !self
-                .last_frame_snapshot
-                .as_ref()
-                .is_some_and(|f| f.text_input);
-        if !active {
-            self.stylus_keyboard.clear();
-            self.stylus_gamepad.clear();
-            self.stylus_touch = [0.0; 4];
-        }
-        // Touch temporarily owns the stylus, but does not release held
-        // controller axes. SDL may not send another event for an unchanged
-        // stick position when the finger lifts.
-        let vector = if active
-            && self.pointer_down_at.is_none()
-            && self.right_pointer_down_at.is_none()
-            && !self.stylus_grid_router.active()
-            && !self.center_tap.borrow().active()
-        {
-            self.last_frame_snapshot.as_ref().map_or((0, 0), |frame| {
-                config.velocity_for_size(
-                    strengths,
-                    rotation_turns(self.game_rotation),
-                    frame.width,
-                    frame.height,
-                )
-            })
-        } else {
-            (0, 0)
-        };
-        let now = Instant::now();
-        let dt = now.duration_since(self.stylus_tick).as_secs_f32();
-        self.stylus_tick = now;
-        if let Some(frame) = self.last_frame_snapshot.as_ref() {
-            self.stylus_pointer
-                .advance(vector, dt, (frame.width, frame.height));
-        }
-        if !active {
-            self.stylus_pointer.cancel_click();
-        }
-        if let Some((x, y)) = self
-            .stylus_pointer
-            .take_tap(self.stylus_clock.elapsed().as_millis() as u64)
-        {
-            if active
-                && self.pointer_down_at.is_none()
-                && self.right_pointer_down_at.is_none()
-                && !self.stylus_grid_router.active()
-                && !self.center_tap.borrow().active()
-            {
-                if self
-                    .center_tap
-                    .borrow_mut()
-                    .press_at(self.input_gesture_clock.elapsed().as_millis() as u64, x, y)
-                    .is_some()
-                {
-                    self.dispatch_input(InputEvent::StylusAim { x: 0, y: 0 });
-                    self.dispatch_input(InputEvent::PointerDown { x, y });
-                }
-            }
-        }
-        let animate = self.stylus_pointer.needs_tick(vector);
-        let vector = if self.stylus_pointer.pointer {
-            (0, 0)
-        } else {
-            vector
-        };
-        if active && animate {
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
-        self.recording
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .aim(vector.0 as i32, vector.1 as i32);
-        if vector != self.stylus_last {
-            self.send_input(InputEvent::StylusAim {
-                x: vector.0,
-                y: vector.1,
-            });
-            self.stylus_last = vector;
-        }
-    }
-
     fn media_command(&self, command: SystemMediaCommand) {
         if let Some(tx) = &self.input_tx {
             let _ = tx.send(InputCommand::SystemMedia(command));
@@ -5197,7 +3945,7 @@ Self::ui_diagnostics_settings(ui,&mut draft);
     }
 
     fn cycle_rotation(&mut self, ctx: &egui::Context) {
-        if self.last_frame_snapshot.is_none() {
+        if self.presentation.snapshot.is_none() {
             return;
         }
         self.release_all_keys();
@@ -5226,317 +3974,6 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         }
     }
 
-    fn spawn_backup_dialog(&mut self, restore: bool) {
-        if self.library_busy
-            || self.running_game.is_some()
-            || self.pending_run.is_some()
-            || self.config_draft.is_some()
-            || self.game_settings_draft.is_some()
-            || self.rename_draft.is_some()
-            || self.pending_import.is_some()
-        {
-            return;
-        }
-        self.library_busy = true;
-        self.status = if restore {
-            "Choose a PocketHLE-Reborn backup…"
-        } else {
-            "Saving library backup…"
-        }
-        .into();
-        let purpose = if restore {
-            crate::file_dialog::Purpose::RestoreBackup
-        } else {
-            crate::file_dialog::Purpose::SaveBackup
-        };
-        self.open_file_dialog(purpose, None, pocket_library::backup::suggested_filename());
-    }
-
-    fn open_file_dialog(
-        &mut self,
-        purpose: crate::file_dialog::Purpose,
-        directory: Option<std::path::PathBuf>,
-        filename: String,
-    ) {
-        self.controller_ui.stop_repeat();
-        self.deck_nav_repeat = None;
-        self.deck_library_actions.clear();
-        self.file_dialog = Some(crate::file_dialog::FileDialog::new(
-            purpose, directory, filename,
-        ));
-    }
-
-    fn ui_file_dialog(&mut self, ctx: &egui::Context) {
-        let keyboard_open = self.controller_ui.keyboard_open();
-        if keyboard_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.controller_ui.back(ctx);
-        }
-        let outcome = self
-            .file_dialog
-            .as_mut()
-            .and_then(|dialog| dialog.show(ctx, keyboard_open));
-        self.controller_ui.show(ctx);
-        let Some(outcome) = outcome else {
-            return;
-        };
-        ctx.request_repaint();
-        self.file_dialog = None;
-        if keyboard_open {
-            self.controller_ui.back(ctx);
-        }
-        self.controller_ui.stop_repeat();
-        use crate::file_dialog::{Outcome, Purpose};
-        match outcome {
-            #[cfg(feature = "unicorn")]
-            Outcome::Selected(purpose @ (Purpose::SyncImport | Purpose::SyncExport), path) => {
-                use pocket_core::activesync::Command;
-                let Some(profile) = self.sync_dialog_profile.take() else {
-                    return;
-                };
-                if !self.snapshot_in_progress() {
-                    let cmd = match purpose {
-                        Purpose::SyncImport => Command::Import(path),
-                        Purpose::SyncExport => Command::Export(path),
-                        _ => unreachable!(),
-                    };
-                    self.status = self.runner.dock.update_for_profile(&profile, cmd);
-                }
-            }
-            #[cfg(feature = "unicorn")]
-            Outcome::Cancelled(
-                Purpose::SyncImport
-                | Purpose::SyncExport
-                | Purpose::SendSource
-                | Purpose::ReceiveSource
-                | Purpose::SendFolder
-                | Purpose::ReceiveFolder,
-            ) => {
-                self.sync_dialog_profile = None;
-                self.sync_source = None;
-            }
-            #[cfg(feature = "unicorn")]
-            Outcome::Selected(purpose @ (Purpose::SendSource | Purpose::ReceiveSource), path) => {
-                let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                else {
-                    return;
-                };
-                if name.contains(['\\', ':']) {
-                    return;
-                }
-                self.sync_source = Some(path);
-                if purpose == Purpose::SendSource {
-                    self.file_dialog = Some(crate::file_dialog::FileDialog::device(
-                        Purpose::SendFolder,
-                        self.runner.dock.clone(),
-                        name,
-                    ));
-                } else {
-                    self.open_file_dialog(Purpose::ReceiveFolder, None, name);
-                }
-            }
-            #[cfg(feature = "unicorn")]
-            Outcome::Selected(purpose @ (Purpose::SendFolder | Purpose::ReceiveFolder), folder) => {
-                use pocket_core::activesync::Command;
-                let (Some(source), Some(profile)) =
-                    (self.sync_source.take(), self.sync_dialog_profile.take())
-                else {
-                    return;
-                };
-                let Some(name) = source.file_name() else {
-                    return;
-                };
-                let dest = folder.join(name);
-                let guest = |p: std::path::PathBuf| p.to_string_lossy().replace('/', r"\");
-                let cmd = if purpose == Purpose::SendFolder {
-                    Command::Send(source, guest(dest))
-                } else {
-                    Command::Receive(dest, guest(source))
-                };
-                if !self.snapshot_in_progress() {
-                    self.status = self.runner.dock.update_for_profile(&profile, cmd);
-                }
-            }
-            Outcome::Cancelled(
-                Purpose::ExportTexture
-                | Purpose::ExportCapture
-                | Purpose::ImportCapture
-                | Purpose::ImportTexture,
-            ) => {}
-            Outcome::Selected(
-                purpose @ (Purpose::ExportTexture
-                | Purpose::ExportCapture
-                | Purpose::ImportCapture
-                | Purpose::ImportTexture),
-                path,
-            ) => {
-                self.shader_library
-                    .inspector
-                    .texture_file(purpose, path, self.input_tx.as_ref());
-            }
-            Outcome::Cancelled(Purpose::ExportShader) => self.shader_library.exporting = None,
-            Outcome::Selected(Purpose::ExportShader, path) => {
-                let message = self
-                    .shader_library
-                    .export(self.library.root(), &path)
-                    .map(|_| format!("Exported {}", path.display()))
-                    .unwrap_or_else(|e| format!("Export failed: {e}"));
-                self.control_notice = Some((message, Instant::now() + Duration::from_secs(5)));
-            }
-            Outcome::Cancelled(Purpose::ImportShader) => {}
-            Outcome::Cancelled(_) => {
-                self.library_busy = false;
-                self.data_game = None;
-                self.status = "File selection cancelled.".into();
-            }
-            Outcome::Selected(Purpose::AddData, path) => {
-                if let Some(id) = self.data_game.take() {
-                    let game = self.library.get(&id);
-                    self.add_data = Some(DataPrompt::Destination {
-                        windows_ce: game.is_some_and(GameEntry::is_windows_ce),
-                        gizmondo_shell: game.is_some_and(GameEntry::is_gizmondo_shell),
-                        gizmondo: game.is_some_and(|game| {
-                            pocket_library::is_gizmondo_game(game, self.library.root())
-                        }),
-                        id,
-                        path,
-                    });
-                }
-            }
-            Outcome::Selected(Purpose::GtshellSms, path) => {
-                if let Some((game, _)) = &self.gtshell_startup {
-                    self.gtshell_data_importing = true;
-                    self.gtshell_data_notice = Some("Importing…".into());
-                    let root = self.library.root().to_path_buf();
-                    let game = game.clone();
-                    let tx = self.events_tx.clone();
-                    std::thread::spawn(move || {
-                        let result = pocket_session::gizmondo_profile::user_data::import_sms_file(
-                            &game, &root, &path,
-                        )
-                        .map_err(|error| format!("{error:#}"));
-                        let _ = tx.send(UiEvent::GtshellDataImported(result));
-                    });
-                }
-            }
-            Outcome::Selected(Purpose::GtshellCard, path) => {
-                self.gtshell_card_import = Some(path);
-            }
-            Outcome::Selected(Purpose::ImportShader, path) => {
-                let message = self.shader_library.import(self.library.root(), &path);
-                self.control_notice = Some((message, Instant::now() + Duration::from_secs(5)));
-            }
-            Outcome::Selected(Purpose::Import, path) => self.import_selected_file(path),
-            Outcome::Selected(Purpose::RestoreBackup, path) => {
-                self.restore_archive = Some(path);
-                self.status = "Choose a restore mode.".into();
-            }
-            Outcome::Selected(Purpose::SaveBackup, path) => {
-                self.status = "Saving library backup…".into();
-                let root = self.library.root().to_path_buf();
-                let tx = self.events_tx.clone();
-                std::thread::spawn(move || {
-                    let result = pocket_library::backup::save(&root, &path)
-                        .map(|()| format!("Backup saved: {}", path.display()))
-                        .map_err(|e| format!("{e:#}"));
-                    let _ = tx.send(UiEvent::BackupFinished(result));
-                });
-            }
-        }
-    }
-
-    fn ui_restore_backup(&mut self, ctx: &egui::Context) {
-        use pocket_library::backup::RestoreMode;
-        let mut chosen = None;
-        let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        egui::Window::new("Restore library backup")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                crate::controller_ui::page_scope(ui, "restore_backup", |ui| {
-                    ui.label("Choose how to restore files already present in the library.");
-                    ui.label("Replace removes existing files absent from the backup.");
-                    for (label, mode) in [
-                        ("Merge (no overwrite)", RestoreMode::MergeNoOverwrite),
-                        ("Merge (overwrite)", RestoreMode::MergeOverwrite),
-                        ("Replace", RestoreMode::Replace),
-                    ] {
-                        if crate::controller_ui::button(ui, label).clicked() {
-                            chosen = Some(mode);
-                        }
-                    }
-                    if crate::controller_ui::button(ui, "Cancel").clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-        if cancel {
-            self.restore_archive = None;
-            self.library_busy = false;
-            self.status = "Restore cancelled.".into();
-        } else if let Some(mode) = chosen {
-            let archive = self.restore_archive.take().unwrap();
-            let root = self.library.root().to_path_buf();
-            let tx = self.events_tx.clone();
-            self.status = "Validating and restoring backup…".into();
-            std::thread::spawn(move || {
-                let result = crate::with_suspended_library_log(&root, || {
-                    pocket_library::backup::restore(&root, &archive, mode)
-                })
-                .map(|()| "Library restored.".into())
-                .map_err(|e| format!("{e:#}"));
-                let _ = tx.send(UiEvent::BackupFinished(result));
-            });
-        }
-    }
-
-    fn spawn_import_dialog(&mut self) {
-        if self.library_busy || self.demo_import.is_some() || self.colors_startup_prompt.is_some() {
-            return;
-        }
-        self.library_busy = true;
-        let directory = self.library.config().last_import_dir.clone();
-        self.open_file_dialog(
-            crate::file_dialog::Purpose::Import,
-            directory,
-            String::new(),
-        );
-        self.status = "Choose an application or installer to import…".into();
-    }
-
-    fn import_selected_file(&mut self, path: std::path::PathBuf) {
-        let profile = self.library.profile();
-        let library_root = self.library.root().to_path_buf();
-        let tx = self.events_tx.clone();
-        std::thread::spawn(move || {
-            let result = (|| -> Result<Option<ImportedGames>, String> {
-                let mut lib = Library::open_with_profile(&library_root, profile)
-                    .map_err(|e| e.to_string())?;
-                let parent = path
-                    .parent()
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or(library_root.clone());
-                lib.config_mut().last_import_dir = Some(parent);
-                lib.save_config().map_err(|e| e.to_string())?;
-                let pending = lib.prepare_import(&path).map_err(|e| e.to_string())?;
-                if !matches!(pending.next_review(), pocket_library::ImportReview::Ready)
-                    || pending.entries().iter().any(GameEntry::is_gizmondo_shell)
-                {
-                    tx.send(UiEvent::ImportPrepared(pending))
-                        .map_err(|e| e.to_string())?;
-                    return Ok(None);
-                }
-                ImportedGames::apply(&mut lib, pending, false)
-                    .map(Some)
-                    .map_err(|e| e.to_string())
-            })();
-            if let Some(result) = result.transpose() {
-                let _ = tx.send(UiEvent::ImportFinished(result));
-            }
-        });
-        self.status = "Importing...".to_string();
-    }
-
     pub fn request_startup_window(&mut self, fullscreen: bool) {
         self.startup_window = Some(fullscreen);
     }
@@ -5549,557 +3986,6 @@ Self::ui_diagnostics_settings(ui,&mut draft);
         self.selected_game = Some(game.id.clone());
         // Preserve the normal launch path, including required startup prompts.
         self.spawn_run(&game);
-    }
-
-    fn spawn_run(&mut self, game: &GameEntry) {
-        self.live_grid = false;
-        self.grid_chords = [false; 6];
-        self.stylus_editor = None;
-        if game.is_gizmondo_shell() {
-            let options =
-                pocket_library::gizmondo_profile::Settings::for_game(game, self.library.config());
-            self.controller_ui.stop_repeat();
-            self.deck_nav_repeat = None;
-            self.deck_library_actions.clear();
-            self.gtshell_startup = Some((game.clone(), options));
-            self.gtshell_data_notice = None;
-            self.gtshell_card_import = None;
-            return;
-        }
-        let languages = pocket_library::colors_languages(game, self.library.root());
-        if pocket_library::is_colors_game(game, self.library.root()) {
-            let mut draft = self.library.config().clone();
-            draft.gps_fixed_enabled = false;
-            draft.colors_language = pocket_library::colors_launch_language(
-                game,
-                self.library.root(),
-                &draft.colors_language,
-            )
-            .to_owned();
-            self.colors_startup_prompt = Some((game.clone(), languages, draft));
-        } else {
-            self.spawn_run_selected(game);
-        }
-    }
-
-    fn ui_gtshell_startup(&mut self, ctx: &egui::Context) {
-        use pocket_library::gizmondo_profile::{
-            HOST_RADIO_HINT, SHOW_IMSI_FIELD, SIM_EMULATION_LABEL,
-        };
-
-        if self.gtshell_card_import.is_some() {
-            self.ui_gtshell_card_import(ctx);
-            return;
-        }
-        let Some((game, options)) = self.gtshell_startup.as_mut() else {
-            return;
-        };
-        let importing = self.gtshell_data_importing;
-        let mut launch = false;
-        let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape))
-            && !self.controller_ui.back(ctx);
-        egui::CentralPanel::default().show(ctx, |_| {});
-        let mut import = None;
-        egui::Window::new("GTShell options")
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .vscroll(true)
-            .show(ctx, |ui| {
-                ui.add_enabled_ui(!importing, |ui| {
-                    crate::controller_ui::page_scope(ui, "gtshell_options", |ui| {
-                        ui.label(HOST_RADIO_HINT);
-                        ui.separator();
-                        crate::controller_ui::checkbox(
-                            ui,
-                            &mut options.simulated_radio,
-                            SIM_EMULATION_LABEL,
-                        );
-                        if options.simulated_radio {
-                            ui.label("Operator");
-                            crate::controller_ui::text_edit(
-                                ui,
-                                &mut options.operator,
-                                "PocketHLE-Telecom",
-                            );
-                            let signal = ui.add(
-                                egui::Slider::new(&mut options.signal_percent, 0..=100)
-                                    .step_by(1.0)
-                                    .suffix("%")
-                                    .text("Signal quality"),
-                            );
-                            crate::controller_ui::track_focus(ui, &signal);
-                            if SHOW_IMSI_FIELD {
-                                ui.label("IMSI");
-                                crate::controller_ui::text_edit(
-                                    ui,
-                                    &mut options.identity.imsi,
-                                    "5 to 15 digits",
-                                );
-                            }
-                            ui.label("SIM number");
-                            crate::controller_ui::text_edit(
-                                ui,
-                                &mut options.identity.number,
-                                "Up to 14 characters",
-                            );
-                        }
-                        ui.label("Server origin");
-                        crate::controller_ui::text_edit(
-                            ui,
-                            &mut options.server,
-                            "https://server.example",
-                        );
-                        crate::controller_ui::checkbox(
-                            ui,
-                            &mut options.server_registration,
-                            "Send registration to this server",
-                        );
-                        let mut smartadds = options.smartadds_enabled();
-                        if crate::controller_ui::checkbox(ui, &mut smartadds, "Enable SmartAdds")
-                            .changed()
-                        {
-                            options.smartadds = Some(smartadds);
-                        }
-                        ui.separator();
-                        ui.label(
-                            "Use ActSync during emulation to sync contacts and other PIM data.",
-                        );
-                        if crate::controller_ui::button(ui, "Import up to 100 SMS from file…")
-                            .clicked()
-                        {
-                            import = Some(crate::file_dialog::Purpose::GtshellSms);
-                        }
-                        if crate::controller_ui::button(
-                            ui,
-                            pocket_library::gizmondo_profile::IMPORT_SD_CARD_LABEL,
-                        )
-                        .clicked()
-                        {
-                            import = Some(crate::file_dialog::Purpose::GtshellCard);
-                        }
-                        if let Some(notice) = &self.gtshell_data_notice {
-                            ui.label(notice);
-                        }
-                        ui.horizontal(|ui| {
-                            cancel |= crate::controller_ui::button(ui, "Cancel").clicked();
-                            launch = crate::controller_ui::button(ui, "Launch").clicked();
-                        });
-                    })
-                });
-            });
-        if importing {
-            ctx.request_repaint_after(Duration::from_millis(100));
-            return;
-        }
-        if let Some(purpose) = import {
-            self.open_file_dialog(purpose, None, String::new());
-        } else if cancel {
-            self.controller_ui.stop_repeat();
-            self.gtshell_startup = None;
-        } else if launch {
-            match pocket_session::gizmondo_profile::save_options(
-                &mut self.library,
-                &game.id,
-                options.clone(),
-            ) {
-                Ok(saved) => {
-                    game.settings.gtshell = Some(saved);
-                    let game = game.clone();
-                    self.controller_ui.stop_repeat();
-                    self.gtshell_startup = None;
-                    self.spawn_run_selected(&game);
-                }
-                Err(error) => self.gtshell_data_notice = Some(error.to_string()),
-            }
-        }
-    }
-
-    fn ui_gtshell_card_import(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.gtshell_card_import.as_ref() else {
-            return;
-        };
-        let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        let mut confirm = false;
-        egui::CentralPanel::default().show(ctx, |_| {});
-        egui::Window::new("Replace GTShell SD card?")
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .show(ctx, |ui| {
-                crate::controller_ui::page_scope(ui, "gtshell_card_import", |ui| {
-                    ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-                    ui.label("This replaces the current SD card. Any files and saves on that card will be removed.");
-                    cancel |= crate::controller_ui::button(ui, "Cancel").clicked();
-                    confirm = crate::controller_ui::button(ui, "Replace SD Card").clicked();
-                });
-            });
-        if cancel {
-            self.gtshell_card_import = None;
-            self.controller_ui.stop_repeat();
-        } else if confirm {
-            let Some((game, _)) = self.gtshell_startup.as_ref() else {
-                return;
-            };
-            if self.running_game.is_some() || self.pending_run.is_some() {
-                self.gtshell_card_import = None;
-                self.gtshell_data_notice =
-                    Some("Stop the running game before importing an SD card.".into());
-                return;
-            }
-            let id = game.id.clone();
-            let Some(path) = self.gtshell_card_import.take() else {
-                return;
-            };
-            self.controller_ui.stop_repeat();
-            self.gtshell_data_importing = true;
-            self.gtshell_data_notice = Some("Importing SD card…".into());
-            let root = self.library.root().to_path_buf();
-            let profile = self.library.profile();
-            let tx = self.events_tx.clone();
-            std::thread::spawn(move || {
-                let result = (|| -> anyhow::Result<std::path::PathBuf> {
-                    let name = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .ok_or_else(|| anyhow::anyhow!("Invalid SD card filename"))?;
-                    let mut library = Library::open_with_profile(root, profile)?;
-                    pocket_library::add_data::import_gtshell_card(&mut library, &id, &path, name)
-                })()
-                .map_err(|error| format!("{error:#}"));
-                let _ = tx.send(UiEvent::GtshellCardImported(result));
-            });
-        }
-    }
-
-    fn ui_colors_startup(&mut self, ctx: &egui::Context) {
-        if let Some((title, message)) = self.colors_startup_notice.clone() {
-            let mut close = ctx.input(|input| {
-                input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Escape)
-            });
-            close |= self
-                .deck_library_actions
-                .iter()
-                .any(|control| matches!(control.as_str(), "South" | "East"));
-            self.deck_library_actions.clear();
-            egui::Window::new(title)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label(message);
-                    close |= crate::controller_ui::button(ui, "OK").clicked();
-                });
-            if close {
-                self.colors_startup_notice = None;
-            }
-            return;
-        }
-        let Some((game, languages, previous)) = self.colors_startup_prompt.as_ref() else {
-            return;
-        };
-        let game = game.clone();
-        let languages = languages.clone();
-        let mut draft = previous.clone();
-        let mut selected = None;
-        let mut cancelled = false;
-        let mut unlock_requested = false;
-        if self.library_busy {
-            self.deck_library_actions.clear();
-        }
-        if !self.library_busy {
-            for control in std::mem::take(&mut self.deck_library_actions) {
-                match control.as_str() {
-                    "South" => {
-                        selected = Some(draft.clone());
-                        break;
-                    }
-                    "East" => {
-                        cancelled = true;
-                        break;
-                    }
-                    "West" if self.running_game.is_none() => {
-                        unlock_requested = true;
-                        break;
-                    }
-                    direction
-                        if crate::deck_navigation::is_direction(direction)
-                            && languages.len() > 1 =>
-                    {
-                        let index = languages
-                            .iter()
-                            .position(|language| language.id == draft.colors_language)
-                            .unwrap_or(0);
-                        if let Some(next) =
-                            crate::deck_navigation::next_index(index, languages.len(), 1, direction)
-                        {
-                            draft.colors_language = languages[next].id.to_owned();
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        egui::Window::new("Colors startup")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                if !self.gamepad_devices.is_empty() {
-                    ui.label(crate::controller_labels::text(ctx, "{South}: Start • {East}: Back • {West}: Unlock Turf Wars + Tag Editor • D-pad / stick: language"));
-                }
-                if languages.len() > 1 {
-                ui.label("Language");
-                for language in &languages {
-                    ui.radio_value(&mut draft.colors_language, language.id.to_owned(), language.label);
-                }
-                } else if let Some(language) = languages.first() { ui.label(format!("Language: {}", language.label)); }
-        {
-            crate::controller_ui::checkbox(ui, &mut draft.gps_fixed_enabled, "Fake GPS")
-                .on_hover_text("Use a simulated position instead of host location.");
-            ui.add_enabled_ui(draft.gps_fixed_enabled, |ui| {
-                crate::controller_ui::ComboBox::from_id_source("simulated_gps_mode")
-                    .selected_text(if draft.gps_fixed_random { "Near Eiffel Tower (within 800 m)" } else { "Manual coordinates" })
-                    .show_ui(ui, |ui| {
-                        crate::controller_ui::selectable_value(ui, &mut draft.gps_fixed_random, true, "Near Eiffel Tower (within 800 m)");
-                        crate::controller_ui::selectable_value(ui, &mut draft.gps_fixed_random, false, "Manual coordinates");
-                    });
-                if draft.gps_fixed_enabled && draft.gps_fixed_random {
-                    ui.label("Geofence (default 4): choose a new random position while playing.");
-                }
-                if !draft.gps_fixed_random {
-                ui.horizontal(|ui| {
-                    ui.label("Latitude");
-                    ui.add(egui::DragValue::new(&mut draft.gps_fixed_latitude).speed(0.0001).clamp_range(-90.0..=90.0).max_decimals(7));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Longitude");
-                    ui.add(egui::DragValue::new(&mut draft.gps_fixed_longitude).speed(0.0001).clamp_range(-180.0..=180.0).max_decimals(7));
-                });
-                ui.label("Decimal coordinates: north/east positive, south/west negative.");
-                }
-                ui.label("The game will use this simulated position instead of host location.");
-            });
-        }
-                ui.separator();
-                ui.label("Colors multiplayer server");
-                crate::controller_ui::text_edit(ui, &mut draft.colors_server_url, "")
-                    .on_hover_text("Host, IP or HTTP(S) origin. Leave empty to use the public Colors server.");
-                ui.separator();
-                if crate::controller_ui::add_enabled(ui, !self.library_busy && self.running_game.is_none(), egui::Button::new("Unlock Turf Wars + Tag Editor")).clicked() {
-                    unlock_requested = true;
-                }
-                if self.library_busy { ui.horizontal(|ui| { ui.spinner(); ui.label("Unlocking Turf Wars + Tag Editor…"); }); }
-                if crate::controller_ui::add_enabled(ui, !self.library_busy, egui::Button::new("Start")).clicked() {
-                    selected = Some(draft.clone());
-                }
-                if crate::controller_ui::add_enabled(ui, !self.library_busy, egui::Button::new("Cancel")).clicked() {
-                    cancelled = true;
-                }
-            });
-        if let Some((_, _, value)) = self.colors_startup_prompt.as_mut() {
-            *value = draft;
-        }
-        if unlock_requested && !self.library_busy && self.running_game.is_none() {
-            self.library_busy = true;
-            self.status = "Unlocking Turf Wars + Tag Editor…".into();
-            let root = self.library.root().to_path_buf();
-            let tx = self.events_tx.clone();
-            std::thread::spawn(move || {
-                let result = pocket_library::colors_save::unlock_turf_wars(&game, &root)
-                    .map_err(|error| error.to_string());
-                let _ = tx.send(UiEvent::ColorsUnlocked(result));
-            });
-            return;
-        }
-        if let Some(draft) = selected {
-            let input = draft.colors_server_url.trim().trim_end_matches('/');
-            let server = if input.is_empty() || input.contains("://") {
-                input.to_owned()
-            } else {
-                format!("http://{input}")
-            };
-            if pocket_core::kernel::internet::State::default()
-                .set_colors_endpoint(&server)
-                .is_err()
-            {
-                self.colors_startup_notice = Some((
-                    "Colors startup".into(),
-                    "Enter a host or HTTP(S) origin without a path.".into(),
-                ));
-                return;
-            }
-            let previous = self.library.config().clone();
-            let config = self.library.config_mut();
-            config.colors_language = draft.colors_language;
-            config.gps_fixed_enabled = draft.gps_fixed_enabled;
-            config.gps_fixed_random = draft.gps_fixed_random;
-            config.gps_fixed_latitude = draft.gps_fixed_latitude;
-            config.gps_fixed_longitude = draft.gps_fixed_longitude;
-            config.colors_server_url = server;
-            match self.library.save_config() {
-                Ok(()) => {
-                    self.colors_startup_prompt = None;
-                    self.spawn_run_selected(&game);
-                }
-                Err(error) => {
-                    *self.library.config_mut() = previous;
-                    self.status = format!("Could not save startup options: {error}");
-                }
-            }
-        } else if cancelled {
-            self.colors_startup_prompt = None;
-        }
-    }
-
-    fn spawn_run_selected(&mut self, game: &GameEntry) {
-        self.spawn_run_selected_with_snapshot(game, false);
-    }
-
-    fn spawn_run_selected_with_snapshot(&mut self, game: &GameEntry, restore_snapshot: bool) {
-        #[cfg(feature = "unicorn")]
-        {
-            self.snapshot_preflight = None;
-            if !restore_snapshot {
-                self.runner.cancel_prepared_restore();
-            }
-        }
-        #[cfg(windows)]
-        if self.library.config().gps_enabled
-            && !(self.library.config().gps_fixed_enabled
-                && pocket_library::is_colors_game(game, self.library.root()))
-        {
-            pocket_core::kernel::gps::prepare_host_access();
-        }
-        if self.running_game.is_some() {
-            self.pending_run = Some((game.clone(), restore_snapshot));
-            self.release_all_keys();
-            if let Some(tx) = self.input_tx.as_ref() {
-                let command = if restore_snapshot {
-                    InputCommand::StopForRestore
-                } else {
-                    InputCommand::Stop
-                };
-                let _ = tx.send(command);
-            }
-            self.status = format!(
-                "Stopping current game before starting {}...",
-                game.display_name
-            );
-            return;
-        }
-        self.restoring_snapshot = restore_snapshot;
-        self.running_windows_ce = game.is_windows_ce();
-        self.live_grid = !self.running_windows_ce
-            && self.live_grid_launch_id.as_deref() == Some(game.id.as_str());
-        self.live_grid_launch_id = None;
-        self.last_frame_texture = None;
-        self.uploaded_image_id = None;
-        self.last_frame_snapshot = None;
-        self.last_frame_status = None;
-        self.frame_stats.reset();
-        self.rate_badge = None;
-        self.shader_library.bypass = false;
-        self.upscale_filter = UpscaleFilter::from_id(&game.settings.upscale_filter);
-        if let Some(renderer) = self.reconstruction.as_ref() {
-            let mut renderer = renderer.lock().unwrap_or_else(|e| e.into_inner());
-            renderer.begin_session(self.upscale_filter.gpu_filter());
-            renderer.external.select(
-                self.library.root(),
-                &game.settings.display_shader,
-                &game.settings.shader_parameters,
-            );
-        }
-        // Start turned the way this game was saved: a portrait-rendered
-        // landscape title is unplayable until it is turned, and the user
-        // should not have to re-pick that on every launch.
-        self.shader_library.inspector.end_capture();
-        self.shader_library.draft = None;
-        self.running_is_gizmondo = is_gizmondo_game(game, self.library.root());
-        self.direct_keyboard = !self.running_is_gizmondo
-            && game
-                .settings
-                .effective_direct_keyboard(self.running_windows_ce);
-        // A launch owns a copy. Keep the saved game profile intact for the next toggle.
-        let mut game = game.clone();
-        if self.direct_keyboard {
-            self.live_grid = false;
-            game.settings.apply_direct_keyboard_controls();
-        }
-        self.game_rotation = game
-            .settings
-            .presentation_rotation(self.running_is_gizmondo);
-        self.gamepad_rx.set_deadzone(game.settings.dpad_deadzone);
-        self.screen = Screen::Run;
-        self.game_viewport_active = true;
-        self.running_game = Some(RunningGame {
-            id: game.id.clone(),
-            display_name: game.display_name.clone(),
-        });
-        self.running_gizmondo_presentation_policy = self.library.config().gles_internal_resolution;
-        self.running_simulated_tilt = !self.running_windows_ce
-            && !self.running_is_gizmondo
-            && game.settings.effective_tilt_input(self.library.config())
-                != TiltInput::Accelerometer;
-        self.running_accelerometer_aim = !self.running_windows_ce
-            && !self.running_is_gizmondo
-            && game.settings.accelerometer_arrows.enabled()
-            && game.settings.accelerometer_output == pocket_library::AccelerometerOutput::Stick;
-        self.gamepad_rx
-            .set_accelerometer_enabled(!self.running_simulated_tilt);
-        self.running_smartphone_keypad =
-            !self.running_is_gizmondo && game.settings.pocketpc_phone_softkeys;
-        self.running_swap_button_groups =
-            !self.running_is_gizmondo && game.settings.pocketpc_swap_button_groups;
-        self.running_controls_mode = if self.running_is_gizmondo || self.running_windows_ce {
-            ControlsMode::Normal
-        } else {
-            game.settings.controls_mode()
-        };
-        self.stylus_pointer = Default::default();
-        self.stylus_tick = Instant::now();
-        self.running_stylus_grid = game.settings.pocketpc_stylus_grid.clone();
-        self.live_grid_dirty = false;
-        let (frame_tx, frame_rx) = crate::latest_frame::channel();
-        let (input_tx, input_rx) = mpsc::channel();
-        let (dependency_notice_tx, dependency_notice_rx) = mpsc::channel();
-        self.dependency_notice_rx = Some(dependency_notice_rx);
-        self.dependency_notice = None;
-        let (gps_notice_tx, gps_notice_rx) = mpsc::channel();
-        self.gps_notice_rx = Some(gps_notice_rx);
-        self.gps_notice = None;
-        self.frame_rx = Some(frame_rx);
-        self.input_tx = Some(input_tx);
-        self.system_media = SystemMediaView::default();
-        self.media_keys_down = [false; 2];
-        let system_media = self.system_media.clone();
-        if !self.running_is_gizmondo {
-            self.send_input(InputEvent::KeyboardRotation {
-                turns: rotation_turns(self.game_rotation),
-            });
-        }
-        self.held = HeldButtons::default();
-        self.pointer_down_at = None;
-        self.right_pointer_down_at = None;
-        let library_root = self.library.root().to_path_buf();
-        let tx = self.events_tx.clone();
-        let mut runner = self.runner.clone();
-        runner.capture_gles2 =
-            !restore_snapshot && self.shader_library.inspector.take_capture(&game.id);
-        let repaint = self.run_repaint_context.clone();
-        self.run_thread = Some(std::thread::spawn(move || {
-            let (outcome, diagnostic) = runner.run_game(
-                library_root,
-                game,
-                Some(frame_tx),
-                Some(input_rx),
-                Some(gps_notice_tx),
-                Some(dependency_notice_tx),
-                system_media,
-                restore_snapshot,
-            );
-            let _ = tx.send(UiEvent::RunFinished(outcome, diagnostic));
-            repaint.request_repaint();
-        }));
-        self.status = "Starting emulator...".to_string();
     }
 }
 
@@ -6215,10 +4101,10 @@ impl eframe::App for PocketLauncher {
             ctx,
             raw,
             self.screen != Screen::Run
-                || (self.live_grid && self.stylus_editor.is_some())
+                || (self.grid.live && self.stylus.editor.is_some())
                 || self.run_diagnostic.is_some()
                 || self.file_dialog.is_some()
-                || self.gtshell_startup.is_some()
+                || self.startup.shell.is_some()
                 || self.restore_archive.is_some(),
         );
     }

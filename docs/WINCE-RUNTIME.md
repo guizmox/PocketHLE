@@ -93,6 +93,13 @@ from `CreateThread` to the creator.
 
 ### Native dependencies
 
+Use `KernelState::loaded_modules()` for inspection. Publish, reorder, attach
+and release modules through the kernel registry. Use the mapped base for
+dependency edges and attach callbacks, and the public handle for retention.
+A partial ordering must preserve every resident mapping. Slot allocation
+commits only after a successful mapping. On rollback, restore both the
+free slots and the high-water mark.
+
 `LoadLibrary` maps and binds the graph before calling PROCESS_ATTACH. Resolve
 dependencies beside the importer first, case-insensitively, then use the
 existing search order. Publish exports before traversal to bind cycles once.

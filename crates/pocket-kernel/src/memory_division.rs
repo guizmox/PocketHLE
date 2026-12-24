@@ -54,7 +54,7 @@ pub enum ResizeError {
 
 impl MemoryDivision {
     pub fn new(divisible_bytes: u32, store_pages: u32) -> Option<Self> {
-        if divisible_bytes == 0 || divisible_bytes % CE_PAGE_SIZE != 0 {
+        if divisible_bytes == 0 || !divisible_bytes.is_multiple_of(CE_PAGE_SIZE) {
             return None;
         }
         let total_pages = divisible_bytes / CE_PAGE_SIZE;

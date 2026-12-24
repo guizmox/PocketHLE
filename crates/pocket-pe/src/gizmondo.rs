@@ -49,7 +49,7 @@ pub fn decode(bytes: &mut Vec<u8>) -> io::Result<bool> {
     let Some(index) = HEADERS.iter().position(|h| h.as_slice() == header) else {
         return Ok(false);
     };
-    if bytes.len() % 8 != 0 {
+    if !bytes.len().is_multiple_of(8) {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
             "Truncated encrypted Gizmondo executable",

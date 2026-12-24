@@ -45,7 +45,7 @@ pub(super) fn extract(b: &[u8], budget: &mut usize) -> Result<Option<Vec<Cabinet
             pos = end;
             if data.starts_with(b"MSCF") && data.len() >= 12 {
                 let expected = u32_at(&data, 8).unwrap();
-                if expected > LIMIT || expected < 36 {
+                if !(36..=LIMIT).contains(&expected) {
                     return Err("Invalid PocketSetup cabinet size".into());
                 }
                 if data.len() >= expected {

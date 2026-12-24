@@ -1208,7 +1208,7 @@ fn control_key_down(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u32
             repaint_controls(ctx);
         }
     }
-    return Ok(0);
+    Ok(0)
 }
 
 fn control_character(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u32, KernelError> {
@@ -1253,7 +1253,7 @@ fn control_character(ctx: &mut CallCtx<'_>, hwnd: u32, wparam: u32) -> Result<u3
         child.edit_scroll_caret(face.as_ref());
         repaint_controls(ctx);
     }
-    return Ok(0);
+    Ok(0)
 }
 
 fn control_property(

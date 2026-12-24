@@ -1870,14 +1870,14 @@ pub(super) fn def_dlg_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     }
     let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
     if let Some(index) = callback_frame_index(
-        &ctx.kernel.dialog_default_frames,
+        &ctx.kernel.dialog_callbacks.defaults,
         ctx.kernel.current_thread,
         ctx.thunk.thunk_va,
         sp,
         |(t, thunk, frame)| (*t, *thunk, frame.sp),
     ) {
         let result = ctx.cpu.read_reg(ArmReg::R0)?;
-        let (_, _, frame) = ctx.kernel.dialog_default_frames.remove(index);
+        let (_, _, frame) = ctx.kernel.dialog_callbacks.defaults.remove(index);
         frame.restore_on_current_stack(ctx.cpu)?;
         if result != 0 {
             // These dialog messages return the callback result directly;
@@ -1919,9 +1919,11 @@ pub(super) fn def_dlg_proc_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         sp,
     };
     ctx.kernel.window_extra.insert((hwnd, 0), 0);
-    ctx.kernel
-        .dialog_default_frames
-        .push((ctx.kernel.current_thread, ctx.thunk.thunk_va, frame));
+    ctx.kernel.dialog_callbacks.defaults.push((
+        ctx.kernel.current_thread,
+        ctx.thunk.thunk_va,
+        frame,
+    ));
     ctx.cpu.write_reg(ArmReg::Lr, ctx.thunk.thunk_va)?;
     Ok(DispatchOutcome::JumpTo(proc))
 }

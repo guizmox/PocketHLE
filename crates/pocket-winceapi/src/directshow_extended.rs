@@ -359,7 +359,7 @@ fn dispatch_window(ctx: &mut CallCtx<'_>, m: &mut Movie, slot: usize) -> Result<
         21..=28 => {
             let index = [0, 2, 1, 3][(slot - 21) / 2];
             let mut r = window_rect(ctx, m);
-            if slot % 2 == 0 {
+            if slot.is_multiple_of(2) {
                 return output(ctx, 1, &r[index].to_le_bytes());
             }
             r[index] = ctx.arg_u32(1)? as i32;

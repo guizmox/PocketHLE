@@ -185,7 +185,7 @@ impl MappedViews {
         if write && !object.writable {
             return Err(5);
         }
-        if offset % 4096 != 0 || offset >= object.size {
+        if !offset.is_multiple_of(4096) || offset >= object.size {
             return Err(87);
         }
         let len = if len == 0 { object.size - offset } else { len };

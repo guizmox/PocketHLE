@@ -25,7 +25,11 @@ fn register_zones(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         module
     };
     if module != ctx.kernel.image_base
-        && !ctx.kernel.modules.iter().any(|entry| entry.base == module)
+        && !ctx
+            .kernel
+            .loaded_modules()
+            .iter()
+            .any(|entry| entry.base == module)
         && !ctx.kernel.dynamic_exports.contains_key(&module)
     {
         return failed(ctx, 6);

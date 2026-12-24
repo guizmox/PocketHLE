@@ -144,7 +144,7 @@ fn module_message(ctx: &mut CallCtx<'_>, module: u32, id: u32) -> FormatResult<O
         } else {
             let loaded = ctx
                 .kernel
-                .modules
+                .loaded_modules()
                 .iter()
                 .find(|m| m.base == module)
                 .ok_or(Failure::Api(6))?;

@@ -23,6 +23,52 @@ pub(super) const EXPORTS: &[(u16, &str, crate::Handler)] = &[
 pub(super) fn register(d: &mut WinCeDispatcher) {
     d.register_handler("coredll.dll", BASE, base);
 }
+pub(super) enum Source {
+    View,
+    Document,
+}
+/// Route to the base target first. Only an unhandled message may continue
+/// from view to document or from document to template (OnCmdMsg slot 5).
+pub(super) fn forward(
+    ctx: &mut CallCtx<'_>,
+    source: Source,
+) -> Result<DispatchOutcome, KernelError> {
+    let f = Frame::enter(ctx)?;
+    let owner = f.arg(ctx, 0)?;
+    if f.fresh {
+        let info = ctx.arg_u32(4)?;
+        f.set(ctx, 0, info)?;
+        let args = [owner, f.arg(ctx, 1)?, f.arg(ctx, 2)?, f.arg(ctx, 3)?, info];
+        return f.call_service(ctx, 1, BASE, &args);
+    }
+    let result = ctx.cpu.read_reg(ArmReg::R0)?;
+    if f.phase(ctx)? != 1 || result != 0 {
+        return f.finish(ctx, u32::from(result != 0));
+    }
+    let offset = match source {
+        Source::View => 0x48,
+        Source::Document => 0x28,
+    };
+    let next = word(ctx, owner + offset)?;
+    if next == 0 {
+        return f.finish(ctx, 0);
+    }
+    if matches!(source, Source::View) {
+        // Save the active view only while its document handles the message.
+        let active = super::application::current_thread_state(ctx)? + 0x128;
+        f.save_region(ctx, 128, active, 4)?;
+        put(ctx, active, owner)?;
+    }
+    let target = virtual_function(ctx, next, 5)?;
+    let args = [
+        next,
+        f.arg(ctx, 1)?,
+        f.arg(ctx, 2)?,
+        f.arg(ctx, 3)?,
+        f.get(ctx, 0)?,
+    ];
+    f.call_args(ctx, 2, target, &args)
+}
 fn base(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;
     let object = f.arg(ctx, 0)?;

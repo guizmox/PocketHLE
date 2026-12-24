@@ -49,7 +49,7 @@ fn note_pattern(bytes: &[u8]) -> Option<(Vec<i64>, u32)> {
         }
         duration = duration.checked_add(u32::from(ms))?;
         let on = note[2] != 0;
-        if on != (timings.len() % 2 == 0) {
+        if on != timings.len().is_multiple_of(2) {
             timings.push(0);
         }
         *timings.last_mut()? += i64::from(ms);
@@ -57,7 +57,7 @@ fn note_pattern(bytes: &[u8]) -> Option<(Vec<i64>, u32)> {
     if duration == 0 {
         return None;
     }
-    if timings.len() % 2 != 0 {
+    if !timings.len().is_multiple_of(2) {
         timings.push(0);
     }
     Some((timings, duration))

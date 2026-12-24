@@ -425,7 +425,7 @@ pub fn des_ecb(bytes: &mut Vec<u8>, key: [u8; 8], encrypt: bool, final_block: bo
     if encrypt && final_block {
         let padding = 8 - bytes.len() % 8;
         bytes.resize(bytes.len() + padding, padding as u8);
-    } else if bytes.len() % 8 != 0 {
+    } else if !bytes.len().is_multiple_of(8) {
         return false;
     }
     let cipher = Des::new(&key.into());

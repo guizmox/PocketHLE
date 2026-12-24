@@ -117,7 +117,13 @@ mod tests {
     fn resource_search_honors_primary_extension_language_and_system_order() {
         let (mut cpu, mut k, mut d) = framework_setup();
         k.resources.push(entry());
-        k.modules = vec![module(0x30000000), module(0x31000000), module(0x32000000)];
+        let mut primary = module(0x30000000);
+        let mut named = entry();
+        named.name = ResourceKey::Name("LOGO".into());
+        primary.resources.push(named);
+        for module in [primary, module(0x31000000), module(0x32000000)] {
+            k.publish_module(module);
+        }
         let state = result(call(
             &mut cpu,
             &mut k,
@@ -168,7 +174,6 @@ mod tests {
             PROCESS_INSTANCE_HANDLE
         );
         // Named identifiers retain the existing case-insensitive PE matching.
-        k.modules[0].resources[0].name = ResourceKey::Name("LOGO".into());
         // LOWORD values encode resource IDs, so named keys need a real pointer
         // outside that range, as they do in a loaded ARM image.
         cpu.map_region(0x10000, 0x1000, Prot::READ | Prot::WRITE)

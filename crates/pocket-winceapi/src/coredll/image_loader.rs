@@ -34,17 +34,11 @@ pub(super) fn load_library_datafile(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
     }
     if let Some(module) = ctx.kernel.module_by_name_including_datafiles(&name) {
         let h = module.handle;
-        let module = ctx
-            .kernel
-            .modules
-            .iter_mut()
-            .find(|m| m.handle == h)
-            .unwrap();
-        let Some(refs) = module.refcount.checked_add(1) else {
+        if !ctx.kernel.try_retain_module(h) {
             set_thread_error(ctx, 8);
             return Ok(DispatchOutcome::ReturnedR0(0));
         };
-        module.refcount = refs;
+
         return Ok(DispatchOutcome::ReturnedR0(h));
     }
     let Some(path) = ctx.kernel.find_module_file(&name) else {
@@ -53,12 +47,7 @@ pub(super) fn load_library_datafile(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
     };
     let base = map_resource_module_mode(ctx, &path, &name, ModuleLoadMode::DataFile)?;
     if let Some(base) = base {
-        ctx.kernel
-            .modules
-            .iter_mut()
-            .find(|m| m.base == base)
-            .unwrap()
-            .attached = true;
+        ctx.kernel.set_module_attached(base, true);
     }
     Ok(DispatchOutcome::ReturnedR0(base.unwrap_or(0)))
 }
@@ -127,7 +116,7 @@ pub(super) fn resolve_graph_export(
         if let Some(address) = address {
             let dependency = ctx
                 .kernel
-                .modules
+                .loaded_modules()
                 .iter()
                 .find(|m| {
                     m.base != base
@@ -137,7 +126,7 @@ pub(super) fn resolve_graph_export(
                 })
                 .map(|m| m.base);
             if let Some(dependency) = dependency {
-                record_dependency(ctx.kernel, base, dependency);
+                ctx.kernel.record_module_dependency(base, dependency);
             }
         }
         address
@@ -164,7 +153,7 @@ pub(super) fn resolve_graph_export(
         }
         let address = resolve_graph_export(ctx, graph, dependency, &target_key, seen)?;
         if address.is_some() && dependency != base {
-            record_dependency(ctx.kernel, base, dependency);
+            ctx.kernel.record_module_dependency(base, dependency);
         }
         address
     };
@@ -229,7 +218,7 @@ mod tests {
             let mut cpu = scanf_cpu();
             let mut kernel = fresh_kernel();
             let thunk = dummy_thunk();
-            let next = kernel.next_module_base;
+            let next = kernel.module_slots.high_water_mark();
             let mut ctx = CallCtx {
                 cpu: &mut cpu,
                 kernel: &mut kernel,
@@ -239,9 +228,9 @@ mod tests {
                 map_resource_module(&mut ctx, &path, "root.dll").unwrap(),
                 None
             );
-            assert!(ctx.kernel.modules.is_empty());
+            assert!(ctx.kernel.loaded_modules().is_empty());
             assert!(ctx.kernel.image_metadata.slots.is_empty());
-            assert_eq!(ctx.kernel.next_module_base, next);
+            assert_eq!(ctx.kernel.module_slots.high_water_mark(), next);
             assert!(ctx
                 .cpu
                 .check_guest_access(next + 0x1000, 4, Prot::READ)
@@ -288,7 +277,7 @@ mod tests {
         let slot = ctx.kernel.image_metadata.slots[&base];
         assert_ne!(base, slot);
         ctx.kernel.unload_runtime_module(ctx.cpu, base).unwrap();
-        assert!(ctx.kernel.free_module_bases.contains(&slot));
+        assert!(ctx.kernel.module_slots.recycled().contains(&slot));
     }
     #[test]
     fn fixed_rom_globals_lease_free_arena_bytes_and_return_them_on_unload() {
@@ -344,7 +333,7 @@ mod tests {
             .is_none());
         assert_eq!(ctx.cpu.read_u32_le(data).unwrap(), 456);
         assert_eq!(ctx.kernel.heap.free_bytes(), free - 0x1000);
-        assert!(ctx.kernel.modules.is_empty());
+        assert!(ctx.kernel.loaded_modules().is_empty());
         ctx.kernel.heap.release_stack(data, 0x1000);
     }
 

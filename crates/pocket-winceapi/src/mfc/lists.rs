@@ -166,7 +166,7 @@ impl NodePool {
             self.starts[..self.starts.partition_point(|&start| start <= node)].last()
         {
             let offset = node - start;
-            if offset < self.block_bytes && offset % self.stride == 0 {
+            if offset < self.block_bytes && offset.is_multiple_of(self.stride) {
                 return Ok(());
             }
         }

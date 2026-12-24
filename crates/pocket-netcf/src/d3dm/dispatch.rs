@@ -17,12 +17,12 @@ impl Graphics {
                 let value = property.read(machine.read_address(*addr).ok_or(invalid)?, || {
                     self.renderer_info(graphics).acceleration
                 })?;
-                return Ok(Some(match value {
+                Ok(Some(match value {
                     Value::Boolean(flag) => Int(i32::from(flag)),
                     other => other,
-                }));
+                }))
             }
-            _ => return Err(Fault::UnsupportedD3dmState),
+            _ => Err(Fault::UnsupportedD3dmState),
         }
     }
     pub(super) fn dispatch_surface_and_mesh(
@@ -45,45 +45,41 @@ impl Graphics {
                 | Member::GetDepth
                 | Member::GetSurfaceLevel,
                 _,
-            ) => {
-                return self
-                    .display
-                    .as_mut()
-                    .ok_or(invalid)?
-                    .surface_call(machine, member, args);
-            }
+            ) => self
+                .display
+                .as_mut()
+                .ok_or(invalid)?
+                .surface_call(machine, member, args),
             (Member::Mesh(method @ (MeshMember::VertexArray | MeshMember::IndexArray)), _) => {
                 let d = self.display.as_mut().ok_or(invalid)?;
-                return d
-                    .meshes
+                d.meshes
                     .lock_array(machine, assembly, method, args)
-                    .map(Some);
+                    .map(Some)
             }
             (Member::VertexStreamLock, [Ref(id), ..]) => {
                 let d = self.display.as_mut().ok_or(invalid)?;
                 if d.uploads.contains(*id) {
                     return d.upload_call(machine, member, args);
                 }
-                return d.meshes.call(
+                d.meshes.call(
                     machine,
                     d.id,
                     &mut d.device,
                     &mut d.passes,
                     MeshMember::LockVertices,
                     args,
-                );
+                )
             }
             (Member::Mesh(method), _) => {
                 let d = self.display.as_mut().ok_or(invalid)?;
-                return d
-                    .meshes
-                    .call(machine, d.id, &mut d.device, &mut d.passes, method, args);
+                d.meshes
+                    .call(machine, d.id, &mut d.device, &mut d.passes, method, args)
             }
             (Member::Diffuse, [address]) => {
                 let Some(Value::Material(key)) = machine.read_address(*address) else {
                     return Err(invalid);
                 };
-                return Ok(Some(material::to_argb(self.material(key)?.diffuse)));
+                Ok(Some(material::to_argb(self.material(key)?.diffuse)))
             }
             _ => self.capability(machine, member, args, graphics),
         }
@@ -276,8 +272,8 @@ impl Graphics {
         let invalid = Fault::InvalidD3dmCall;
         let size = graphics.display_size();
         match (member, args) {
-            (Member::Adapters, []) => return Ok(Some(Value::AdapterList)),
-            (Member::QueryCaps, [Int(0), Int(0)]) => return Ok(Some(Value::DeviceCaps)),
+            (Member::Adapters, []) => Ok(Some(Value::AdapterList)),
+            (Member::QueryCaps, [Int(0), Int(0)]) => Ok(Some(Value::DeviceCaps)),
             (Member::AdapterEnumerator, [Value::AdapterList])
             | (Member::ModeEnumerator, [Value::DisplayModes]) => {
                 let item = if member == Member::AdapterEnumerator {
@@ -288,58 +284,52 @@ impl Graphics {
                 let list = Ref(machine.service_identity()?);
                 machine.array_list(".ctor", &[list])?;
                 machine.array_list("Add", &[list, item])?;
-                return machine.array_list("GetEnumerator", &[list]);
+                machine.array_list("GetEnumerator", &[list])
             }
-            (Member::CurrentMode, [Value::Adapter]) => return Ok(Some(Value::DisplayMode)),
-            (Member::SupportedModes, [Value::Adapter]) => return Ok(Some(Value::DisplayModes)),
+            (Member::CurrentMode, [Value::Adapter]) => Ok(Some(Value::DisplayMode)),
+            (Member::SupportedModes, [Value::Adapter]) => Ok(Some(Value::DisplayModes)),
             (Member::DriverVersion, [address])
                 if machine.read_address(*address) == Some(Value::AdapterDetails) =>
             {
-                return Ok(Some(Value::DriverVersion))
+                Ok(Some(Value::DriverVersion))
             }
             (
                 Member::ModeWidth | Member::ModeHeight | Member::ModeRefresh | Member::ModeFormat,
                 [address],
             ) if machine.read_address(*address) == Some(Value::DisplayMode) => {
-                return Ok(Some(match member {
+                Ok(Some(match member {
                     Member::ModeWidth => Int(size.0 as i32),
                     Member::ModeHeight => Int(size.1 as i32),
                     // The virtual display has no fixed host refresh rate.
                     Member::ModeRefresh => Int(0),
                     _ => Value::DisplayFormat,
-                }));
+                }))
             }
             (Member::AdapterItem, [Value::AdapterList, Int(index)]) => {
                 if *index != 0 {
                     return Err(invalid);
                 }
-                return Ok(Some(Value::Adapter));
+                Ok(Some(Value::Adapter))
             }
-            (Member::AdapterIndex, [Value::Adapter]) => return Ok(Some(Int(0))),
-            (Member::AdapterInformation, [Value::Adapter]) => {
-                return Ok(Some(Value::AdapterDetails))
-            }
+            (Member::AdapterIndex, [Value::Adapter]) => Ok(Some(Int(0))),
+            (Member::AdapterInformation, [Value::Adapter]) => Ok(Some(Value::AdapterDetails)),
             // The virtual adapter has a stable identity and no PCI vendor or device.
             (
                 Member::DeviceId | Member::VendorId | Member::Revision | Member::SubSystemId,
                 [address],
-            ) if machine.read_address(*address) == Some(Value::AdapterDetails) => {
-                return Ok(Some(Int(0)))
-            }
+            ) if machine.read_address(*address) == Some(Value::AdapterDetails) => Ok(Some(Int(0))),
             (Member::Identifier, [address])
                 if machine.read_address(*address) == Some(Value::AdapterDetails) =>
             {
-                return Ok(Some(Value::Guid(
+                Ok(Some(Value::Guid(
                     0x9edf17c6_1913_4c65_b1b0_249b7998d822u128.to_be_bytes(),
                 )))
             }
             (Member::Caps, [Ref(id)]) => {
                 self.display(*id)?;
-                return Ok(Some(Value::DeviceCaps));
+                Ok(Some(Value::DeviceCaps))
             }
-            (Member::GetParameters, [Ref(id)]) => {
-                return Ok(Some(Ref(self.display(*id)?.presentation)))
-            }
+            (Member::GetParameters, [Ref(id)]) => Ok(Some(Ref(self.display(*id)?.presentation))),
             _ => self.capability(machine, member, args, graphics),
         }
     }

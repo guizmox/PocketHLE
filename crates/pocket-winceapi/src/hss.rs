@@ -855,7 +855,7 @@ mod tests {
         let mut satellite_wave = wave.clone();
         satellite_wave[44..46].copy_from_slice(&2000i16.to_le_bytes());
         cpu.write_mem(0x3100, &satellite_wave).unwrap();
-        kernel.modules.push(pocket_kernel::LoadedModule {
+        kernel.publish_module(pocket_kernel::LoadedModule {
             dependencies: vec![],
             attached: false,
             satellites: vec![],

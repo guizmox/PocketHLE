@@ -667,7 +667,7 @@ fn read_xml_file(vfs: &mut pocket_kernel::vfs::Vfs, path: &str) -> Option<Vec<u8
 /// Decode UTF-16 with a BOM or UTF-8; invalid byte sequences fail the load.
 fn decode_xml_bytes(bytes: &[u8]) -> Option<String> {
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
-        if bytes.len() % 2 != 0 {
+        if !bytes.len().is_multiple_of(2) {
             return None;
         }
         let u: Vec<u16> = bytes[2..]
@@ -676,7 +676,7 @@ fn decode_xml_bytes(bytes: &[u8]) -> Option<String> {
             .collect();
         String::from_utf16(&u).ok()
     } else if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-        if bytes.len() % 2 != 0 {
+        if !bytes.len().is_multiple_of(2) {
             return None;
         }
         let u: Vec<u16> = bytes[2..]

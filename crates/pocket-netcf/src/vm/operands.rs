@@ -97,6 +97,40 @@ impl Machine {
     }
 }
 
+impl Machine {
+    pub(super) fn test_instance<'image>(
+        &self,
+        environment: &impl Environment<'image>,
+        ty: u32,
+        stack: &mut [Value],
+    ) -> Result<(), Fault> {
+        let value = stack.last_mut().ok_or(Fault::Stack)?;
+        if *value != Value::Null
+            && !environment
+                .is_instance(self, ty, *value)
+                .ok_or(Fault::UnsupportedValueType(ty))?
+        {
+            *value = Value::Null;
+        }
+        Ok(())
+    }
+    pub(super) fn check_cast<'image>(
+        &self,
+        environment: &impl Environment<'image>,
+        ty: u32,
+        stack: &[Value],
+    ) -> Result<(), Fault> {
+        match stack.last() {
+            Some(value @ Value::Adapter)
+                if environment.is_instance(self, ty, *value) == Some(true) =>
+            {
+                Ok(())
+            }
+            Some(Value::Reference(_) | Value::Image(_) | Value::Null) => Ok(()),
+            _ => Err(Fault::ManagedException),
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

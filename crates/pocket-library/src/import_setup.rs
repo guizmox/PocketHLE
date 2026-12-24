@@ -5,6 +5,43 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{io::Write, path::Path};
 
+/// A committed batch and the prompts that belong to this transaction.
+/// The pre-import catalogue is sampled before any installed files are changed.
+#[derive(Debug)]
+pub struct ImportedGames {
+    pub entries: Vec<GameEntry>,
+    pub first_import_setups: Vec<Platform>,
+    pub pocketpc_import_options: Vec<(String, crate::gpu_profile::ImportAdvice)>,
+}
+impl ImportedGames {
+    pub fn apply(
+        library: &mut crate::Library,
+        pending: crate::PreparedImport,
+        allow_updates: bool,
+    ) -> Result<Self, crate::LibraryError> {
+        let before = Presence::read(library.games(), library.root());
+        let installed: std::collections::HashSet<_> =
+            library.games().iter().map(|g| g.id.clone()).collect();
+        let entries = library.apply_prepared_import(pending, allow_updates)?;
+        let first_import_setups = library
+            .config()
+            .first_import_setup
+            .requests(before, Presence::read(&entries, library.root()));
+        let pocketpc_import_options = entries
+            .iter()
+            .filter(|game| !installed.contains(&game.id) && !library.is_demo_card(&game.id))
+            .filter_map(|game| {
+                crate::gpu_profile::ImportAdvice::for_game(game, library.root())
+                    .map(|advice| (game.id.clone(), advice))
+            })
+            .collect();
+        Ok(Self {
+            entries,
+            first_import_setups,
+            pocketpc_import_options,
+        })
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Platform {

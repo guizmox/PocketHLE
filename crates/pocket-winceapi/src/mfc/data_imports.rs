@@ -589,7 +589,7 @@ mod tests {
         });
         cpu.write_mem(0x1000, &0x31000000u32.to_le_bytes()).unwrap();
         assert!(super::bind(&mut cpu, &mut k).is_err());
-        k.modules.push(LoadedModule {
+        k.publish_module(LoadedModule {
             handle: 0x30000000,
             base: 0x30000000,
             name: "mfcce300.dll".into(),

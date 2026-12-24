@@ -10,7 +10,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn send_input(&self, ev: InputEvent) {
-        if self.live_grid && self.stylus_editor.is_some() {
+        if self.grid.live && self.stylus.editor.is_some() {
             return;
         }
         match ev {
@@ -60,13 +60,13 @@ impl PocketLauncher {
             } => {
                 if self.running_is_gizmondo
                     || self.screen != Screen::Run
-                    || self.pointer_down_at.is_some()
-                    || self.right_pointer_down_at.is_some()
-                    || self.stylus_grid_router.active()
+                    || self.stylus.pointer_down_at.is_some()
+                    || self.stylus.right_pointer_down_at.is_some()
+                    || self.grid.router.active()
                 {
                     return;
                 }
-                if let Some(frame) = self.last_frame_snapshot.as_ref() {
+                if let Some(frame) = self.presentation.snapshot.as_ref() {
                     let point = self.center_tap.borrow_mut().press(
                         self.input_gesture_clock.elapsed().as_millis() as u64,
                         frame.width,
@@ -91,7 +91,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn dispatch_input(&self, ev: InputEvent) {
-        if self.live_grid && self.stylus_editor.is_some() {
+        if self.grid.live && self.stylus.editor.is_some() {
             return;
         }
         {
@@ -190,12 +190,12 @@ impl PocketLauncher {
         self.cancel_center_tap();
         self.input_gestures.clear();
         self.cancel_grid();
-        self.grid_modifiers = [false; 4];
+        self.grid.modifiers = [false; 4];
         if self.steering_axes != (0, 0) {
             self.send_input(InputEvent::TouchSteeringPosition { x: 0, y: 0 });
             self.steering_axes = (0, 0);
         }
-        self.stylus_pointer.cancel_click();
+        self.stylus.pointer.cancel_click();
         self.pending_binding_commands.borrow_mut().retain(|v| {
             !matches!(
                 *v,
@@ -203,17 +203,17 @@ impl PocketLauncher {
                     | pocket_library::keybindings::STYLUS_RELEASE_COMMAND
             )
         });
-        self.stylus_tick = Instant::now();
-        self.stylus_keyboard.clear();
-        self.stylus_gamepad.clear();
-        self.stylus_touch = [0.0; 4];
-        if self.stylus_last != (0, 0) {
+        self.stylus.tick = Instant::now();
+        self.stylus.keyboard.clear();
+        self.stylus.gamepad.clear();
+        self.stylus.touch = [0.0; 4];
+        if self.stylus.last != (0, 0) {
             self.send_input(InputEvent::StylusAim { x: 0, y: 0 });
         }
-        self.stylus_last = (0, 0);
-        self.deck_view_press = None;
-        self.deck_menu_press = None;
-        self.gamepad_held.clear();
+        self.stylus.last = (0, 0);
+        self.pad.view_press = None;
+        self.pad.menu_press = None;
+        self.pad.held.clear();
         for vk in self.held.drain_all() {
             self.send_input(InputEvent::KeyUp { vk });
         }

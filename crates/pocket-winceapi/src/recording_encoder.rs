@@ -145,7 +145,7 @@ impl Mp4Encoder {
     }
     fn write_slot(&mut self, rgba: Option<&[u8]>, pcm: &[u8]) -> io::Result<()> {
         if rgba.is_some_and(|pixels| pixels.len() != self.width as usize * self.height as usize * 4)
-            || pcm.len() % 4 != 0
+            || !pcm.len().is_multiple_of(4)
         {
             return Err(io::Error::other("Invalid recording buffers"));
         }

@@ -55,10 +55,7 @@ impl PocketLauncher {
         self.end_data_operation();
         let (title, message) = match result {
             Ok((message, selected_game)) => {
-                self.analysis_cache.clear();
-                self.game_card_metadata.clear();
-                self.screen_cache.clear();
-                self.icon_cache.clear();
+                self.cards.clear();
                 self.reload_library();
                 self.status = "Application data updated.".into();
                 if selected_game
@@ -84,19 +81,19 @@ impl PocketLauncher {
     }
 
     pub(super) fn finish_shell_data(&mut self, result: Result<usize, String>) {
-        self.gtshell_data_importing = false;
-        self.gtshell_data_notice = Some(match result {
+        self.startup.data_importing = false;
+        self.startup.data_notice = Some(match result {
             Ok(count) => format!("Imported or updated {count} records."),
             Err(error) => format!("Import failed: {error}"),
         });
     }
 
     pub(super) fn finish_shell_card(&mut self, result: Result<std::path::PathBuf, String>) {
-        self.gtshell_data_importing = false;
-        self.gtshell_data_notice = Some(match result {
+        self.startup.data_importing = false;
+        self.startup.data_notice = Some(match result {
             Ok(card) => {
                 self.reload_library();
-                if let Some((game, _)) = self.gtshell_startup.as_mut() {
+                if let Some((game, _)) = self.startup.shell.as_mut() {
                     game.settings.storage_card_dir = Some(card);
                 }
                 "SD card imported.".into()
@@ -111,7 +108,7 @@ impl PocketLauncher {
             Ok(message) => {
                 self.status = message;
                 self.reload_library_and_clear_cards();
-                self.screen_cache.clear();
+                self.cards.clear_display();
                 self.selected_game = None;
             }
             Err(error) => {
@@ -124,7 +121,7 @@ impl PocketLauncher {
 
     pub(super) fn finish_colors_unlock(&mut self, result: Result<String, String>) {
         self.library_busy = false;
-        self.colors_startup_notice = Some((
+        self.startup.colors_notice = Some((
             "Unlock Turf Wars + Tag Editor".into(),
             result.unwrap_or_else(|error| format!("Could not unlock Colors menus: {error}")),
         ));
@@ -136,7 +133,7 @@ impl PocketLauncher {
         pending: PreparedImport,
     ) {
         self.executable_picker.reset();
-        self.pending_import = Some(pending);
+        self.imports.pending = Some(pending);
         self.deck_library_actions.clear();
         self.controller_ui.stop_repeat();
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -145,8 +142,7 @@ impl PocketLauncher {
 
     fn reload_library_and_clear_cards(&mut self) {
         self.reload_library();
-        self.icon_cache.clear();
-        self.game_card_metadata.clear();
+        self.cards.clear_artwork();
     }
 
     pub(super) fn finish_import(&mut self, games: ImportedGames) {
@@ -155,11 +151,11 @@ impl PocketLauncher {
             pocketpc_import_options,
             first_import_setups,
         } = games;
-        self.first_import_setups.extend(first_import_setups);
-        self.pocketpc_import_options.extend(pocketpc_import_options);
+        self.imports.setups.extend(first_import_setups);
+        self.imports.options.extend(pocketpc_import_options);
         self.library_busy = false;
-        let updated = self.updating_import;
-        self.updating_import = false;
+        let updated = self.imports.updating;
+        self.imports.updating = false;
         self.status = format!(
             "{} {} game(s).",
             if updated {
@@ -185,7 +181,7 @@ impl PocketLauncher {
             };
             self.selected_game = Some(id.clone());
             if !updated && entries.len() == 1 && self.library.is_demo_card(&id) {
-                self.demo_import = Some((id, name));
+                self.imports.demo = Some((id, name));
             } else {
                 self.queue_import_names(&entries);
             }
@@ -193,7 +189,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn fail_import(&mut self, e: String) {
-        self.updating_import = false;
+        self.imports.updating = false;
         self.library_busy = false;
         self.status = format!("Import failed: {e}");
         if e != "cancelled" {

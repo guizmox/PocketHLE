@@ -8,9 +8,6 @@ use crate::CallCtx;
 use pocket_kernel::handles::HandleObject;
 use pocket_kernel::{DispatchOutcome, KernelError};
 
-/// First handle handed out by [`find_first_file_w`].
-const FIND_HANDLE_BASE: u32 = 0xDEAD_F000;
-
 /// Offset of `cFileName` inside Windows CE's `WIN32_FIND_DATAW`.
 ///
 /// CE's layout is *not* the desktop one: it stores a single `dwOID` at
@@ -125,9 +122,7 @@ pub(super) fn find_first_flash_card(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
         return Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE));
     };
     write_find_data(ctx, out, &first)?;
-    let handle = FIND_HANDLE_BASE.saturating_add(ctx.kernel.next_find_handle);
-    ctx.kernel.next_find_handle = ctx.kernel.next_find_handle.wrapping_add(1);
-    ctx.kernel.find_handles.insert(handle, entries);
+    let handle = ctx.kernel.searches.open(entries);
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
 
@@ -154,11 +149,7 @@ pub(super) fn find_first_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
                 .to_string();
             let entry = pocket_kernel::vfs::FindEntry { name, info };
             write_find_data(ctx, out, &entry)?;
-            let handle = FIND_HANDLE_BASE.saturating_add(ctx.kernel.next_find_handle);
-            ctx.kernel.next_find_handle = ctx.kernel.next_find_handle.wrapping_add(1);
-            ctx.kernel
-                .find_handles
-                .insert(handle, std::collections::VecDeque::new());
+            let handle = ctx.kernel.searches.open(Default::default());
             return Ok(DispatchOutcome::ReturnedR0(handle));
         }
     }
@@ -181,14 +172,13 @@ pub(super) fn find_first_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
         return Ok(DispatchOutcome::ReturnedR0(INVALID_HANDLE_VALUE));
     };
     write_find_data(ctx, out, &first)?;
-    let handle = FIND_HANDLE_BASE.saturating_add(ctx.kernel.next_find_handle);
-    ctx.kernel.next_find_handle = ctx.kernel.next_find_handle.wrapping_add(1);
+    let remaining = matches.len();
+    let handle = ctx.kernel.searches.open(matches);
     log::debug!(
         "FindFirstFileW({pattern:?}) -> 0x{handle:08x} first={:?} ({} more)",
         first.name,
-        matches.len()
+        remaining
     );
-    ctx.kernel.find_handles.insert(handle, matches);
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
 
@@ -196,7 +186,7 @@ pub(super) fn find_first_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
 pub(super) fn find_next_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     let out = ctx.arg_u32(1)?;
-    if !ctx.kernel.find_handles.contains_key(&handle) {
+    if !ctx.kernel.searches.contains(handle) {
         set_thread_error(ctx, 6);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -204,19 +194,11 @@ pub(super) fn find_next_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let next = ctx
-        .kernel
-        .find_handles
-        .get(&handle)
-        .and_then(|entries| entries.front().cloned());
+    let next = ctx.kernel.searches.peek(handle).cloned();
     match next {
         Some(entry) => {
             write_find_data(ctx, out, &entry)?;
-            ctx.kernel
-                .find_handles
-                .get_mut(&handle)
-                .unwrap()
-                .pop_front();
+            ctx.kernel.searches.advance(handle);
             Ok(DispatchOutcome::ReturnedR0(1))
         }
         None => {
@@ -229,7 +211,7 @@ pub(super) fn find_next_file_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
 /// `BOOL FindClose(HANDLE hFindFile)`
 pub(super) fn find_close(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let h = ctx.arg_u32(0)?;
-    if ctx.kernel.find_handles.remove(&h).is_some() {
+    if ctx.kernel.searches.close(h) {
         Ok(DispatchOutcome::ReturnedR0(1))
     } else {
         set_thread_error(ctx, 6);

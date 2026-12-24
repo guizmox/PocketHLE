@@ -8,7 +8,7 @@ impl PocketLauncher {
             self.bindings_visual.clear_live();
         }
         if !focused {
-            self.menu_host_press.clear();
+            self.pad.host_press.clear();
         }
         if self.screen != Screen::Run
             || !focused
@@ -17,19 +17,19 @@ impl PocketLauncher {
         {
             // UI frames release guest inputs, but a focused View press must
             // survive until release so the UI uses the same tap/hold gesture.
-            let view_press = if focused { self.deck_view_press } else { None };
+            let view_press = if focused { self.pad.view_press } else { None };
             self.release_all_keys();
-            self.deck_view_press = view_press;
+            self.pad.view_press = view_press;
         }
         let windows_ce = self.screen == Screen::Run && self.running_windows_ce;
         self.gamepad_rx.set_accelerometer_enabled(
             !windows_ce
                 && !self.running_simulated_tilt
-                && !(self.live_grid && self.stylus_editor.is_some())
-                && (!self.running_accelerometer_aim || !self.stylus_pointer.pointer),
+                && !(self.grid.live && self.stylus.editor.is_some())
+                && (!self.running_accelerometer_aim || !self.stylus.pointer.pointer),
         );
         self.gamepad_rx.set_output(
-            self.gamepad_selected,
+            self.pad.selected,
             self.screen == Screen::Run
                 && !windows_ce
                 && self.file_dialog.is_none()
@@ -53,8 +53,8 @@ impl PocketLauncher {
         }
         let key = (device, control.to_owned());
         if down {
-            self.menu_host_press.entry(key).or_insert_with(Instant::now);
-        } else if let Some(at) = self.menu_host_press.remove(&key) {
+            self.pad.host_press.entry(key).or_insert_with(Instant::now);
+        } else if let Some(at) = self.pad.host_press.remove(&key) {
             if control == "Select" {
                 if at.elapsed() < Duration::from_millis(650) {
                     let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -102,7 +102,7 @@ impl PocketLauncher {
                     value,
                 } => self.handle_aim_axis(ctx, device, horizontal, value),
                 crate::gamepad::Event::Error(error) => {
-                    self.gamepad_error = Some(error);
+                    self.pad.error = Some(error);
                     self.bindings_visual.clear_live();
                 }
                 crate::gamepad::Event::Devices(devices) => self.update_gamepad_devices(devices),
@@ -129,25 +129,23 @@ impl PocketLauncher {
         if self.axis_blocked() {
             return;
         }
-        if Some(device) == self.gamepad_selected
-            && ctx.input(|i| i.viewport().focused.unwrap_or(true))
+        if Some(device) == self.pad.selected && ctx.input(|i| i.viewport().focused.unwrap_or(true))
         {
             if self.capture_grid_axis(ctx, false, horizontal, value) {
                 return;
             }
-            if let Some(editor) = self.stylus_editor.as_mut() {
+            if let Some(editor) = self.stylus.editor.as_mut() {
                 editor.axis(horizontal, value);
                 return;
             }
         }
-        if Some(device) == self.gamepad_selected
-            && ctx.input(|i| i.viewport().focused.unwrap_or(true))
+        if Some(device) == self.pad.selected && ctx.input(|i| i.viewport().focused.unwrap_or(true))
         {
             self.route_grid_axis(false, horizontal, value);
         }
         if (self.touch_steering_enabled()
             || (self.screen == Screen::Run && self.running_simulated_tilt))
-            && Some(device) == self.gamepad_selected
+            && Some(device) == self.pad.selected
             && ctx.input(|i| i.viewport().focused.unwrap_or(true))
         {
             let value = (value.clamp(-1.0, 1.0) * 1000.0) as i16;
@@ -173,8 +171,7 @@ impl PocketLauncher {
         if self.axis_blocked() {
             return;
         }
-        if Some(device) == self.gamepad_selected
-            && ctx.input(|i| i.viewport().focused.unwrap_or(true))
+        if Some(device) == self.pad.selected && ctx.input(|i| i.viewport().focused.unwrap_or(true))
         {
             if self.capture_grid_axis(ctx, true, horizontal, value) {
                 return;
@@ -185,7 +182,7 @@ impl PocketLauncher {
         }
         if self.screen == Screen::Run
             && !self.running_is_gizmondo
-            && Some(device) == self.gamepad_selected
+            && Some(device) == self.pad.selected
         {
             let (negative, positive) = if horizontal {
                 ("RightStickLeft", "RightStickRight")
@@ -196,31 +193,30 @@ impl PocketLauncher {
                 let key = (device, name.to_string());
                 let strength = ((strength - 0.18) / 0.82).clamp(0.0, 1.0);
                 if strength > 0.0 {
-                    self.stylus_gamepad.insert(key, strength);
+                    self.stylus.gamepad.insert(key, strength);
                 } else {
-                    self.stylus_gamepad.remove(&key);
+                    self.stylus.gamepad.remove(&key);
                 }
             }
         }
     }
 
     fn update_gamepad_devices(&mut self, devices: Vec<(usize, String)>) {
-        let connected = devices
-            .iter()
-            .any(|(id, _)| Some(*id) == self.gamepad_selected);
+        let connected = devices.iter().any(|(id, _)| Some(*id) == self.pad.selected);
         if !connected {
-            self.stylus_pointer.cancel_click();
-            if self.gamepad_selected.is_some() {
+            self.stylus.pointer.cancel_click();
+            if self.pad.selected.is_some() {
                 self.cancel_grid();
                 self.send_input(InputEvent::TouchSteeringPosition { x: 0, y: 0 });
                 self.steering_axes = (0, 0);
             }
         }
         self.deck_nav_repeat = None;
-        self.deck_menu_press = None;
-        self.deck_view_press = None;
+        self.pad.menu_press = None;
+        self.pad.view_press = None;
         let disconnected: Vec<_> = self
-            .gamepad_devices
+            .pad
+            .devices
             .iter()
             .filter(|(id, _)| !devices.iter().any(|(new, _)| new == id))
             .map(|(id, _)| *id)
@@ -229,22 +225,25 @@ impl PocketLauncher {
             let edges = self.input_gestures.cancel_prefix(&format!("pad:{id}:"));
             self.send_gesture_edges(edges);
         }
-        self.menu_host_press
+        self.pad
+            .host_press
             .retain(|(id, _), _| devices.iter().any(|(device, _)| device == id));
-        self.gamepad_devices = devices;
-        self.bindings_visual
-            .retain_live_devices(&self.gamepad_devices);
-        self.stylus_gamepad
-            .retain(|(id, _), _| self.gamepad_devices.iter().any(|(device, _)| device == id));
+        self.pad.devices = devices;
+        self.bindings_visual.retain_live_devices(&self.pad.devices);
+        self.stylus
+            .gamepad
+            .retain(|(id, _), _| self.pad.devices.iter().any(|(device, _)| device == id));
         if !connected {
-            self.gamepad_selected = self.gamepad_devices.first().map(|(id, _)| *id);
+            self.pad.selected = self.pad.devices.first().map(|(id, _)| *id);
         }
         let gone: Vec<_> = self
-            .gamepad_held
+            .pad
+            .held
             .keys()
             .filter(|(id, _)| {
                 !self
-                    .gamepad_devices
+                    .pad
+                    .devices
                     .iter()
                     .any(|(connected, _)| connected == id)
             })
@@ -274,7 +273,7 @@ impl PocketLauncher {
             return;
         }
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        let selected = Some(device) == self.gamepad_selected;
+        let selected = Some(device) == self.pad.selected;
         if !selected || !focused {
             return;
         }
@@ -307,7 +306,7 @@ impl PocketLauncher {
         } else {
             rotate_direction_vk(vk, (4 - rotation_turns(self.game_rotation)) % 4)
         };
-        self.gamepad_held.insert((device, control), vk);
+        self.pad.held.insert((device, control), vk);
         if self.held.press(InputSource::Gamepad, vk) {
             self.send_input(InputEvent::KeyDown { vk });
         }
@@ -319,25 +318,25 @@ impl PocketLauncher {
         control: &str,
         down: bool,
     ) -> bool {
-        if down && Some(device) == self.gamepad_selected {
+        if down && Some(device) == self.pad.selected {
             crate::controller_labels::activate(ctx, device);
         }
-        if self.live_grid
+        if self.grid.live
             && self.screen == Screen::Run
-            && Some(device) == self.gamepad_selected
+            && Some(device) == self.pad.selected
             && ctx.input(|i| i.viewport().focused.unwrap_or(true))
         {
             if self.live_grid_chord(control, down) {
                 ctx.request_repaint();
                 return true;
             }
-            if self.stylus_editor.is_some() {
+            if self.stylus.editor.is_some() {
                 self.stylus_editor_pad(ctx, control, down);
                 return true;
             }
         }
         if self.run_diagnostic.is_some() {
-            if Some(device) == self.gamepad_selected
+            if Some(device) == self.pad.selected
                 && ctx.input(|i| i.viewport().focused.unwrap_or(true))
             {
                 if down {
@@ -351,11 +350,11 @@ impl PocketLauncher {
         }
         // Host gestures precede binding capture and generic menu navigation.
         if self.screen != Screen::Run
-            && Some(device) == self.gamepad_selected
+            && Some(device) == self.pad.selected
             && ctx.input(|i| i.viewport().focused.unwrap_or(true))
             && matches!(control, "Select" | "Start")
         {
-            if let Some(editor) = self.stylus_editor.as_mut().filter(|e| e.waiting.is_some()) {
+            if let Some(editor) = self.stylus.editor.as_mut().filter(|e| e.waiting.is_some()) {
                 if down {
                     editor.reserved_input_attempt();
                 }
@@ -375,7 +374,7 @@ impl PocketLauncher {
         }
         if self.screen == Screen::InputSettings {
             let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-            if Some(device) == self.gamepad_selected && focused {
+            if Some(device) == self.pad.selected && focused {
                 self.bindings_visual.live_input(device, control, down);
                 if self.input_controller {
                     self.bindings_visual.controller_shortcut(device);
@@ -389,7 +388,7 @@ impl PocketLauncher {
         }
         if self.screen == Screen::Run
             && !self.running_is_gizmondo
-            && Some(device) == self.gamepad_selected
+            && Some(device) == self.pad.selected
             && pocket_library::stylus::controller_reserved(control, false)
         {
             if control == "RightThumb" && ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
@@ -407,8 +406,7 @@ impl PocketLauncher {
         control: &str,
         down: bool,
     ) -> bool {
-        if Some(device) != self.gamepad_selected
-            || !ctx.input(|i| i.viewport().focused.unwrap_or(true))
+        if Some(device) != self.pad.selected || !ctx.input(|i| i.viewport().focused.unwrap_or(true))
         {
             return false;
         }
@@ -419,7 +417,7 @@ impl PocketLauncher {
             }
             return true;
         }
-        if self.demo_import.is_some() && !self.library_busy {
+        if self.imports.demo.is_some() && !self.library_busy {
             if !down {
                 self.controller_ui.release(control);
             } else if matches!(control, "South" | "East") {
@@ -428,7 +426,7 @@ impl PocketLauncher {
             }
             return true;
         }
-        if let Some(pending) = self.pending_import.as_ref() {
+        if let Some(pending) = self.imports.pending.as_ref() {
             let confirming_update =
                 matches!(pending.next_review(), pocket_library::ImportReview::Update);
             if !down {
@@ -441,10 +439,10 @@ impl PocketLauncher {
             ctx.request_repaint();
             return true;
         }
-        if self.first_import_setup.is_some() {
+        if self.imports.current_setup.is_some() {
             if down {
                 if control == "East" {
-                    if let Some(setup) = self.first_import_setup.as_mut() {
+                    if let Some(setup) = self.imports.current_setup.as_mut() {
                         setup.skip = true;
                     }
                 } else {
@@ -458,7 +456,7 @@ impl PocketLauncher {
         }
         if self.screen == Screen::Library
             && !self.library_busy
-            && !self.pocketpc_import_options.is_empty()
+            && !self.imports.options.is_empty()
             && self.rename_draft.is_none()
             && self.file_dialog.is_none()
             && self.add_data.is_none()
@@ -472,11 +470,11 @@ impl PocketLauncher {
             ctx.request_repaint();
             return true;
         }
-        if self.screen == Screen::GameSettings && self.grid_preview {
+        if self.screen == Screen::GameSettings && self.grid.preview {
             if !down {
                 self.controller_ui.release(control);
             } else if control == "East" {
-                self.grid_preview = false;
+                self.grid.preview = false;
                 self.controller_ui.stop_repeat();
             } else {
                 self.controller_ui.press(control);
@@ -494,7 +492,7 @@ impl PocketLauncher {
         control: &str,
         down: bool,
     ) -> bool {
-        if Some(device) == self.gamepad_selected
+        if Some(device) == self.pad.selected
             && ctx.input(|i| i.viewport().focused.unwrap_or(true))
             && self.route_long_press(true, device, control, down)
         {
@@ -503,8 +501,8 @@ impl PocketLauncher {
         if (self.file_dialog.is_some()
             || self.restore_archive.is_some()
             || self.add_data.is_some()
-            || self.gtshell_startup.is_some())
-            && Some(device) == self.gamepad_selected
+            || self.startup.shell.is_some())
+            && Some(device) == self.pad.selected
             && ctx.input(|i| i.viewport().focused.unwrap_or(true))
         {
             if !down {
@@ -529,16 +527,16 @@ impl PocketLauncher {
         if (self.touch_steering_enabled()
             || (self.screen == Screen::Run && self.running_simulated_tilt))
             && control.starts_with("LeftStick")
-            && Some(device) == self.gamepad_selected
+            && Some(device) == self.pad.selected
         {
             return true;
         }
-        if Some(device) == self.gamepad_selected
-            && ctx.input(|i| i.viewport().focused.unwrap_or(true))
+        if Some(device) == self.pad.selected && ctx.input(|i| i.viewport().focused.unwrap_or(true))
         {
             if (control.starts_with("LeftStick") || control.starts_with("RightStick"))
                 && (self
-                    .stylus_editor
+                    .stylus
+                    .editor
                     .as_ref()
                     .is_some_and(|e| e.owns_stick_input(control))
                     || self.grid_assigned(&HostInput::Controller(control.to_owned())))
@@ -561,11 +559,12 @@ impl PocketLauncher {
         self.controller_ui.release(&control);
         if control == "Select"
             && self
-                .deck_view_press
+                .pad
+                .view_press
                 .as_ref()
                 .is_some_and(|(id, _)| *id == device)
         {
-            if let Some((_, pressed_at)) = self.deck_view_press.take() {
+            if let Some((_, pressed_at)) = self.pad.view_press.take() {
                 if ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
                     let elapsed = pressed_at.elapsed();
                     if self.screen == Screen::Run
@@ -583,11 +582,12 @@ impl PocketLauncher {
         }
         if control == "Start"
             && self
-                .deck_menu_press
+                .pad
+                .menu_press
                 .as_ref()
                 .is_some_and(|(id, _)| *id == device)
         {
-            if let Some((_, pressed_at)) = self.deck_menu_press.take() {
+            if let Some((_, pressed_at)) = self.pad.menu_press.take() {
                 if self.screen == Screen::Run && ctx.input(|i| i.viewport().focused.unwrap_or(true))
                 {
                     match crate::deck_navigation::right_fn_action(pressed_at.elapsed(), true) {
@@ -602,7 +602,7 @@ impl PocketLauncher {
                 }
             }
         }
-        if Some(device) == self.gamepad_selected
+        if Some(device) == self.pad.selected
             && self
                 .deck_nav_repeat
                 .as_ref()
@@ -614,11 +614,9 @@ impl PocketLauncher {
     }
 
     pub(super) fn release_gamepad_control(&mut self, key: &(usize, String)) {
-        self.stylus_gamepad.remove(key);
-        if let Some(vk) = self.gamepad_held.remove(key) {
-            if !self.gamepad_held.values().any(|other| *other == vk)
-                && self.held.release(InputSource::Gamepad, vk)
-            {
+        self.stylus.gamepad.remove(key);
+        if let Some(vk) = self.pad.release(key) {
+            if self.held.release(InputSource::Gamepad, vk) {
                 self.send_input(InputEvent::KeyUp { vk });
             }
         }
@@ -669,7 +667,7 @@ impl PocketLauncher {
             format!("Scaling Filter: {}", self.upscale_filter.label()),
             Instant::now() + Duration::from_secs(3),
         ));
-        if let Some(frame) = self.last_frame_snapshot.clone() {
+        if let Some(frame) = self.presentation.snapshot.clone() {
             self.refresh_frame_texture(ctx, &frame);
         }
     }

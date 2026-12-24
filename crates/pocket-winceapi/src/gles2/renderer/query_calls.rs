@@ -170,6 +170,51 @@ impl Renderer {
         Ok(0)
     }
 
+    /// Relinked programs may have different host locations after restore.
+    pub(super) fn set_uniform(&mut self, name: &str, ctx: &mut GlIo<'_, '_>) -> Result<u32> {
+        let Some(uniform_location) = self.uniform_host(self.uniform_program, ctx.arg_i32(0)?)
+        else {
+            return Ok(self.reject(0x0502));
+        };
+        match name {
+            "glUniform1i" => {
+                invoke!(self,name,(uniform_location => i32, ctx.arg_i32(1)? => i32),())
+            }
+            "glUniform2i" => {
+                invoke!(self,name,(uniform_location => i32, ctx.arg_i32(1)? => i32, ctx.arg_i32(2)? => i32),())
+            }
+            "glUniform3i" => {
+                invoke!(self,name,(uniform_location => i32, ctx.arg_i32(1)? => i32, ctx.arg_i32(2)? => i32, ctx.arg_i32(3)? => i32),())
+            }
+            "glUniform4i" => {
+                invoke!(self,name,(uniform_location => i32, ctx.arg_i32(1)? => i32, ctx.arg_i32(2)? => i32, ctx.arg_i32(3)? => i32, ctx.arg_i32(4)? => i32),())
+            }
+            "glUniform1f" => {
+                invoke!(self,name,(uniform_location => i32, f32::from_bits(ctx.arg_u32(1)?) => f32),())
+            }
+            "glUniform2f" => {
+                invoke!(self,name,(uniform_location => i32, f32::from_bits(ctx.arg_u32(1)?) => f32, f32::from_bits(ctx.arg_u32(2)?) => f32),())
+            }
+            "glUniform3f" => {
+                invoke!(self,name,(uniform_location => i32, f32::from_bits(ctx.arg_u32(1)?) => f32, f32::from_bits(ctx.arg_u32(2)?) => f32, f32::from_bits(ctx.arg_u32(3)?) => f32),())
+            }
+            "glUniform4f" => {
+                invoke!(self,name,(uniform_location => i32, f32::from_bits(ctx.arg_u32(1)?) => f32, f32::from_bits(ctx.arg_u32(2)?) => f32, f32::from_bits(ctx.arg_u32(3)?) => f32, f32::from_bits(ctx.arg_u32(4)?) => f32),())
+            }
+            "glUniform1fv" | "glUniform2fv" | "glUniform3fv" | "glUniform4fv" | "glUniform1iv"
+            | "glUniform2iv" | "glUniform3iv" | "glUniform4iv" => {
+                return self.call_uniform_vector(name, ctx, uniform_location)
+            }
+            "glUniformMatrix2fv" | "glUniformMatrix3fv" | "glUniformMatrix4fv" => {
+                return self.call_uniform_matrix(name, ctx, uniform_location)
+            }
+            _ => {
+                log::warn!("Unsupported guest GLES2 call {name}");
+                return Ok(self.reject(0x0502));
+            }
+        }
+        Ok(0)
+    }
     pub(super) fn call_uniform_vector(
         &mut self,
         name: &str,

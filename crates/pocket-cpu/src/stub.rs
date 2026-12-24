@@ -167,8 +167,8 @@ impl Cpu for StubCpu {
             .checked_add(size)
             .ok_or(CpuError::BadMemory { va, size })?;
         if size == 0
-            || va % PAGE_SIZE != 0
-            || size % PAGE_SIZE != 0
+            || !va.is_multiple_of(PAGE_SIZE)
+            || !size.is_multiple_of(PAGE_SIZE)
             || (va..end)
                 .step_by(PAGE_SIZE as usize)
                 .any(|p| !self.pages.contains_key(&p) && !self.images.pages.contains_key(&p))
@@ -197,7 +197,7 @@ impl Cpu for StubCpu {
         let end = va
             .checked_add(size)
             .ok_or(CpuError::BadMemory { va, size })?;
-        if va % PAGE_SIZE != 0 || size % PAGE_SIZE != 0 {
+        if !va.is_multiple_of(PAGE_SIZE) || !size.is_multiple_of(PAGE_SIZE) {
             return Err(CpuError::BadMemory { va, size });
         }
         for page in (va..end).step_by(PAGE_SIZE as usize) {

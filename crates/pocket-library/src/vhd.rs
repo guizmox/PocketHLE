@@ -50,7 +50,7 @@ impl Disk {
             return Err(bad("Only fixed VHD SD-card images are supported (not dynamic/differencing VHD or VHDX)"));
         }
         let size = be64(&footer, 48);
-        if size == 0 || size > len - 512 || size % 512 != 0 {
+        if size == 0 || size > len - 512 || !size.is_multiple_of(512) {
             return Err(bad("VHD virtual disk extends beyond its payload"));
         }
         Ok(Self { file, size })

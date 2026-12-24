@@ -420,6 +420,31 @@ mod tests {
     }
 
     #[test]
+    fn launcher_batch_prompts_once_for_first_ce_install() {
+        use crate::import_setup::{ImportedGames, Platform};
+        let source = tempfile::tempdir().unwrap();
+        let zip = archive(source.path());
+        let root = tempfile::tempdir().unwrap();
+        let mut library = Library::open(root.path()).unwrap();
+        for first in [true, false] {
+            let mut pending = library.prepare_import(&zip).unwrap();
+            let id = pending.entries()[0].id.clone();
+            assert!(pending.choose_ce_profile(&id, Profile::Ce6));
+            assert!(pending.choose_executable(&id, 0));
+            let result = ImportedGames::apply(&mut library, pending, false).unwrap();
+            assert_eq!(result.entries.len(), 1);
+            assert!(result.pocketpc_import_options.is_empty());
+            assert_eq!(
+                result.first_import_setups,
+                if first {
+                    vec![Platform::WindowsCe]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
+    #[test]
     fn import_review_resolves_ce_profile_before_the_launch_executable() {
         use crate::ImportReview;
         let source = tempfile::tempdir().unwrap();

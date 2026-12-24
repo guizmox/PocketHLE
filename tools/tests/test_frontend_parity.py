@@ -39,6 +39,22 @@ class FrontendParity(unittest.TestCase):
         tabs = self.desktop.split('ui.heading("Platforms")', 1)[1].split("] {", 1)[0]
         self.assertEqual(labels, strings(tabs))
 
+    def test_import_steps_are_exhaustive_on_both_frontends(self):
+        library = read(LIB / "lib.rs")
+        variants = library.split("pub enum ImportReview {", 1)[1].split("\n}", 1)[0]
+        names = set(re.findall(r"^    (\w+)", variants, re.MULTILINE))
+        self.assertIn("Ready", names)
+        expected = {re.sub(r"(?<!^)([A-Z])", r"_\1", name).lower() for name in names}
+        activity = read(APP / "MainActivity.kt")
+        dispatch = activity.split("private fun showPreparedImport(", 1)[1].split(
+            "private fun reviewCabinet(", 1
+        )[0]
+        steps = re.findall(r'"([a-z_]+)" -> ', dispatch)
+        self.assertCountEqual(expected, steps)
+        self.assertIn("cancelPreparedImport", dispatch.split("else ->", 1)[1])
+        desktop = read(ROOT / "frontends/pocket-desktop/src/app/import_review.rs")
+        self.assertEqual(names, set(re.findall(r"ImportReview::(\w+)", desktop)))
+
     def test_application_menu(self):
         labels = self.desktop.split("const GAME_MENU_LABELS:", 1)[1].split("];", 1)[0]
         resources = ET.parse(ANDROID / "res/values/strings.xml")

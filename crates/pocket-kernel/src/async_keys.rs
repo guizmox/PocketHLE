@@ -91,6 +91,6 @@ impl AsyncKeys {
     }
 
     pub fn take(&mut self, key: usize) -> bool {
-        self.pressed.get_mut(key).is_some_and(|p| std::mem::take(p))
+        self.pressed.get_mut(key).is_some_and(std::mem::take)
     }
 }

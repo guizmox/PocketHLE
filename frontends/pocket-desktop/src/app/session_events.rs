@@ -33,13 +33,11 @@ impl PocketLauncher {
         if self.shader_library.tuner.take().is_some() {
             self.shader_library.draft = None;
         }
-        self.last_frame_status = Some(outcome.summary.clone());
+        self.presentation.status = Some(outcome.summary.clone());
         // A finished game's final image is not displayed in the
         // library. Drop it and all UI-held sources before retirement.
         drop(outcome.framebuffer);
-        self.last_frame_snapshot = None;
-        self.last_frame_texture = None;
-        self.uploaded_image_id = None;
+        self.presentation.release_image();
         if let Some(renderer) = self.reconstruction.as_ref() {
             renderer
                 .lock()
@@ -52,8 +50,8 @@ impl PocketLauncher {
         self.shader_library.inspector.end_capture();
         self.system_media = SystemMediaView::default();
         self.release_all_keys();
-        self.pointer_down_at = None;
-        self.right_pointer_down_at = None;
+        self.stylus.pointer_down_at = None;
+        self.stylus.right_pointer_down_at = None;
         self.running_game = None;
         self.host_usage = None;
         self.upscale_filter = UpscaleFilter::None;
@@ -133,14 +131,14 @@ impl PocketLauncher {
     }
 
     fn poll_dependency_notice(&mut self, ctx: &egui::Context) {
-        if self.dependency_notice.is_none() {
-            if let Some(rx) = &self.dependency_notice_rx {
+        if self.notifications.dependency.is_none() {
+            if let Some(rx) = &self.notifications.dependency_rx {
                 if let Ok(message) = rx.try_recv() {
-                    self.dependency_notice = Some(message);
+                    self.notifications.dependency = Some(message);
                 }
             }
         }
-        if let Some(message) = self.dependency_notice.clone() {
+        if let Some(message) = self.notifications.dependency.clone() {
             egui::Window::new("PocketPC dependency")
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .collapsible(false)
@@ -148,16 +146,16 @@ impl PocketLauncher {
                 .show(ctx, |ui| {
                     ui.label(message);
                     if crate::controller_ui::button(ui, "OK").clicked() {
-                        self.dependency_notice = None;
+                        self.notifications.dependency = None;
                     }
                 });
         }
     }
 
     fn poll_gps_notices(&mut self) {
-        if let Some(rx) = &self.gps_notice_rx {
+        if let Some(rx) = &self.notifications.gps_rx {
             while let Ok((lat, lon)) = rx.try_recv() {
-                self.gps_notice = Some((
+                self.notifications.gps = Some((
                     format!(
                         "Fake GPS position refreshed!\nLatitude: {lat:.6}\nLongitude: {lon:.6}"
                     ),

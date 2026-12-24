@@ -177,7 +177,7 @@ impl Vfs {
                 return Ok(());
             }
         };
-        pending.enrolled.entry(key.into()).or_default().push(lease);
+        pending.enrolled.entry(key).or_default().push(lease);
         Ok(())
     }
 }

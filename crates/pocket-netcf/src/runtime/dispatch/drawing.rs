@@ -154,28 +154,26 @@ impl<'image> Startup<'image> {
                     return Err(vm::Fault::InvalidSignature);
                 }
                 self.forms.set_bitmap(*id, *w as u32, *h as u32);
-                return Ok(Handled(None));
+                Ok(Handled(None))
             }
             (Some(("System.Drawing", "Graphics")), Some("FromImage"), [Value::Reference(id)]) => {
-                return Ok(Handled(Some(Value::DrawingSurface(*id))));
+                Ok(Handled(Some(Value::DrawingSurface(*id))))
             }
             (
                 Some(("CompassHTC", "HTCCompass")),
                 Some(".ctor" | "Start" | "Stop"),
                 [Value::Reference(_)],
-            ) => return Ok(Handled(None)),
-            (Some(("CompassHTC", "HTCCompass")), Some("get_Angle"), [Value::Reference(_)]) => {
-                return Ok(Handled(Some(Value::Double(
-                    self.sensors.tilt_heading().to_bits(),
-                ))))
-            }
+            ) => Ok(Handled(None)),
+            (Some(("CompassHTC", "HTCCompass")), Some("get_Angle"), [Value::Reference(_)]) => Ok(
+                Handled(Some(Value::Double(self.sensors.tilt_heading().to_bits()))),
+            ),
             (
                 Some(("System.ComponentModel", "ComponentResourceManager")),
                 Some(".ctor"),
                 [Value::Reference(id), Value::ManagedType(ty)],
             ) => {
                 self.resource_types.insert(*id, *ty);
-                return Ok(Handled(None));
+                Ok(Handled(None))
             }
             (
                 Some(("System.Resources", "ResourceManager")),
@@ -195,7 +193,7 @@ impl<'image> Startup<'image> {
                 else {
                     return Ok(Handled(Some(Value::Null)));
                 };
-                return Ok(Handled(Some(Value::Image(self.forms.add_image(image)))));
+                Ok(Handled(Some(Value::Image(self.forms.add_image(image)))))
             }
             _ => Ok(Miss),
         }

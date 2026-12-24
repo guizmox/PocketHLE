@@ -102,16 +102,16 @@ impl PocketLauncher {
                         });
                     });
                 }
-                Screen::GameSettings if self.stylus_editor.is_some() => {
+                Screen::GameSettings if self.stylus.editor.is_some() => {
                     ui.heading("PocketPC controls");
                     self.ui_stylus_editor(ui.ctx());
                 }
-                Screen::GameSettings if self.grid_preview => {
+                Screen::GameSettings if self.grid.preview => {
                     if let Some((_, draft, _)) = self.game_settings_draft.as_ref() {
                         let grid = draft.pocketpc_stylus_grid.clone();
                         self.ui_grid_preview(ui.ctx(), &grid);
                     } else {
-                        self.grid_preview = false;
+                        self.grid.preview = false;
                     }
                 }
                 Screen::GameSettings => {
@@ -143,7 +143,7 @@ impl PocketLauncher {
             );
         }
         if let Some(message) = frame_policy::visible_notice(
-            &mut self.gps_notice,
+            &mut self.notifications.gps,
             self.screen == Screen::Run,
             Instant::now(),
         ) {

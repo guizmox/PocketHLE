@@ -30,6 +30,7 @@ mod gtshell;
 mod internet;
 mod power;
 mod runner;
+mod sensor;
 mod vibration;
 
 use anyhow::Context;
@@ -252,20 +253,14 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_windowsCeProfiles<'lo
 }
 
 fn prepared_import_json(token: u64, pending: &pocket_library::PreparedImport) -> String {
-    let choices: Vec<_> = pending
-        .platform_choices()
-        .into_iter()
-        .map(|(id, display_name)| serde_json::json!({"id":id,"display_name":display_name}))
-        .collect();
     serde_json::json!({
         "ok": true,
         "token": token.to_string(),
         "count": pending.entries().len(),
         "gizmondo_shell": pending.entries().iter().any(pocket_library::GameEntry::is_gizmondo_shell),
         "updates": pending.updates(),
-        "ce_profile_choices": pending.ce_profile_choices(),
         "ce_profiles": ce_profiles_json(),
-        "platform_choices": choices,
+        "review": pending.next_review(),
         "cabinet_choices": pending.cabinet_choices(),
         "executable_choices": pending.executable_choices()
     })
@@ -400,26 +395,24 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_commitPreparedImport<
         let root = jstring_to_path(&mut env, library_root).context("missing library root")?;
         let pending = take_prepared_import(&root, token as u64)?;
         let mut library = Library::open(&root)?;
-        let before = pocket_library::import_setup::Presence::read(library.games(), &root);
-        let existing_ids: std::collections::HashSet<_> = library
-            .games()
-            .iter()
-            .map(|entry| entry.id.clone())
-            .collect();
-        let entries = library.apply_prepared_import(pending, allow_updates != 0)?;
-        let setup_requests = library.config().first_import_setup.requests(
-            before,
-            pocket_library::import_setup::Presence::read(&entries, &root),
-        );
+        let pocket_library::import_setup::ImportedGames {
+            entries,
+            first_import_setups: setup_requests,
+            pocketpc_import_options,
+        } = pocket_library::import_setup::ImportedGames::apply(
+            &mut library,
+            pending,
+            allow_updates != 0,
+        )?;
+        let options: std::collections::HashMap<_, _> =
+            pocketpc_import_options.into_iter().collect();
         let mut values = entries
             .iter()
             .map(|entry| -> anyhow::Result<serde_json::Value> {
                 let mut value = serde_json::to_value(entry)?;
                 value["is_gizmondo"] = pocket_library::is_gizmondo_game(entry, &root).into();
-                if !existing_ids.contains(&entry.id) && !library.is_demo_card(&entry.id) {
-                    if let Some(options) = pocketpc_launch_options(entry, &root) {
-                        value["launch_options"] = options;
-                    }
+                if let Some(advice) = options.get(&entry.id) {
+                    value["launch_options"] = launch_options_json(entry, advice);
                 }
                 Ok(value)
             })
@@ -827,6 +820,12 @@ fn pocketpc_launch_options(
     root: &std::path::Path,
 ) -> Option<serde_json::Value> {
     let advice = pocket_library::gpu_profile::ImportAdvice::for_game(game, root)?;
+    Some(launch_options_json(game, &advice))
+}
+fn launch_options_json(
+    game: &pocket_library::GameEntry,
+    advice: &pocket_library::gpu_profile::ImportAdvice,
+) -> serde_json::Value {
     let profiles = if advice.choose_gpu_profile {
         pocket_library::gpu_profile::GpuCompatibilityProfile::ALL
             .into_iter()
@@ -835,7 +834,7 @@ fn pocketpc_launch_options(
     } else {
         Vec::new()
     };
-    Some(serde_json::json!({
+    serde_json::json!({
         "id": game.id,
         "display_name": game.display_name,
         "message": advice.message(),
@@ -843,7 +842,7 @@ fn pocketpc_launch_options(
         "current_screen": game.settings.screen,
         "profiles": profiles,
         "current_profile": game.settings.gpu_compatibility_profile,
-    }))
+    })
 }
 
 #[no_mangle]
@@ -1938,4 +1937,36 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_choosePreparedImportC
         result
             .unwrap_or_else(|e| serde_json::json!({"ok":false,"error":e.to_string()}).to_string()),
     )
+}
+
+#[test]
+fn import_review_wire_contract_matches_android() {
+    use pocket_library::ImportReview::*;
+    for (review, step) in [
+        (Cabinet, "cabinet"),
+        (
+            Platform {
+                id: "game".into(),
+                name: "Title".into(),
+            },
+            "platform",
+        ),
+        (
+            CeProfile {
+                id: "game".into(),
+                name: "Title".into(),
+            },
+            "ce_profile",
+        ),
+        (Executable, "executable"),
+        (Update, "update"),
+        (Ready, "ready"),
+    ] {
+        let json = serde_json::to_value(review).unwrap();
+        assert_eq!(json["step"], step);
+        if matches!(step, "platform" | "ce_profile") {
+            assert_eq!(json["id"], "game");
+            assert_eq!(json["name"], "Title");
+        }
+    }
 }

@@ -2,6 +2,7 @@
 
 mod arrays;
 mod builder;
+mod calls;
 mod fields;
 mod flow;
 pub(crate) mod numeric;
@@ -767,82 +768,6 @@ impl Machine {
         result
     }
     // A value constructor completes on the stack without an invocation.
-    fn prepare_call<'image>(
-        &mut self,
-        environment: &mut impl Environment<'image>,
-        instruction: Instruction,
-        target: u32,
-        stack: &mut Vec<Value>,
-    ) -> Result<Option<PreparedCall>, Fault> {
-        let method = environment
-            .signature(target)
-            .ok_or(Fault::MissingMethod(target))?;
-        let constructor = matches!(instruction, Instruction::NewObject(_));
-        if constructor && (!method.instance || method.returns_value) {
-            return Err(Fault::InvalidSignature);
-        }
-        let count = method
-            .parameters
-            .checked_add(usize::from(method.instance && !constructor))
-            .ok_or(Fault::InvalidSignature)?;
-        let start = stack.len().checked_sub(count).ok_or(Fault::Stack)?;
-        let mut operands = stack.split_off(start);
-        if let Instruction::ConstrainedCall(ty, _) = instruction {
-            if !method.instance
-                || !operands
-                    .first()
-                    .and_then(|v| self.read_address(*v))
-                    .is_some_and(|value| environment.constrained_type(ty, target, value))
-            {
-                return Err(Fault::UnsupportedCall(target));
-            }
-        }
-        if constructor {
-            if let Some(value) = environment.construct_value(target, &operands) {
-                stack.push(value);
-                return Ok(None);
-            }
-        }
-        let object = if constructor {
-            let object = self.allocate(Object::Instance {
-                constructor: target,
-                fields: BTreeMap::new(),
-            })?;
-            operands.insert(0, object);
-            Some(object)
-        } else {
-            None
-        };
-        if matches!(
-            instruction,
-            Instruction::CallVirtual(_) | Instruction::ConstrainedCall(..)
-        ) && operands.first() == Some(&Value::Null)
-        {
-            return Err(Fault::Reference);
-        }
-        let target = if matches!(instruction, Instruction::CallVirtual(_)) && target >> 24 == 6 {
-            operands
-                .first()
-                .and_then(|v| self.constructor(*v))
-                .map_or(target, |ctor| environment.virtual_target(ctor, target))
-        } else {
-            target
-        };
-        let object = match object {
-            Some(Value::Reference(id))
-                if target >> 24 == 6 && environment.record_constructor(target) =>
-            {
-                Some(Value::Record(Some(id)))
-            }
-            other => other,
-        };
-        Ok(Some(PreparedCall {
-            target,
-            operands,
-            object,
-            requires_result: method.returns_value || constructor,
-        }))
-    }
     fn execute<'image>(
         &mut self,
         environment: &mut impl Environment<'image>,
@@ -894,22 +819,8 @@ impl Machine {
                 Instruction::EndFinally => {
                     offset = finally_resume.take().ok_or(Fault::InvalidBranch)?;
                 }
-                Instruction::IsInstance(ty) => {
-                    let value = stack.last_mut().ok_or(Fault::Stack)?;
-                    if *value != Value::Null
-                        && !environment
-                            .is_instance(self, ty, *value)
-                            .ok_or(Fault::UnsupportedValueType(ty))?
-                    {
-                        *value = Value::Null;
-                    }
-                }
-                Instruction::CastClass(ty) => match stack.last() {
-                    Some(value @ Value::Adapter)
-                        if environment.is_instance(self, ty, *value) == Some(true) => {}
-                    Some(Value::Reference(_) | Value::Image(_) | Value::Null) => {}
-                    _ => return Err(Fault::ManagedException),
-                },
+                Instruction::IsInstance(ty) => self.test_instance(environment, ty, &mut stack)?,
+                Instruction::CastClass(ty) => self.check_cast(environment, ty, &stack)?,
                 Instruction::Branch(delta) => offset = flow::target(offset, delta)?,
                 Instruction::Switch { table, count } => {
                     offset = flow::switch(body, table, count, offset, &mut stack)?
@@ -1026,48 +937,21 @@ impl Machine {
                 | Instruction::CallVirtual(target)
                 | Instruction::ConstrainedCall(_, target)
                 | Instruction::NewObject(target) => {
-                    let Some(PreparedCall {
-                        target,
-                        operands,
-                        object,
-                        requires_result,
-                    }) = self.prepare_call(environment, instruction, target, &mut stack)?
+                    let Some(call) =
+                        self.prepare_call(environment, instruction, target, &mut stack)?
                     else {
                         continue;
                     };
-                    match self.invoke(environment, target, &operands, depth + 1) {
-                        Err(Fault::Yield) => {
-                            if !self.pump.running
-                                || returns_value
-                                || requires_result
-                                || finally_resume.is_some()
-                                || !clauses.is_empty()
-                                || depth != frame
-                            {
-                                return Err(Fault::UnsupportedSuspension);
-                            }
-                            self.pump.frames.push(pump::Frame {
-                                token,
-                                offset,
-                                stack,
-                            });
-                            return Err(Fault::Yield);
-                        }
-                        Ok(result) => {
-                            if let Some(value) = result.or(object) {
-                                stack.push(value);
-                            }
-                        }
-                        Err(error) => {
-                            offset = self.catch(
-                                environment,
-                                &clauses,
-                                instruction_offset,
-                                error,
-                                &mut stack,
-                            )?;
-                        }
-                    }
+                    let site = calls::CallSite {
+                        token,
+                        frame,
+                        depth,
+                        instruction_offset,
+                        clauses: &clauses,
+                        returns_value,
+                        finally_resume,
+                    };
+                    offset = self.invoke_prepared(environment, call, site, offset, &mut stack)?;
                 }
                 Instruction::Return => {
                     if stack.len() != usize::from(returns_value) {

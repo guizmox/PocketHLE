@@ -269,8 +269,8 @@ impl KernelState {
         self.image_metadata.versions.remove(&base);
         self.image_metadata.ce_function_tables.remove(&base);
         self.image_metadata.datafiles.remove(&base);
-        self.free_module_bases
-            .push(self.image_metadata.slots.remove(&base).unwrap_or(base));
+        self.module_slots
+            .recycle(self.image_metadata.slots.remove(&base).unwrap_or(base));
         Ok(())
     }
 }

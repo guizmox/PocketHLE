@@ -160,7 +160,7 @@ fn main() -> anyhow::Result<()> {
     let state = &mut emu.process_mut().unwrap().state;
     println!(
         "requested_stop={stopped} modules={} framebuffer={} active=0x{:08x}",
-        state.modules.len(),
+        state.loaded_modules().len(),
         state.framebuffer.frame_counter,
         state.active_window
     );
@@ -169,7 +169,7 @@ fn main() -> anyhow::Result<()> {
         anyhow::ensure!(!stopped, "legacy failure did not reproduce");
     } else {
         anyhow::ensure!(
-            stopped && state.modules.len() > 5,
+            stopped && state.loaded_modules().len() > 5,
             "startup still terminates before requested stop"
         );
     }

@@ -133,9 +133,9 @@ impl SharedRegion {
     }
     pub fn validate(&self, va: u32, size: u32, offset: u32, prot: Prot) -> Result<(), CpuError> {
         if size == 0
-            || va % 4096 != 0
-            || size % 4096 != 0
-            || offset % 4096 != 0
+            || !va.is_multiple_of(4096)
+            || !size.is_multiple_of(4096)
+            || !offset.is_multiple_of(4096)
             || va.checked_add(size).is_none()
             || u64::from(offset) + u64::from(size) > u64::from(self.memory.mapped_len())
             || (prot.contains(Prot::WRITE) && !self.memory.writable())

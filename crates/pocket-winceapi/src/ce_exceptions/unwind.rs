@@ -72,7 +72,7 @@ pub(super) fn function(
 ) -> Result<Option<Function>, KernelError> {
     let owner = ctx
         .kernel
-        .modules
+        .loaded_modules()
         .iter()
         .find(|m| {
             m.resident_regions

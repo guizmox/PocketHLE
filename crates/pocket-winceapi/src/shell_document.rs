@@ -960,7 +960,7 @@ fn query_call(
     f.set(ctx, 0, r)?;
     f.set(ctx, 1, t)?;
     f.set(ctx, 8, slot)?;
-    f.set(ctx, 9, u32::from(count))?;
+    f.set(ctx, 9, count)?;
     f.set(ctx, 18, completion_phase)?;
     if completion_phase == DOWNLOAD_COMMAND_RETURN {
         let document = word(ctx, r + 16)?;
@@ -1414,7 +1414,7 @@ fn resume_active_view(
     }
     ctx.cpu.write_mem(t + 64, &HLINK_TARGET)?;
     put(ctx, t + 24, 0)?;
-    return call(ctx, &f, 100, view, 15, &[0, t + 64, t + 24]);
+    call(ctx, &f, 100, view, 15, &[0, t + 64, t + 24])
 }
 
 fn resume_hyperlink(
@@ -1435,7 +1435,7 @@ fn resume_hyperlink(
         return finish(ctx, f, POINTER);
     }
     let flags = f.get(ctx, 8)?;
-    return call(ctx, &f, 101, target, 5, &[flags, t + NAVIGATION_LOCATION]);
+    call(ctx, &f, 101, target, 5, &[flags, t + NAVIGATION_LOCATION])
 }
 
 fn resume_close_view(
@@ -1459,7 +1459,7 @@ fn resume_close_view(
         return call(ctx, &f, 80, doc, 6, &[1]);
     }
     let result = f.get(ctx, 3)?;
-    return finish(ctx, f, result);
+    finish(ctx, f, result)
 }
 
 fn resume_location(
@@ -1494,7 +1494,7 @@ fn resume_location(
     let moniker = word(ctx, t + 16)?;
     com::own(ctx, &f, moniker)?;
     let binding = word(ctx, t + 20)?;
-    return call(ctx, &f, 93, moniker, 20, &[binding, 0, t + 8]);
+    call(ctx, &f, 93, moniker, 20, &[binding, 0, t + 8])
 }
 
 fn resume_query(
@@ -1515,7 +1515,7 @@ fn resume_query(
         args.push(word(ctx, t + 32 + i * 4)?);
     }
     let completion_phase = f.get(ctx, 18)?;
-    return call(
+    call(
         ctx,
         &f,
         if completion_phase == 0 {
@@ -1526,7 +1526,7 @@ fn resume_query(
         object,
         slot,
         &args,
-    );
+    )
 }
 
 fn resume_download_command(
@@ -1549,12 +1549,12 @@ fn resume_download_command(
     f.set(ctx, 3, code)?;
     ctx.cpu.write_mem(t + 16, &BROWSER_SERVICE)?;
     put(ctx, t + 8, 0)?;
-    return f.call_args(
+    f.call_args(
         ctx,
         DOWNLOAD_BROWSER_SERVICE_RETURN,
         target,
         &[browser, t + 16, t + 8],
-    );
+    )
 }
 
 fn resume_download_service(
@@ -1580,12 +1580,12 @@ fn resume_download_service(
     let Some(target) = com::method(ctx, service, SET_NAVIGATE_STATE)? else {
         return finish(ctx, f, result);
     };
-    return f.call_args(
+    f.call_args(
         ctx,
         DOWNLOAD_NAVIGATE_STATE_RETURN,
         target,
         &[service, BNS_NORMAL],
-    );
+    )
 }
 
 fn resume_allocation(
@@ -1621,7 +1621,7 @@ fn resume_allocation(
         put(ctx, attrs, mask & 0x08000000)?;
     }
     put(ctx, out, code)?;
-    return finish(ctx, f, 0);
+    finish(ctx, f, 0)
 }
 
 fn resume_binding(
@@ -1641,7 +1641,7 @@ fn resume_binding(
     }
     put(ctx, out, value)?;
     com::scope(ctx, &f)?.references.clear();
-    return finish(ctx, f, 0);
+    finish(ctx, f, 0)
 }
 
 fn resume_initialization(
@@ -1657,7 +1657,7 @@ fn resume_initialization(
             let b = word(ctx, t)?;
             com::own(ctx, &f, b)?;
             put(ctx, r + 32, b)?;
-            return call(ctx, &f, 20, b, 3, &[t + 64]);
+            call(ctx, &f, 20, b, 3, &[t + 64])
         }
         20 => {
             let hwnd = word(ctx, t + 64)?;

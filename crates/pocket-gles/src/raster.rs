@@ -1560,6 +1560,47 @@ fn clip_line(mut ends: [Vertex; 2]) -> Option<[Vertex; 2]> {
     Some(ends)
 }
 
+/// Derivative of projected (s/q, t/q) along the screen-space line.
+/// Degenerate q and inactive texture stages have zero gradients.
+fn line_gradients(
+    ends: &[Vertex; 2],
+    v: &Vertex,
+    iw: f32,
+    delta: [f64; 2],
+    length_squared: f64,
+    coordinates: u8,
+) -> [[f32; 4]; MAX_TEXTURE_STAGES] {
+    let mut gradients = [[0.; 4]; MAX_TEXTURE_STAGES];
+    let dpdt = 1. / (ends[0].pos[3] * ends[1].pos[3] * iw * iw);
+    for (unit, gradient) in gradients.iter_mut().enumerate() {
+        let q = v.texcoord[unit][3];
+        if coordinates & (1 << unit) == 0 || q == 0. {
+            continue;
+        }
+        let dq = ends[1].texcoord[unit][3] - ends[0].texcoord[unit][3];
+        for c in 0..2 {
+            let ds = ends[1].texcoord[unit][c] - ends[0].texcoord[unit][c];
+            let derivative = (ds * q - v.texcoord[unit][c] * dq) / (q * q) * dpdt;
+            gradient[c] = derivative * (delta[0] / length_squared) as f32;
+            gradient[2 + c] = derivative * (delta[1] / length_squared) as f32;
+        }
+    }
+    gradients
+}
+#[test]
+fn line_gradient_respects_projection_and_enabled_units() {
+    let mut a = Vertex::default();
+    a.pos[3] = 1.;
+    a.texcoord[0] = [0., 0., 0., 1.];
+    let mut b = a;
+    b.texcoord[0] = [4., 2., 0., 3.];
+    let mut mid = lerp_vertex(&a, &b, 0.5);
+    let sample = |v: &Vertex, mask| line_gradients(&[a, b], v, 1., [2., 0.], 4., mask)[0];
+    assert_eq!(sample(&mid, 1), [0.5, 0.25, 0., 0.]);
+    assert_eq!(sample(&mid, 0), [0.; 4]);
+    mid.texcoord[0][3] = 0.;
+    assert_eq!(sample(&mid, 1), [0.; 4]);
+}
 pub fn draw_line(
     target: &mut RenderTarget,
     state: &PipelineState,
@@ -1640,29 +1681,11 @@ pub fn draw_line(
                 if !state.smooth_shading {
                     v.color = flat;
                 }
-                let mut grad = [[0.; 4]; MAX_TEXTURE_STAGES];
-                if needs_gradients {
-                    let dpdt = 1. / (ends[0].pos[3] * ends[1].pos[3] * iw * iw);
-                    for unit in 0..MAX_TEXTURE_STAGES {
-                        if coordinates & (1 << unit) == 0 {
-                            continue;
-                        }
-                        for axis in 0..2 {
-                            for c in 0..2 {
-                                let q = v.texcoord[unit][3];
-                                let ds = ends[1].texcoord[unit][c] - ends[0].texcoord[unit][c];
-                                let dq = ends[1].texcoord[unit][3] - ends[0].texcoord[unit][3];
-                                grad[unit][axis * 2 + c] = if q != 0. {
-                                    (ds * q - v.texcoord[unit][c] * dq) / (q * q)
-                                        * dpdt
-                                        * (delta[axis] / length) as f32
-                                } else {
-                                    0.
-                                };
-                            }
-                        }
-                    }
-                }
+                let grad = if needs_gradients {
+                    line_gradients(&ends, &v, iw, delta, length, coordinates)
+                } else {
+                    [[0.; 4]; MAX_TEXTURE_STAGES]
+                };
                 let z = a[2] + f64::from(t) * (b[2] - a[2]);
                 written += primitive_fragment(
                     target, state, sample, stages, x, y, z as f32, &v, &grad, None,

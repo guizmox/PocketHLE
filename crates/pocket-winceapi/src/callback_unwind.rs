@@ -52,14 +52,8 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
         .retire_updown_frames(&mut k.heap, |f| !younger(f.thread, f.frame.sp));
     k.controls
         .retire_common_frames(&mut k.heap, |f| !younger(f.thread, f.frame.sp));
-    while k.dialog_frame.is_some_and(|f| f.sp <= sp) {
-        if let Some((f, hwnd)) = k.dialog_frame_stack.pop() {
-            k.dialog_frame = Some(f);
-            k.dialog_frame_hwnd = hwnd;
-        } else {
-            k.dialog_frame = None;
-            k.dialog_frame_hwnd = 0;
-        }
+    while k.dialog_callbacks.frame.is_some_and(|f| f.sp <= sp) {
+        k.dialog_callbacks.leave();
     }
     while k.create_frame.is_some_and(|f| younger(f.thread, f.sp)) {
         crate::coredll::release_window_create_scratch(k);
@@ -73,7 +67,8 @@ pub(crate) fn to_stack(ctx: &mut CallCtx<'_>, sp: u32) -> Result<(), KernelError
             k.create_stage = CreateStage::Idle;
         }
     }
-    k.dialog_default_frames
+    k.dialog_callbacks
+        .defaults
         .retain(|(t, _, f)| !younger(*t, f.sp));
     k.control_notify_frames
         .retain(|f| !younger(f.thread, f.frame.sp));
@@ -153,10 +148,10 @@ mod tests {
     #[test]
     fn nonlocal_return_keeps_older_scopes_other_threads_and_their_scratch_owners() {
         let (mut cpu, mut k, _) = crate::mfc::tests::framework_setup();
-        k.dialog_frame = Some(frame(0x3000));
-        k.dialog_frame_hwnd = 42;
-        k.dialog_frame_stack.push((frame(0x5000), 41));
-        k.dialog_default_frames = vec![
+        k.dialog_callbacks.frame = Some(frame(0x3000));
+        k.dialog_callbacks.hwnd = 42;
+        k.dialog_callbacks.stack.push((frame(0x5000), 41));
+        k.dialog_callbacks.defaults = vec![
             (0, 0, frame(0x3000)),
             (0, 0, frame(0x5000)),
             (1, 0, frame(0x3000)),
@@ -183,10 +178,10 @@ mod tests {
             0x4000,
         )
         .unwrap();
-        assert_eq!(k.dialog_frame.unwrap().sp, 0x5000);
-        assert_eq!(k.dialog_frame_hwnd, 41);
-        assert_eq!(k.dialog_default_frames.len(), 2);
-        assert_eq!(k.dialog_default_frames[1].0, 1);
+        assert_eq!(k.dialog_callbacks.frame.unwrap().sp, 0x5000);
+        assert_eq!(k.dialog_callbacks.hwnd, 41);
+        assert_eq!(k.dialog_callbacks.defaults.len(), 2);
+        assert_eq!(k.dialog_callbacks.defaults[1].0, 1);
         assert!(k.heap.msize(dead).is_none());
         assert!(k.heap.msize(live).is_some());
         assert_eq!(k.gdi.owner_draw_frames.len(), 1);
@@ -194,8 +189,8 @@ mod tests {
     #[test]
     fn resource_transaction_rejection_happens_before_retiring_any_callback() {
         let (mut cpu, mut k, _) = crate::mfc::tests::framework_setup();
-        k.dialog_frame = Some(frame(0x3000));
-        k.dialog_frame_hwnd = 42;
+        k.dialog_callbacks.frame = Some(frame(0x3000));
+        k.dialog_callbacks.hwnd = 42;
         k.gdi
             .image_decode_frames
             .push(pocket_kernel::gdi::ImageDecodeFrame {
@@ -216,8 +211,8 @@ mod tests {
             0x4000
         )
         .is_err());
-        assert_eq!(k.dialog_frame.unwrap().sp, 0x3000);
-        assert_eq!(k.dialog_frame_hwnd, 42);
+        assert_eq!(k.dialog_callbacks.frame.unwrap().sp, 0x3000);
+        assert_eq!(k.dialog_callbacks.hwnd, 42);
         assert_eq!(k.gdi.image_decode_frames.len(), 1);
     }
 }

@@ -39,12 +39,12 @@ fn dialog_init_return_reports_the_same_client_size_as_get_client_rect() {
             expected_top
         );
         let sp = cpu.read_reg(ArmReg::Sp).unwrap();
-        kernel.dialog_frame = Some(GuestCallFrame {
+        kernel.dialog_callbacks.frame = Some(GuestCallFrame {
             args: [0; 4],
             lr: 0x4000,
             sp,
         });
-        kernel.dialog_frame_hwnd = hwnd;
+        kernel.dialog_callbacks.hwnd = hwnd;
         cpu.write_reg(ArmReg::R0, 1).unwrap();
         let thunk = dummy_thunk();
         let mut ctx = CallCtx {

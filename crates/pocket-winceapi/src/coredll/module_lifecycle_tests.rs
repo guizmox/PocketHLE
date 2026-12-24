@@ -20,7 +20,7 @@ fn nested_module_release_keeps_outer_detach_resident_until_its_return() {
         if base == dependency {
             module.refcount = 0;
         }
-        kernel.modules.push(module);
+        kernel.publish_module(module);
     }
     let thunk = thunk_at(0x70000100);
     let mut ctx = CallCtx {
@@ -70,7 +70,7 @@ fn nested_module_release_keeps_outer_detach_resident_until_its_return() {
         free_library(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(1)
     );
-    assert!(ctx.kernel.modules.is_empty());
+    assert!(ctx.kernel.loaded_modules().is_empty());
     assert!(ctx.kernel.module_attach_frames.is_empty());
     for base in [dependency, outer, helper] {
         assert!(ctx.cpu.check_guest_access(base, 4, Prot::EXEC).is_err());

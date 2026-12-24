@@ -62,8 +62,8 @@ pub fn panel_fullscreen_fit(available: [u32; 2], rendered: [u32; 2]) -> IntegerF
         .find(|&[w, h]| {
             rendered[0] >= w
                 && rendered[1] >= h
-                && rendered[0] % w == 0
-                && rendered[1] % h == 0
+                && rendered[0].is_multiple_of(w)
+                && rendered[1].is_multiple_of(h)
                 && rendered[0] / w == rendered[1] / h
         })
         .unwrap_or(rendered);

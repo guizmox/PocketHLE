@@ -250,7 +250,7 @@ fn host_radio() -> Radio {
 }
 
 fn sample(c: &mut Cache) -> Status {
-    if c.at.map_or(true, |t| t.elapsed() >= Duration::from_secs(1)) {
+    if c.at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
         c.sample = match &c.backend {
             Some(b) => b.read().unwrap_or(Status::UNKNOWN),
             None => Status::UNKNOWN,

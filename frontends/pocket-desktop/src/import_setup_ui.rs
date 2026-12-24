@@ -35,24 +35,24 @@ impl PocketLauncher {
         if self.screen != Screen::Library
             || self.library_busy
             || self.rename_draft.is_some()
-            || self.demo_import.is_some()
-            || self.pending_import.is_some()
+            || self.imports.demo.is_some()
+            || self.imports.pending.is_some()
             || self.add_data.is_some()
         {
             return false;
         }
-        if self.first_import_setup.is_none() {
-            while let Some(kind) = self.first_import_setups.pop_front() {
+        if self.imports.current_setup.is_none() {
+            while let Some(kind) = self.imports.setups.pop_front() {
                 if matches!(kind, Platform::Gizmondo | Platform::WindowsCe)
                     && !self.library.config().first_import_setup.contains(kind)
                 {
-                    self.first_import_setup =
+                    self.imports.current_setup =
                         Some(ImportSetupDraft::new(self.library.config(), kind));
                     break;
                 }
             }
         }
-        let Some(mut draft) = self.first_import_setup.take() else {
+        let Some(mut draft) = self.imports.current_setup.take() else {
             return false;
         };
         self.deck_nav_repeat = None;
@@ -128,11 +128,11 @@ impl PocketLauncher {
                 Err(error) => {
                     draft.error = Some(format!("Could not save choices: {error}"));
                     draft.skip = false;
-                    self.first_import_setup = Some(draft);
+                    self.imports.current_setup = Some(draft);
                 }
             }
         } else {
-            self.first_import_setup = Some(draft);
+            self.imports.current_setup = Some(draft);
         }
         self.controller_ui.show(ctx);
         true

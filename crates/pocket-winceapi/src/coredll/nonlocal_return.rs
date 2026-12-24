@@ -63,7 +63,7 @@ fn abort_module(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let mut pending = ctx.kernel.module_attach_frames[index].clone();
     let mut seen = std::collections::HashSet::new();
     for base in &pending.cleanup {
-        if !seen.insert(*base) || !ctx.kernel.modules.iter().any(|m| m.base == *base) {
+        if !seen.insert(*base) || !ctx.kernel.loaded_modules().iter().any(|m| m.base == *base) {
             return Err(KernelError::Dispatch(
                 "Invalid DLL exceptional cleanup owner".into(),
             ));
@@ -74,14 +74,7 @@ fn abort_module(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     } else {
         // The interrupted detach has already been entered. Do not call the
         // same DllMain twice when its own handler performs another longjmp.
-        if let Some(module) = ctx
-            .kernel
-            .modules
-            .iter_mut()
-            .find(|m| m.base == pending.base)
-        {
-            module.attached = false;
-        }
+        ctx.kernel.set_module_attached(pending.base, false);
     }
     pending.detaching = true;
     pending.result = 0;
@@ -110,7 +103,9 @@ mod tests {
         let dependency = super::super::tests::lifecycle_test_module(0x31000000, 0x6100);
         let mut failed = super::super::tests::lifecycle_test_module(0x32000000, 0x6200);
         failed.attached = false;
-        k.modules = vec![retained, dependency, failed];
+        for module in [retained, dependency, failed] {
+            k.publish_module(module);
+        }
         k.module_attach_frames
             .push(pocket_kernel::ModuleAttachFrame {
                 sequence: vec![],
@@ -163,15 +158,15 @@ mod tests {
                 assert_eq!(pc, 0x6100);
                 assert_eq!(cpu.read_arg(0).unwrap(), 0x31000000);
                 assert_eq!(cpu.read_arg(1).unwrap(), 0); // DLL_PROCESS_DETACH
-                assert_eq!(k.modules.len(), 3); // no image unmapped during DllMain
+                assert_eq!(k.loaded_modules().len(), 3); // no image unmapped during DllMain
                 1
             },
         );
         assert_eq!(result, 9);
         assert_eq!(calls, [0x6100]);
-        assert_eq!(k.modules.len(), 1);
-        assert_eq!(k.modules[0].base, 0x30000000);
-        assert!(k.modules[0].attached);
+        assert_eq!(k.loaded_modules().len(), 1);
+        assert_eq!(k.loaded_modules()[0].base, 0x30000000);
+        assert!(k.loaded_modules()[0].attached);
         assert!(k.module_attach_frames.is_empty());
         assert_eq!(cpu.read_reg(ArmReg::Sp).unwrap(), 0x5000);
         assert_eq!(cpu.read_reg(ArmReg::R4).unwrap(), 0xabc00000);

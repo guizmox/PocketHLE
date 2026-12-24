@@ -18,8 +18,8 @@ fn get_style(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(style(ctx, o)?))
 }
 fn style(ctx: &mut CallCtx<'_>, o: u32) -> Result<u32, KernelError> {
-    Ok(u32::from(word(ctx, o + 0x7c)? != 0) * 0x100000
-        | u32::from(word(ctx, o + 0x80)? != 0) * 0x200000)
+    Ok((u32::from(word(ctx, o + 0x7c)? != 0) * 0x100000)
+        | (u32::from(word(ctx, o + 0x80)? != 0) * 0x200000))
 }
 fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;

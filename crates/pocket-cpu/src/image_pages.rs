@@ -38,8 +38,8 @@ impl ImagePages {
             .checked_add(size)
             .ok_or(CpuError::BadMemory { va, size })?;
         if size == 0
-            || va % 4096 != 0
-            || size % 4096 != 0
+            || !va.is_multiple_of(4096)
+            || !size.is_multiple_of(4096)
             || bytes.len() > size as usize
             || (va..end)
                 .step_by(4096)

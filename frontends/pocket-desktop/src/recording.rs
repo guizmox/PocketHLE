@@ -1009,7 +1009,7 @@ impl Avi {
         self.bytes(&id)?;
         self.u32(data.len() as u32)?;
         self.bytes(data)?;
-        if data.len() % 2 != 0 {
+        if !data.len().is_multiple_of(2) {
             self.bytes(&[0])?;
         }
         self.index.push((id, offset, data.len() as u32));

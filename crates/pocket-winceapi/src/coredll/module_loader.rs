@@ -1,6 +1,7 @@
 //! Native and resource module loading, export resolution and DLL lifecycle.
 
 use super::*;
+mod builtin;
 
 pub(super) fn get_module_handle_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let name_p = ctx.arg_u32(0)?;
@@ -174,92 +175,6 @@ fn load_library(
     if let Some(result) = control_panel::load(ctx, &requested)? {
         return Ok(result);
     }
-    if basename == "note_prj.dll" {
-        let handle = pocket_kernel::NOTE_PRJ_MODULE_HANDLE;
-        if ctx.kernel.dynamic_exports.contains_key(&handle) {
-            return Ok(DispatchOutcome::ReturnedR0(handle));
-        }
-        set_thread_error(ctx, 126);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    if basename == "sdlaunch.dll" {
-        let handle = if ctx.kernel.process_launch_enabled
-            && ctx
-                .kernel
-                .dynamic_exports
-                .contains_key(&pocket_kernel::SDLAUNCH_MODULE_HANDLE)
-        {
-            pocket_kernel::SDLAUNCH_MODULE_HANDLE
-        } else {
-            0
-        };
-        log::debug!("LoadLibraryW({name:?}) -> 0x{handle:08x} (PocketHLE SD launch)");
-        if handle == 0 {
-            set_thread_error(ctx, 126);
-        }
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
-    if basename == "coredll.dll" {
-        log::debug!("LoadLibraryW({name:?}) -> 0x{FAKE_MODULE_HANDLE:08x}");
-        return Ok(DispatchOutcome::ReturnedR0(FAKE_MODULE_HANDLE));
-    }
-    if name == "toolhelp.dll" || name == "toolhelp" {
-        return Ok(DispatchOutcome::ReturnedR0(
-            pocket_kernel::TOOLHELP_MODULE_HANDLE,
-        ));
-    }
-    if basename == "aygshell.dll" {
-        let handle = if ctx
-            .kernel
-            .dynamic_exports
-            .contains_key(&pocket_kernel::AYGSHELL_MODULE_HANDLE)
-        {
-            pocket_kernel::AYGSHELL_MODULE_HANDLE
-        } else {
-            0
-        };
-        log::debug!("LoadLibraryW({name:?}) -> 0x{handle:08x} (PocketHLE AYGSHELL)");
-        if handle == 0 {
-            set_thread_error(ctx, 126);
-        }
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
-    if basename == "gx.dll" {
-        let handle = if ctx.kernel.dynamic_exports.contains_key(&0x1000_0001) {
-            0x1000_0001
-        } else {
-            0
-        };
-        log::debug!("LoadLibraryW({name:?}) -> 0x{handle:08x}");
-        if handle == 0 {
-            set_thread_error(ctx, 126);
-        }
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
-    if basename == "ddraw.dll" || basename == "d3dm.dll" {
-        let handle = if basename == "d3dm.dll" {
-            pocket_kernel::D3DM_MODULE_HANDLE
-        } else {
-            pocket_kernel::DDRAW_MODULE_HANDLE
-        };
-        if ctx.kernel.dynamic_exports.contains_key(&handle) {
-            return Ok(DispatchOutcome::ReturnedR0(handle));
-        }
-        set_thread_error(ctx, 126);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    if basename == "commctrl.dll" {
-        let handle = if ctx.kernel.dynamic_exports.contains_key(&0x1000_0002) {
-            0x1000_0002
-        } else {
-            0
-        };
-        log::debug!("LoadLibraryW({name:?}) -> 0x{handle:08x}");
-        if handle == 0 {
-            set_thread_error(ctx, 126);
-        }
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
     if matches!(
         name.rsplit(['\\', '/']).next(),
         Some("htcsensorsdk" | "htcsensorsdk.dll")
@@ -273,75 +188,16 @@ fn load_library(
             name.push_str(".dll");
         }
     }
-    if basename == "hss.dll" {
-        let handle = if ctx.kernel.dynamic_exports.contains_key(&HSS_MODULE_HANDLE) {
-            HSS_MODULE_HANDLE
-        } else {
-            0
-        };
-        log::debug!("LoadLibraryW({name:?}) -> 0x{handle:08x} (PocketHLE HSS)");
+    if let Some(policy) = builtin::resolve(&basename, &name, || {
+        legacy_native_winsock(ctx.kernel, &name)
+    }) {
+        let handle = policy.handle(ctx.kernel.process_launch_enabled, |id| {
+            ctx.kernel.dynamic_exports.contains_key(&id)
+        });
         if handle == 0 {
             set_thread_error(ctx, 126);
         }
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
-    if basename == "wininet.dll" {
-        return Ok(DispatchOutcome::ReturnedR0(
-            pocket_kernel::WININET_MODULE_HANDLE,
-        ));
-    }
-    if basename == "winsock.dll" {
-        return Ok(DispatchOutcome::ReturnedR0(
-            pocket_kernel::WINSOCK_MODULE_HANDLE,
-        ));
-    }
-    if basename == "ws2.dll" && !legacy_native_winsock(ctx.kernel, &name) {
-        return Ok(DispatchOutcome::ReturnedR0(
-            pocket_kernel::WS2_MODULE_HANDLE,
-        ));
-    }
-    if basename == "ole32.dll" {
-        let handle = if ctx
-            .kernel
-            .dynamic_exports
-            .contains_key(&pocket_kernel::OLE32_MODULE_HANDLE)
-        {
-            pocket_kernel::OLE32_MODULE_HANDLE
-        } else {
-            0
-        };
-        log::debug!("LoadLibraryW({name:?}) -> 0x{handle:08x} (PocketHLE OLE32)");
-        if handle == 0 {
-            set_thread_error(ctx, 126);
-        }
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
-    if basename == "imgdecmp.dll" {
-        let handle = if ctx.kernel.dynamic_exports.contains_key(&FAKE_MODULE_HANDLE) {
-            FAKE_MODULE_HANDLE
-        } else {
-            0
-        };
-        log::debug!("LoadLibraryW({name:?}) -> 0x{handle:08x} (PocketHLE image decoder)");
-        if handle == 0 {
-            set_thread_error(ctx, 126);
-        }
-        return Ok(DispatchOutcome::ReturnedR0(handle));
-    }
-    if let Some(handle) = gles_module_handle(&name) {
-        // Only report success if the loader actually synthesized
-        // thunks for this library — otherwise `GetProcAddress` would
-        // hand back null for every entry point and the guest would be
-        // worse off than if the load had failed outright.
-        let handle = if ctx.kernel.dynamic_exports.contains_key(&handle) {
-            handle
-        } else {
-            0
-        };
-        log::info!("LoadLibraryW({name:?}) -> 0x{handle:08x} (PocketHLE GLES)");
-        if handle == 0 {
-            set_thread_error(ctx, 126);
-        }
+        log::debug!("LoadLibraryW({name:?}) -> 0x{handle:08x} (builtin)");
         return Ok(DispatchOutcome::ReturnedR0(handle));
     }
     let request = if ce_image { &requested } else { &name };
@@ -356,9 +212,7 @@ fn load_native_library(
     // Already resident? CE hands back the same base and bumps the
     // reference count.
     if let Some(existing) = ctx.kernel.module_by_name(name).map(|m| m.handle) {
-        if let Some(m) = ctx.kernel.modules.iter_mut().find(|m| m.handle == existing) {
-            m.refcount = m.refcount.saturating_add(1);
-        }
+        ctx.kernel.retain_module(existing);
         log::debug!("LoadLibraryW({name:?}) -> 0x{existing:08x} (cached)");
         return Ok(DispatchOutcome::ReturnedR0(existing));
     }
@@ -454,7 +308,7 @@ fn load_native_import(
     };
     if ctx
         .kernel
-        .modules
+        .loaded_modules()
         .iter()
         .any(|m| m.base == base && !m.attached)
     {
@@ -622,9 +476,7 @@ pub(crate) fn attach_static_imports(
                 })?;
                 // The mapper retains an explicit LoadLibrary reference by default.
                 // The main executable's imports instead pin this module until exit.
-                if let Some(module) = ctx.kernel.modules.iter_mut().find(|m| m.base == base) {
-                    module.refcount = 0;
-                }
+                ctx.kernel.mark_static_dependency(base);
                 base
             };
             if !ctx.kernel.static_module_roots.contains(&base) {
@@ -645,7 +497,7 @@ pub(crate) fn attach_static_imports(
         }
         let cleanup: Vec<_> = ctx
             .kernel
-            .modules
+            .loaded_modules()
             .iter()
             .filter(|m| !m.attached)
             .map(|m| m.base)
@@ -691,7 +543,7 @@ pub(super) fn begin_module_attach(
         }
         if let Some(module) = ctx
             .kernel
-            .modules
+            .loaded_modules()
             .iter()
             .find(|module| module.base == current)
         {
@@ -700,7 +552,7 @@ pub(super) fn begin_module_attach(
     }
     let cleanup: Vec<_> = ctx
         .kernel
-        .modules
+        .loaded_modules()
         .iter()
         .filter(|module| closure.contains(&module.base) && !module.attached)
         .map(|module| module.base)
@@ -732,7 +584,7 @@ pub(super) fn disable_thread_library_calls(
     let handle = ctx.arg_u32(0)?;
     if ctx
         .kernel
-        .modules
+        .loaded_modules()
         .iter()
         .any(|module| module.handle == handle)
     {
@@ -754,23 +606,18 @@ pub(crate) fn free_library(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
         return Ok(outcome);
     }
     let base = ctx.arg_u32(0)?;
-    let Some(module) = ctx
-        .kernel
-        .modules
-        .iter_mut()
-        .find(|module| module.base == base)
-    else {
+    let Some(released) = ctx.kernel.release_module_reference(base) else {
         if base != ctx.kernel.image_base && ctx.kernel.dynamic_exports.contains_key(&base) {
             return Ok(DispatchOutcome::ReturnedR0(1));
         }
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    if module.refcount == 0 {
+    if !released {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    module.refcount -= 1;
+
     collect_runtime_modules(ctx, base, 1)
 }
 
@@ -826,8 +673,8 @@ pub(super) fn advance_module_callback(
     while let Some(base) = pending.sequence.pop() {
         let Some(module) = ctx
             .kernel
-            .modules
-            .iter_mut()
+            .loaded_modules()
+            .iter()
             .find(|module| module.base == base)
         else {
             continue;
@@ -835,7 +682,7 @@ pub(super) fn advance_module_callback(
         let entry = module.image_entry;
         if entry == 0 {
             if !pending.detaching {
-                module.attached = true;
+                ctx.kernel.set_module_attached(base, true);
                 pending.completed.push(base);
             }
             continue;
@@ -857,13 +704,7 @@ pub(super) fn advance_module_callback(
             unload_module(ctx, *base)?;
         }
     }
-    for (register, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(pending.frame.args.iter().copied())
-    {
-        ctx.cpu.write_reg(register, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Lr, pending.frame.lr)?;
+    pending.frame.restore_on_current_stack(ctx.cpu)?;
     ctx.cpu.write_reg(ArmReg::Sp, pending.frame.sp)?;
     if let Some(error) = pending.error {
         set_thread_error(ctx, error);
@@ -886,33 +727,16 @@ pub(super) fn finish_module_attach(
     };
     let mut pending = ctx.kernel.module_attach_frames.remove(index);
     if pending.detaching {
-        if let Some(module) = ctx
-            .kernel
-            .modules
-            .iter_mut()
-            .find(|module| module.base == pending.base)
-        {
-            module.attached = false;
-        }
-    }
-    if !pending.detaching {
-        if ctx.cpu.read_reg(ArmReg::R0)? != 0 {
-            if let Some(module) = ctx
-                .kernel
-                .modules
-                .iter_mut()
-                .find(|module| module.base == pending.base)
-            {
-                module.attached = true;
-            }
-            pending.completed.push(pending.base);
-        } else {
-            // Roll back only successful new attaches; existing dependencies survive.
-            pending.detaching = true;
-            pending.error = Some(1114);
-            pending.result = 0;
-            pending.sequence = pending.completed.clone();
-        }
+        ctx.kernel.set_module_attached(pending.base, false);
+    } else if ctx.cpu.read_reg(ArmReg::R0)? != 0 {
+        ctx.kernel.set_module_attached(pending.base, true);
+        pending.completed.push(pending.base);
+    } else {
+        // Roll back only successful new attaches; existing dependencies survive.
+        pending.detaching = true;
+        pending.error = Some(1114);
+        pending.result = 0;
+        pending.sequence = pending.completed.clone();
     }
     Ok(Some(advance_module_callback(ctx, pending)?))
 }
@@ -1034,18 +858,14 @@ fn load_mui_satellites(ctx: &mut CallCtx<'_>, host_path: &std::path::Path, owner
             .module_by_name_including_datafiles(&request)
             .map(|m| m.handle)
         {
-            if let Some(module) = ctx.kernel.modules.iter_mut().find(|m| m.handle == handle) {
-                module.refcount = module.refcount.saturating_add(1);
-            }
+            ctx.kernel.retain_module(handle);
             Ok(Some(handle))
         } else {
             map_resource_module(ctx, &sat_path, &request)
         };
         match loaded {
             Ok(Some(handle)) => {
-                if let Some(module) = ctx.kernel.modules.iter_mut().find(|m| m.handle == owner) {
-                    module.satellites.push(handle);
-                }
+                ctx.kernel.link_satellite(owner, handle);
             }
             Ok(None) => break,
             Err(e) => {
@@ -1077,8 +897,7 @@ pub(super) fn map_resource_module_mode(
         forwarders: Default::default(),
         paths: Default::default(),
     };
-    let next = ctx.kernel.next_module_base;
-    let free = ctx.kernel.free_module_bases.clone();
+    let slots = ctx.kernel.module_slots.clone();
     let mut result = map_resource_module_inner(ctx, host_path, request, true, &mut graph);
     if matches!(result, Ok(Some(_))) {
         // The loader needs each entry page for the attach transaction. Preflight
@@ -1086,7 +905,7 @@ pub(super) fn map_resource_module_mode(
         for base in &graph.order {
             let entry = ctx
                 .kernel
-                .modules
+                .loaded_modules()
                 .iter()
                 .find(|module| module.base == *base)
                 .map(|module| module.image_entry)
@@ -1112,23 +931,9 @@ pub(super) fn map_resource_module_mode(
         for base in graph.new.iter().rev() {
             ctx.kernel.unload_runtime_module(ctx.cpu, *base)?;
         }
-        ctx.kernel.next_module_base = next;
-        ctx.kernel.free_module_bases = free;
+        ctx.kernel.module_slots = slots;
     } else {
-        // Dependencies precede importers in initialization and process lifetime order.
-        let mut new = std::collections::HashMap::new();
-        for module in std::mem::take(&mut ctx.kernel.modules) {
-            if graph.new.contains(&module.base) {
-                new.insert(module.base, module);
-            } else {
-                ctx.kernel.modules.push(module);
-            }
-        }
-        for base in graph.order {
-            if let Some(module) = new.remove(&base) {
-                ctx.kernel.modules.push(module);
-            }
-        }
+        ctx.kernel.order_new_modules(&graph.new, &graph.order);
     }
     result
 }
@@ -1158,10 +963,8 @@ pub(super) fn map_resource_module_inner(
         ..
     } = plan;
     let resident = reservation.resident;
-    if ctx.kernel.free_module_bases.last() == Some(&slot) {
-        ctx.kernel.free_module_bases.pop();
-    } else {
-        ctx.kernel.next_module_base = slot + MODULE_REGION_STRIDE;
+    if !ctx.kernel.module_slots.commit(slot) {
+        return Err(KernelError::Loader("stale DLL mapping plan".into()));
     }
     let name = module_file_name(request);
     log::info!(
@@ -1176,7 +979,7 @@ pub(super) fn map_resource_module_inner(
             .ce_function_tables
             .insert(base, table);
     }
-    ctx.kernel.modules.push(LoadedModule {
+    ctx.kernel.publish_module(LoadedModule {
         dependencies: Vec::new(),
         attached: false,
         satellites: Vec::new(),
@@ -1242,7 +1045,7 @@ pub(super) fn map_resource_module_inner(
             return Ok(None);
         };
         ctx.cpu.write_mem(import.iat_va, &address.to_le_bytes())?;
-        record_dependency(ctx.kernel, base, dependency);
+        ctx.kernel.record_module_dependency(base, dependency);
     }
     for key in forwarded_keys {
         if resolve_graph_export(
@@ -1327,20 +1130,11 @@ fn prepare_module(
             .entry(dll.clone())
             .or_insert_with(|| table.clone());
     }
-    let slot = ctx
-        .kernel
-        .free_module_bases
-        .last()
-        .copied()
-        .unwrap_or(ctx.kernel.next_module_base);
-    if slot
-        .checked_add(MODULE_REGION_STRIDE)
-        .is_none_or(|end| end > MODULE_REGION_END)
-    {
+    let Some(slot) = ctx.kernel.module_slots.candidate() else {
         log::warn!("LoadLibraryW({request:?}): module region exhausted");
         set_thread_error(ctx, 8);
         return Ok(None);
-    }
+    };
     let executable = mode != ModuleLoadMode::DataFile
         && (image.entry_point != 0 || !image.exports.is_empty() || !image.imports.is_empty());
     let fixed = executable
@@ -1741,19 +1535,6 @@ pub(super) fn module_export_key(binding: &pocket_pe::ImportBinding) -> String {
     }
 }
 
-/// Edges are recorded after a provider has successfully resolved. Preserve
-/// first-seen order for unloading, including repeated name/ordinal imports.
-pub(super) fn record_dependency(kernel: &mut KernelState, base: u32, dependency: u32) {
-    let module = kernel
-        .modules
-        .iter_mut()
-        .find(|module| module.base == base)
-        .expect("published module owns this import");
-    if !module.dependencies.contains(&dependency) {
-        module.dependencies.push(dependency);
-    }
-}
-
 pub(super) fn get_module_file_name_w(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {
@@ -1807,7 +1588,7 @@ pub(super) fn get_proc_address_a(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
         let valid = ctx.kernel.dynamic_exports.contains_key(&module)
             || ctx
                 .kernel
-                .modules
+                .loaded_modules()
                 .iter()
                 .any(|loaded| loaded.handle == module);
         set_thread_error(ctx, if valid { 127 } else { ERROR_INVALID_HANDLE });
@@ -1836,7 +1617,7 @@ pub(super) fn get_proc_address_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
         let valid = ctx.kernel.dynamic_exports.contains_key(&module)
             || ctx
                 .kernel
-                .modules
+                .loaded_modules()
                 .iter()
                 .any(|loaded| loaded.handle == module);
         set_thread_error(ctx, if valid { 127 } else { ERROR_INVALID_HANDLE });
@@ -1852,7 +1633,7 @@ pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str)
         && ctx.kernel.gles_local_ordinals.contains_key("ws2.dll"))
         || ctx
             .kernel
-            .modules
+            .loaded_modules()
             .iter()
             .any(|loaded| loaded.handle == module)
     {

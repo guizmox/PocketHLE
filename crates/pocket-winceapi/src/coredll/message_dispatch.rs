@@ -799,9 +799,7 @@ pub(super) fn synthetic_paint_target(k: &KernelState) -> u32 {
             .copied()
             .filter(|h| {
                 window_is_visible(k, *h)
-                    && k.window_styles
-                        .get(h)
-                        .map_or(true, |s| s.0 & 0x40000000 == 0)
+                    && k.window_styles.get(h).is_none_or(|s| s.0 & 0x40000000 == 0)
             })
             .max()
             .unwrap_or(0)
@@ -1026,9 +1024,7 @@ pub(super) fn timer_message_in_scope_if_due(
         .filter(|(key, timer)| {
             key.0 == ctx.kernel.current_thread
                 && now >= timer.1
-                && root.map_or(true, |hwnd| {
-                    focus_belongs_to_window(ctx.kernel, key.1, hwnd)
-                })
+                && root.is_none_or(|hwnd| focus_belongs_to_window(ctx.kernel, key.1, hwnd))
         })
         .min_by_key(|(key, timer)| (timer.1, **key))
         .map(|(key, _)| *key);

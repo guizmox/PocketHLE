@@ -128,7 +128,7 @@ impl ShellKeyboard {
         }
     }
     pub fn render(&self, surf: &mut Surface<'_>) {
-        if !self.sip || self.rotation % 4 == 0 {
+        if !self.sip || self.rotation.is_multiple_of(4) {
             self.render_panel(surf);
             return;
         }

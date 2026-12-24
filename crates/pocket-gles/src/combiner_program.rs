@@ -322,6 +322,134 @@ pub struct BasicProgram {
     requires_sc15: bool,
 }
 
+impl Stage {
+    fn route(&self, ar11: bool) -> Result<Option<TextureRoute>, UnsupportedOperation> {
+        let operation = self.texture_operation();
+        let unit = match operation {
+            unit @ 0..=4 => Some(usize::from(unit)),
+            5 | 7 => None,
+            _ => return Err(UnsupportedOperation),
+        };
+        let coords = self.texture_routing & 0x3ff;
+        let s_unit = (coords >> 5) as usize;
+        let t_selector = (coords & 31) as usize;
+        let route = if let Some(texture) = unit {
+            let coordinate_limit = if ar11 { 8 } else { 4 };
+            if texture >= if ar11 { 5 } else { 4 }
+                || s_unit >= 16
+                || t_selector >= 16
+                || (s_unit & 7) >= coordinate_limit
+                || (t_selector & 7) >= coordinate_limit
+            {
+                return Err(UnsupportedOperation);
+            }
+            Some(TextureRoute {
+                texture,
+                s: s_unit & 7,
+                t: t_selector & 7,
+                s_component: usize::from(s_unit >= 8),
+                t_component: usize::from(t_selector >= 8),
+            })
+        } else {
+            if coords != 0x3ff {
+                return Err(UnsupportedOperation);
+            }
+            None
+        };
+        Ok(route)
+    }
+}
+
+#[derive(Default)]
+struct Routing {
+    texture_units: u8,
+    coordinate_units: u8,
+    routes: Vec<TextureRoute>,
+}
+impl Routing {
+    fn fetch(
+        &mut self,
+        stage: &Stage,
+        route: Option<TextureRoute>,
+    ) -> Result<Fetch, UnsupportedOperation> {
+        // A stage may read the fragment already in the render target
+        // or reuse the texture register from the preceding stage.
+        let fetch = if let Some(route) = route {
+            let slot = match self.routes.iter().position(|&r| r == route) {
+                Some(slot) => slot,
+                None if self.routes.len() < MAX_PROGRAM_STAGES => {
+                    self.routes.push(route);
+                    self.routes.len() - 1
+                }
+                None => return Err(UnsupportedOperation),
+            };
+            self.texture_units |= 1 << route.texture;
+            self.coordinate_units |= (1 << route.s) | (1 << route.t);
+            Fetch::Texture(slot)
+        } else if stage.texture_operation() == 5 {
+            Fetch::Framebuffer
+        } else {
+            Fetch::Keep
+        };
+        Ok(fetch)
+    }
+    fn route_primary(
+        &mut self,
+        mut term: InputTerm,
+        color_routes: u32,
+        requires_sc15: &mut bool,
+    ) -> Result<InputTerm, UnsupportedOperation> {
+        let Source::Primary(component) = term.source else {
+            return Ok(term);
+        };
+        // RGB and alpha may read independently routed components
+        // of the interpolated color register. Ignore unused lanes.
+        *requires_sc15 |= !matches!(color_routes, 0xfffff | 0xa56d7);
+        term.source = match color_routes {
+            0xfffff | 0xa56d7 => term.source,
+            _ => match (color_routes >> ((3 - component) * 5)) & 31 {
+                selector @ 0..=15 => {
+                    let unit = (selector & 7) as usize;
+                    self.coordinate_units |= 1 << unit;
+                    Source::Interpolant {
+                        unit,
+                        component: (selector >> 3) as usize,
+                    }
+                }
+                selector @ 20..=23 => Source::Primary((selector - 20) as usize),
+                _ => return Err(UnsupportedOperation),
+            },
+        };
+        Ok(term)
+    }
+}
+
+fn framebuffer_mask(stages: &[CompiledStage]) -> u8 {
+    // Conservative channel dependencies: all framebuffer texel reads,
+    // including discard predicates, remain hazards even if a later stage
+    // overwrites their result. Registers cannot introduce a dependency
+    // which was not already observed at their original texel read.
+    let mut framebuffer_reads = 0;
+    let mut framebuffer_texel = false;
+    for stage in stages {
+        match stage.fetch {
+            Fetch::Framebuffer => framebuffer_texel = true,
+            Fetch::Texture(_) => framebuffer_texel = false,
+            Fetch::Keep => {}
+        }
+        if framebuffer_texel {
+            for calc in &stage.calculations {
+                for term in calc.terms {
+                    if let Source::Texture(component) = term.source {
+                        framebuffer_reads |= 1 << component;
+                    }
+                }
+            }
+        }
+    }
+    framebuffer_reads
+}
+
 impl Program {
     /// Resolve supported sources and arithmetic before evaluating any pixels.
     pub fn compile_basic(&self) -> Result<BasicProgram, UnsupportedOperation> {
@@ -335,67 +463,16 @@ impl Program {
             return Err(UnsupportedOperation);
         }
         let mut stages = Vec::with_capacity(self.stages.len());
-        let mut texture_units = 0;
-        let mut coordinate_units = 0;
-        let mut routes = Vec::new();
+        let mut routing = Routing::default();
         let mut available_texel = 0u8;
         let mut requires_sc15 = false;
         for stage in &self.stages {
-            let operation = stage.texture_operation();
-            let unit = match operation {
-                unit @ 0..=4 => Some(usize::from(unit)),
-                5 | 7 => None,
-                _ => return Err(UnsupportedOperation),
-            };
-            let coords = stage.texture_routing & 0x3ff;
-            let s_unit = (coords >> 5) as usize;
-            let t_selector = (coords & 31) as usize;
-            let route = if let Some(texture) = unit {
-                let coordinate_limit = if ar11 { 8 } else { 4 };
-                if texture >= if ar11 { 5 } else { 4 }
-                    || s_unit >= 16
-                    || t_selector >= 16
-                    || (s_unit & 7) >= coordinate_limit
-                    || (t_selector & 7) >= coordinate_limit
-                {
-                    return Err(UnsupportedOperation);
-                }
-                Some(TextureRoute {
-                    texture,
-                    s: s_unit & 7,
-                    t: t_selector & 7,
-                    s_component: usize::from(s_unit >= 8),
-                    t_component: usize::from(t_selector >= 8),
-                })
-            } else {
-                if coords != 0x3ff {
-                    return Err(UnsupportedOperation);
-                }
-                None
-            };
+            let route = stage.route(ar11)?;
             let color_routes = (stage.texture_routing >> 10) & 0xfffff;
             if !ar11 && !matches!(color_routes, 0xfffff | 0xa56d7) {
                 return Err(UnsupportedOperation);
             }
-            // A stage may read the fragment already in the render target
-            // or reuse the texture register from the preceding stage.
-            let fetch = if let Some(route) = route {
-                let slot = match routes.iter().position(|&r| r == route) {
-                    Some(slot) => slot,
-                    None if routes.len() < MAX_PROGRAM_STAGES => {
-                        routes.push(route);
-                        routes.len() - 1
-                    }
-                    None => return Err(UnsupportedOperation),
-                };
-                texture_units |= 1 << route.texture;
-                coordinate_units |= (1 << route.s) | (1 << route.t);
-                Fetch::Texture(slot)
-            } else if operation == 5 {
-                Fetch::Framebuffer
-            } else {
-                Fetch::Keep
-            };
+            let fetch = routing.fetch(stage, route)?;
             if !matches!(fetch, Fetch::Keep) {
                 available_texel = 0xf;
             }
@@ -449,33 +526,13 @@ impl Program {
                 }
                 for channel in if alpha { 3..4 } else { 0..3 } {
                     let [a, b, c, d] = operands.map(|operand| {
-                        let mut term = compile_term(
+                        let term = compile_term(
                             operand,
                             available_texel,
                             if alpha { 0 } else { channel },
                             ar11,
                         )?;
-                        if let Source::Primary(component) = term.source {
-                            // RGB and alpha may read independently routed components
-                            // of the interpolated color register. Ignore unused lanes.
-                            requires_sc15 |= !matches!(color_routes, 0xfffff | 0xa56d7);
-                            term.source = match color_routes {
-                                0xfffff | 0xa56d7 => term.source,
-                                _ => match (color_routes >> ((3 - component) * 5)) & 31 {
-                                    selector @ 0..=15 => {
-                                        let unit = (selector & 7) as usize;
-                                        coordinate_units |= 1 << unit;
-                                        Source::Interpolant {
-                                            unit,
-                                            component: (selector >> 3) as usize,
-                                        }
-                                    }
-                                    selector @ 20..=23 => Source::Primary((selector - 20) as usize),
-                                    _ => return Err(UnsupportedOperation),
-                                },
-                            };
-                        }
-                        Ok(term)
+                        routing.route_primary(term, color_routes, &mut requires_sc15)
                     });
                     let terms = [a?, b?, c?, d?];
                     if paired {
@@ -531,28 +588,12 @@ impl Program {
         let reads_framebuffer = stages
             .iter()
             .any(|stage| matches!(stage.fetch, Fetch::Framebuffer));
-        // Conservative channel dependencies: all framebuffer texel reads,
-        // including discard predicates, remain hazards even if a later stage
-        // overwrites their result. Registers cannot introduce a dependency
-        // which was not already observed at their original texel read.
-        let mut framebuffer_reads = 0;
-        let mut framebuffer_texel = false;
-        for stage in &stages {
-            match stage.fetch {
-                Fetch::Framebuffer => framebuffer_texel = true,
-                Fetch::Texture(_) => framebuffer_texel = false,
-                Fetch::Keep => {}
-            }
-            if framebuffer_texel {
-                for calc in &stage.calculations {
-                    for term in calc.terms {
-                        if let Source::Texture(component) = term.source {
-                            framebuffer_reads |= 1 << component;
-                        }
-                    }
-                }
-            }
-        }
+        let framebuffer_reads = framebuffer_mask(&stages);
+        let Routing {
+            texture_units,
+            coordinate_units,
+            routes,
+        } = routing;
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Ok(BasicProgram {
             source: self.clone(),

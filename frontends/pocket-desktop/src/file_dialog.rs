@@ -151,7 +151,7 @@ pub struct FileDialog {
     results: Receiver<Listing>,
     finished: Option<Outcome>,
     selected: Option<PathBuf>,
-    zones: [Vec<egui::Id>; 3],
+    zones: Zones,
     zone_memory: [Option<egui::Id>; 3],
     zone_jump: Option<ZoneJump>,
 }
@@ -162,7 +162,8 @@ enum ZoneJump {
     Files,
 }
 
-fn track(zones: &mut [Vec<egui::Id>; 3], zone: usize, response: egui::Response) -> egui::Response {
+type Zones = [Vec<egui::Id>; 3];
+fn track(zones: &mut Zones, zone: usize, response: egui::Response) -> egui::Response {
     if response.enabled() {
         zones[zone].push(response.id);
     }
@@ -646,7 +647,7 @@ impl FileDialog {
             self.focus_entries = false;
         }
         let mut focus_entry = None;
-        let mut zones: [Vec<egui::Id>; 3] = Default::default();
+        let mut zones: Zones = Default::default();
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 7.0);
             ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
@@ -662,132 +663,10 @@ impl FileDialog {
                 return;
             }
             pad::page_scope(ui, ("file_dialog", self.purpose as u8, self.generation), |ui| {
-                ui.horizontal(|ui| { ui.heading(self.purpose.title()); ui.weak("PocketHLE-Reborn"); });
-                ui.horizontal(|ui| {
-                    if track(&mut zones, 0, pad::add_enabled(ui, self.directory.parent().is_some(), egui::Button::new("Up (LB)"))).clicked() { self.parent(); }
-                    if track(&mut zones, 0, pad::button(ui, "Refresh")).clicked() { self.refresh(); }
-                    if self.purpose.guest() {ui.label(&self.path_text);} else {
-                    ui.spacing_mut().text_edit_width = (ui.available_width() - 175.0).max(60.0);
-                    let response = track(&mut zones, 0, pad::text_edit(ui, &mut self.path_text, "Folder path"));
-                    let enter = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if track(&mut zones, 0, pad::button(ui, "Go")).clicked() || enter {
-                        let path = PathBuf::from(&self.path_text);
-                        self.navigate(if path.is_absolute() { path } else { self.directory.join(path) });
-                    }
-                    if track(&mut zones, 0, pad::button(ui, "New folder…")).clicked() { self.new_folder = Some(String::new()); } }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if self.purpose.guest() {return;}
-                    for (label, path) in places() {
-                        if track(&mut zones, 0, pad::add_enabled(ui, true, egui::Button::new(label).frame(false))).clicked() { self.navigate(path); }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Search:");
-                    ui.spacing_mut().text_edit_width = 210.0_f32.min((ui.available_width() - 200.0).max(100.0));
-                    track(&mut zones, 0, pad::text_edit(ui, &mut self.search, "Search this folder"));
-                    track(&mut zones, 0, pad::checkbox(ui, &mut self.show_hidden, "Hidden files"));
-                    track(&mut zones, 0, pad::checkbox(ui, &mut self.all_files, "All file types"));
-                });
-                if let Some(error) = &self.error { ui.colored_label(egui::Color32::LIGHT_RED, error); }
-                if self.loading { ui.horizontal(|ui| { ui.spinner(); ui.label("Reading folder…"); }); }
-                let search = self.search.to_lowercase();
-                let mut picked = None;
-                let mut count = 0;
-                let footer = 87.0 + if self.new_folder.is_some() { 38.0 } else { 0.0 };
-                let height = (ui.available_height() - footer).max(80.0);
-                egui::Frame::none().fill(ui.visuals().extreme_bg_color)
-                    .stroke(ui.visuals().widgets.noninteractive.bg_stroke).rounding(3.0).show(ui, |ui| {
-                    let (header, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), egui::Sense::hover());
-                    let weak = ui.visuals().weak_text_color();
-                    let content_width = header.width() - ui.spacing().scroll.allocated_width();
-                    let (kind, size) = columns(content_width);
-                    cell(ui.painter(), header.left_top() + egui::vec2(10.0, 6.0), kind - 20.0, "Name", weak);
-                    if kind < size { cell(ui.painter(), header.left_top() + egui::vec2(kind + 8.0, 6.0), size - kind - 16.0, "Type", weak); }
-                    if size < content_width { ui.painter().text(header.left_top() + egui::vec2(content_width - 10.0, 6.0), egui::Align2::RIGHT_TOP, "Size", egui::FontId::proportional(13.0), weak); }
-                    ui.painter().hline(header.x_range(), header.bottom(), ui.visuals().widgets.noninteractive.bg_stroke);
-                    // Always reserve the scrollbar gutter so header and row columns align.
-                    egui::ScrollArea::vertical().id_source("file_entries").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                        .max_height((height - 34.0).max(40.0)).auto_shrink([false, false]).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        for entry in &self.entries {
-                            if (self.purpose.folder() && !entry.directory) || (!self.show_hidden && entry.hidden) || !entry.name.to_lowercase().contains(&search)
-                                || (!entry.directory && !self.all_files && !self.purpose.accepts(&entry.path)) { continue; }
-                            count += 1;
-                            ui.push_id(&entry.path, |ui| {
-                                let response = track(&mut zones, 1, pad::add_enabled(ui, true, FileRow { entry, selected: self.selected.as_ref() == Some(&entry.path) }));
-                                if self.focus_entries { focus_entry = Some(response.id); self.focus_entries = false; }
-                                if response.has_focus() && self.zone_memory[1] != Some(response.id) {
-                                    response.scroll_to_me(Some(egui::Align::Center));
-                                }
-                                if response.clicked() || response.has_focus() {
-                                    self.selected = Some(entry.path.clone());
-                                    if !entry.directory { self.filename = entry.name.clone(); }
-                                    else if !self.purpose.saving() && !self.purpose.folder() { self.filename.clear(); }
-                                }
-                                let open = response.double_clicked() || (response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
-                                if open { picked = Some((entry.path.clone(), entry.directory)); }
-                            });
-                        }
-                        if count == 0 && !self.loading { self.focus_entries = false; ui.label("No matching files or folders."); }
-                        pad::scroll_focus(ui);
-                    });
-                });
-                if let Some((path, directory)) = picked {
-                    if directory { self.navigate(path); }
-                    else if self.purpose.saving() { self.filename = path.file_name().unwrap().to_string_lossy().into_owned(); }
-                    else { self.choose(path); }
-                }
-                if let Some(mut name) = self.new_folder.take() {
-                    let mut keep_form = true;
-                    ui.horizontal(|ui| {
-                        ui.label("New folder:"); track(&mut zones, 2, pad::text_edit(ui, &mut name, "Folder name"));
-                        if track(&mut zones, 2, pad::button(ui, "Create folder")).clicked() {
-                            if !valid_leaf(&name) { self.error = Some("Enter a folder name without a path.".into()); }
-                            else { let path = self.directory.join(&name); match std::fs::create_dir(&path) {
-                                Ok(()) => { self.navigate(path); keep_form = false; }
-                                Err(e) => self.error = Some(format!("Cannot create folder: {e}")),
-                            }}
-                        }
-                        if track(&mut zones, 2, pad::button(ui, "Back")).clicked() { keep_form = false; }
-                    });
-                    if keep_form { self.new_folder = Some(name); }
-                }
-                ui.horizontal(|ui| {
-                    if self.purpose.folder() {
-                        ui.label(&self.filename);
-                        if track(&mut zones, 2, pad::button(ui,"Cancel")).clicked(){self.cancel();}
-                        if track(&mut zones, 2, pad::add_enabled(ui,!self.loading && self.error.is_none(),egui::Button::new("Use current folder"))).clicked(){self.choose(self.directory.clone());}
-                        return;
-                    }
-                    ui.label("File name:");
-                    ui.spacing_mut().text_edit_width = (ui.available_width() - 185.0).max(80.0);
-                    track(&mut zones, 2, pad::text_edit(ui, &mut self.filename, "Select a file"));
-                    if track(&mut zones, 2, pad::button(ui, "Cancel")).clicked() { self.finished = Some(Outcome::Cancelled(self.purpose)); }
-                    let label = match self.purpose {
-                        #[cfg(feature="unicorn")]
-                        Purpose::SendSource|Purpose::ReceiveSource|Purpose::SendFolder|Purpose::ReceiveFolder=>"Next",
-                        #[cfg(feature = "unicorn")]
-                        Purpose::SyncImport => "Import",
-                        #[cfg(feature = "unicorn")]
-                        Purpose::SyncExport => "Export",
-                        Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture => "Export",
-                        Purpose::ImportTexture => "Replace",
-                        Purpose::ImportCapture => "Import",
-                        Purpose::ImportShader => "Import shader",
-                        Purpose::SaveBackup => "Save backup", Purpose::RestoreBackup => "Open backup", Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import", Purpose::AddData => "Add/Replace Data" };
-                    if track(&mut zones, 2, pad::add_enabled(ui, !self.loading && (!self.filename.is_empty() || self.selected.is_some()), egui::Button::new(label))).clicked() {
-                        if self.purpose == Purpose::SaveBackup || self.purpose.graphics_export() {
-                            match save_filename(&self.filename, self.purpose) { Ok(name) => self.choose(self.directory.join(name)), Err(error) => self.error = Some(error) }
-                        } else if self.selected.as_ref().is_some_and(|path| self.entries.iter().any(|e| e.directory && &e.path==path)) && self.filename.is_empty() {
-                            self.navigate(self.selected.clone().unwrap());
-                        } else {
-                            let path = self.selected.as_ref().filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy() == self.filename))
-                                .cloned().unwrap_or_else(|| self.directory.join(&self.filename));
-                            self.choose(path);
-                        }
-                    }
-                });
+                self.navigation(ui,&mut zones);
+                let count=self.entries_panel(ui,&mut zones,&mut focus_entry);
+                self.new_folder_form(ui,&mut zones);
+                self.selection_footer(ui,&mut zones);
                 ui.horizontal_wrapped(|ui| {
                     ui.weak(format!("{count} items"));
                     ui.separator();
@@ -795,6 +674,357 @@ impl FileDialog {
                 });
             });
         });
+        self.update_focus(ctx, keyboard_open, zones, focus_entry);
+        self.finished.take()
+    }
+    fn navigation(&mut self, ui: &mut egui::Ui, zones: &mut Zones) {
+        ui.horizontal(|ui| {
+            ui.heading(self.purpose.title());
+            ui.weak("PocketHLE-Reborn");
+        });
+        ui.horizontal(|ui| {
+            if track(
+                zones,
+                0,
+                pad::add_enabled(
+                    ui,
+                    self.directory.parent().is_some(),
+                    egui::Button::new("Up (LB)"),
+                ),
+            )
+            .clicked()
+            {
+                self.parent();
+            }
+            if track(zones, 0, pad::button(ui, "Refresh")).clicked() {
+                self.refresh();
+            }
+            if self.purpose.guest() {
+                ui.label(&self.path_text);
+            } else {
+                ui.spacing_mut().text_edit_width = (ui.available_width() - 175.0).max(60.0);
+                let response = track(
+                    zones,
+                    0,
+                    pad::text_edit(ui, &mut self.path_text, "Folder path"),
+                );
+                let enter = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if track(zones, 0, pad::button(ui, "Go")).clicked() || enter {
+                    let path = PathBuf::from(&self.path_text);
+                    self.navigate(if path.is_absolute() {
+                        path
+                    } else {
+                        self.directory.join(path)
+                    });
+                }
+                if track(zones, 0, pad::button(ui, "New folder…")).clicked() {
+                    self.new_folder = Some(String::new());
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            if self.purpose.guest() {
+                return;
+            }
+            for (label, path) in places() {
+                if track(
+                    zones,
+                    0,
+                    pad::add_enabled(ui, true, egui::Button::new(label).frame(false)),
+                )
+                .clicked()
+                {
+                    self.navigate(path);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Search:");
+            ui.spacing_mut().text_edit_width =
+                210.0_f32.min((ui.available_width() - 200.0).max(100.0));
+            track(
+                zones,
+                0,
+                pad::text_edit(ui, &mut self.search, "Search this folder"),
+            );
+            track(
+                zones,
+                0,
+                pad::checkbox(ui, &mut self.show_hidden, "Hidden files"),
+            );
+            track(
+                zones,
+                0,
+                pad::checkbox(ui, &mut self.all_files, "All file types"),
+            );
+        });
+        if let Some(error) = &self.error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        if self.loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Reading folder…");
+            });
+        }
+    }
+
+    fn new_folder_form(&mut self, ui: &mut egui::Ui, zones: &mut Zones) {
+        if let Some(mut name) = self.new_folder.take() {
+            let mut keep_form = true;
+            ui.horizontal(|ui| {
+                ui.label("New folder:");
+                track(zones, 2, pad::text_edit(ui, &mut name, "Folder name"));
+                if track(zones, 2, pad::button(ui, "Create folder")).clicked() {
+                    if !valid_leaf(&name) {
+                        self.error = Some("Enter a folder name without a path.".into());
+                    } else {
+                        let path = self.directory.join(&name);
+                        match std::fs::create_dir(&path) {
+                            Ok(()) => {
+                                self.navigate(path);
+                                keep_form = false;
+                            }
+                            Err(e) => self.error = Some(format!("Cannot create folder: {e}")),
+                        }
+                    }
+                }
+                if track(zones, 2, pad::button(ui, "Back")).clicked() {
+                    keep_form = false;
+                }
+            });
+            if keep_form {
+                self.new_folder = Some(name);
+            }
+        }
+    }
+
+    fn selection_footer(&mut self, ui: &mut egui::Ui, zones: &mut Zones) {
+        ui.horizontal(|ui| {
+            if self.purpose.folder() {
+                ui.label(&self.filename);
+                if track(zones, 2, pad::button(ui, "Cancel")).clicked() {
+                    self.cancel();
+                }
+                if track(
+                    zones,
+                    2,
+                    pad::add_enabled(
+                        ui,
+                        !self.loading && self.error.is_none(),
+                        egui::Button::new("Use current folder"),
+                    ),
+                )
+                .clicked()
+                {
+                    self.choose(self.directory.clone());
+                }
+                return;
+            }
+            ui.label("File name:");
+            ui.spacing_mut().text_edit_width = (ui.available_width() - 185.0).max(80.0);
+            track(
+                zones,
+                2,
+                pad::text_edit(ui, &mut self.filename, "Select a file"),
+            );
+            if track(zones, 2, pad::button(ui, "Cancel")).clicked() {
+                self.finished = Some(Outcome::Cancelled(self.purpose));
+            }
+            let label = match self.purpose {
+                #[cfg(feature = "unicorn")]
+                Purpose::SendSource
+                | Purpose::ReceiveSource
+                | Purpose::SendFolder
+                | Purpose::ReceiveFolder => "Next",
+                #[cfg(feature = "unicorn")]
+                Purpose::SyncImport => "Import",
+                #[cfg(feature = "unicorn")]
+                Purpose::SyncExport => "Export",
+                Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture => "Export",
+                Purpose::ImportTexture => "Replace",
+                Purpose::ImportCapture => "Import",
+                Purpose::ImportShader => "Import shader",
+                Purpose::SaveBackup => "Save backup",
+                Purpose::RestoreBackup => "Open backup",
+                Purpose::Import | Purpose::GtshellSms | Purpose::GtshellCard => "Import",
+                Purpose::AddData => "Add/Replace Data",
+            };
+            if track(
+                zones,
+                2,
+                pad::add_enabled(
+                    ui,
+                    !self.loading && (!self.filename.is_empty() || self.selected.is_some()),
+                    egui::Button::new(label),
+                ),
+            )
+            .clicked()
+            {
+                self.confirm_file();
+            }
+        });
+    }
+    fn entries_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        zones: &mut Zones,
+        focus_entry: &mut Option<egui::Id>,
+    ) -> usize {
+        let search = self.search.to_lowercase();
+        let mut picked = None;
+        let mut count = 0;
+        let footer = 87.0 + if self.new_folder.is_some() { 38.0 } else { 0.0 };
+        let height = (ui.available_height() - footer).max(80.0);
+        egui::Frame::none()
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .rounding(3.0)
+            .show(ui, |ui| {
+                let (header, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 27.0),
+                    egui::Sense::hover(),
+                );
+                let weak = ui.visuals().weak_text_color();
+                let content_width = header.width() - ui.spacing().scroll.allocated_width();
+                let (kind, size) = columns(content_width);
+                cell(
+                    ui.painter(),
+                    header.left_top() + egui::vec2(10.0, 6.0),
+                    kind - 20.0,
+                    "Name",
+                    weak,
+                );
+                if kind < size {
+                    cell(
+                        ui.painter(),
+                        header.left_top() + egui::vec2(kind + 8.0, 6.0),
+                        size - kind - 16.0,
+                        "Type",
+                        weak,
+                    );
+                }
+                if size < content_width {
+                    ui.painter().text(
+                        header.left_top() + egui::vec2(content_width - 10.0, 6.0),
+                        egui::Align2::RIGHT_TOP,
+                        "Size",
+                        egui::FontId::proportional(13.0),
+                        weak,
+                    );
+                }
+                ui.painter().hline(
+                    header.x_range(),
+                    header.bottom(),
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+                // Always reserve the scrollbar gutter so header and row columns align.
+                egui::ScrollArea::vertical()
+                    .id_source("file_entries")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .max_height((height - 34.0).max(40.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for entry in &self.entries {
+                            if (self.purpose.folder() && !entry.directory)
+                                || (!self.show_hidden && entry.hidden)
+                                || !entry.name.to_lowercase().contains(&search)
+                                || (!entry.directory
+                                    && !self.all_files
+                                    && !self.purpose.accepts(&entry.path))
+                            {
+                                continue;
+                            }
+                            count += 1;
+                            ui.push_id(&entry.path, |ui| {
+                                let response = track(
+                                    zones,
+                                    1,
+                                    pad::add_enabled(
+                                        ui,
+                                        true,
+                                        FileRow {
+                                            entry,
+                                            selected: self.selected.as_ref() == Some(&entry.path),
+                                        },
+                                    ),
+                                );
+                                if self.focus_entries {
+                                    *focus_entry = Some(response.id);
+                                    self.focus_entries = false;
+                                }
+                                if response.has_focus() && self.zone_memory[1] != Some(response.id)
+                                {
+                                    response.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                if response.clicked() || response.has_focus() {
+                                    self.selected = Some(entry.path.clone());
+                                    if !entry.directory {
+                                        self.filename = entry.name.clone();
+                                    } else if !self.purpose.saving() && !self.purpose.folder() {
+                                        self.filename.clear();
+                                    }
+                                }
+                                let open = response.double_clicked()
+                                    || (response.has_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter)));
+                                if open {
+                                    picked = Some((entry.path.clone(), entry.directory));
+                                }
+                            });
+                        }
+                        if count == 0 && !self.loading {
+                            self.focus_entries = false;
+                            ui.label("No matching files or folders.");
+                        }
+                        pad::scroll_focus(ui);
+                    });
+            });
+        if let Some((path, directory)) = picked {
+            if directory {
+                self.navigate(path);
+            } else if self.purpose.saving() {
+                self.filename = path.file_name().unwrap().to_string_lossy().into_owned();
+            } else {
+                self.choose(path);
+            }
+        }
+        count
+    }
+    fn confirm_file(&mut self) {
+        if self.purpose == Purpose::SaveBackup || self.purpose.graphics_export() {
+            match save_filename(&self.filename, self.purpose) {
+                Ok(name) => self.choose(self.directory.join(name)),
+                Err(error) => self.error = Some(error),
+            }
+        } else if self
+            .selected
+            .as_ref()
+            .is_some_and(|path| self.entries.iter().any(|e| e.directory && &e.path == path))
+            && self.filename.is_empty()
+        {
+            self.navigate(self.selected.clone().unwrap());
+        } else {
+            let path = self
+                .selected
+                .as_ref()
+                .filter(|path| {
+                    path.file_name()
+                        .is_some_and(|name| name.to_string_lossy() == self.filename)
+                })
+                .cloned()
+                .unwrap_or_else(|| self.directory.join(&self.filename));
+            self.choose(path);
+        }
+    }
+    fn update_focus(
+        &mut self,
+        ctx: &egui::Context,
+        keyboard_open: bool,
+        zones: Zones,
+        focus_entry: Option<egui::Id>,
+    ) {
         if let Some(id) = focus_entry {
             ctx.memory_mut(|m| m.request_focus(id));
         }
@@ -830,7 +1060,6 @@ impl FileDialog {
             }
             self.zones = zones;
         }
-        self.finished.take()
     }
 }
 

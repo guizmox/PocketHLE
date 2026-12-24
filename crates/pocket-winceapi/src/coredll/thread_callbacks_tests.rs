@@ -460,7 +460,7 @@ fn free_library_and_exit_thread_finishes_checkpointed_detach_before_exit() {
     let base = pocket_kernel::MODULE_REGION_BASE;
     cpu.map_region(base, 0x2000, Prot::ALL).unwrap();
     state.heap.retain_resident(base, 0x2000);
-    state.modules.push(LoadedModule {
+    state.publish_module(LoadedModule {
         dependencies: vec![],
         attached: true,
         satellites: vec![],
@@ -501,7 +501,7 @@ fn free_library_and_exit_thread_finishes_checkpointed_detach_before_exit() {
         DispatchOutcome::JumpTo(0xf000fe00)
     );
     assert_eq!(ctx.cpu.read_reg(ArmReg::R0).unwrap(), 37);
-    assert!(ctx.kernel.modules.is_empty());
+    assert!(ctx.kernel.loaded_modules().is_empty());
     assert!(ctx.kernel.module_attach_frames.is_empty());
     assert!(ctx.cpu.read_mem(base, 1).is_err());
 }

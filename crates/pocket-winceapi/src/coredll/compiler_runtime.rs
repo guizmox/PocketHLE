@@ -867,45 +867,97 @@ pub(super) fn rt_udiv(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     Ok(DispatchOutcome::ReturnedR0R1(n / d, n % d))
 }
 
-pub(super) fn rt_sdiv64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    // (lo,hi) of 64-bit divisor in r0,r1; (lo,hi) of dividend in r2,r3
-    let d = ((ctx.arg_u32(1)? as u64) << 32 | ctx.arg_u32(0)? as u64) as i64;
-    let n = ((ctx.arg_u32(3)? as u64) << 32 | ctx.arg_u32(2)? as u64) as i64;
-    if d == 0 {
-        return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
+enum OperandOrder {
+    DivisorFirst,
+    DividendFirst,
+}
+enum Division {
+    SignedQuotient,
+    UnsignedQuotient,
+    SignedRemainder,
+    UnsignedRemainder,
+}
+impl Division {
+    fn evaluate(&self, order: OperandOrder, first: u64, second: u64) -> u64 {
+        let (n, d) = match order {
+            OperandOrder::DivisorFirst => (second, first),
+            OperandOrder::DividendFirst => (first, second),
+        };
+        if d == 0 {
+            return 0;
+        }
+        match self {
+            Self::SignedQuotient => (n as i64).wrapping_div(d as i64) as u64,
+            Self::SignedRemainder => (n as i64).wrapping_rem(d as i64) as u64,
+            Self::UnsignedQuotient => n / d,
+            Self::UnsignedRemainder => n % d,
+        }
     }
-    let q = n.wrapping_div(d) as u64;
-    Ok(DispatchOutcome::ReturnedR0R1(q as u32, (q >> 32) as u32))
+}
+fn divide_pair(
+    ctx: &mut CallCtx<'_>,
+    order: OperandOrder,
+    operation: Division,
+) -> Result<DispatchOutcome, KernelError> {
+    let first = (u64::from(ctx.arg_u32(1)?) << 32) | u64::from(ctx.arg_u32(0)?);
+    let second = (u64::from(ctx.arg_u32(3)?) << 32) | u64::from(ctx.arg_u32(2)?);
+    let value = operation.evaluate(order, first, second);
+    Ok(DispatchOutcome::ReturnedR0R1(
+        value as u32,
+        (value >> 32) as u32,
+    ))
+}
+
+#[test]
+fn pair_division_obeys_both_abis_and_wraps_signed_overflow() {
+    use Division::*;
+    use OperandOrder::*;
+    for (a, b) in [
+        (0, 0),
+        (1, 0),
+        (u64::MAX, 7),
+        (i64::MIN as u64, u64::MAX),
+        (12345678901234, 10000),
+    ] {
+        for (op, expected) in [
+            (UnsignedQuotient, a.checked_div(b).unwrap_or_default()),
+            (UnsignedRemainder, a.checked_rem(b).unwrap_or_default()),
+            (
+                SignedQuotient,
+                if b == 0 {
+                    0
+                } else {
+                    (a as i64).wrapping_div(b as i64) as u64
+                },
+            ),
+            (
+                SignedRemainder,
+                if b == 0 {
+                    0
+                } else {
+                    (a as i64).wrapping_rem(b as i64) as u64
+                },
+            ),
+        ] {
+            assert_eq!(op.evaluate(DividendFirst, a, b), expected);
+            assert_eq!(op.evaluate(DivisorFirst, b, a), expected);
+        }
+    }
+}
+pub(super) fn rt_sdiv64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    divide_pair(ctx, OperandOrder::DivisorFirst, Division::SignedQuotient)
 }
 
 pub(super) fn rt_udiv64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let d = (ctx.arg_u32(1)? as u64) << 32 | ctx.arg_u32(0)? as u64;
-    let n = (ctx.arg_u32(3)? as u64) << 32 | ctx.arg_u32(2)? as u64;
-    if d == 0 {
-        return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
-    }
-    let q = n / d;
-    Ok(DispatchOutcome::ReturnedR0R1(q as u32, (q >> 32) as u32))
+    divide_pair(ctx, OperandOrder::DivisorFirst, Division::UnsignedQuotient)
 }
 
 pub(super) fn rt_urem64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let d = (ctx.arg_u32(1)? as u64) << 32 | ctx.arg_u32(0)? as u64;
-    let n = (ctx.arg_u32(3)? as u64) << 32 | ctx.arg_u32(2)? as u64;
-    if d == 0 {
-        return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
-    }
-    let r = n % d;
-    Ok(DispatchOutcome::ReturnedR0R1(r as u32, (r >> 32) as u32))
+    divide_pair(ctx, OperandOrder::DivisorFirst, Division::UnsignedRemainder)
 }
 
 pub(super) fn rt_srem64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let d = ((ctx.arg_u32(1)? as u64) << 32 | ctx.arg_u32(0)? as u64) as i64;
-    let n = ((ctx.arg_u32(3)? as u64) << 32 | ctx.arg_u32(2)? as u64) as i64;
-    if d == 0 {
-        return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
-    }
-    let r = n.wrapping_rem(d);
-    Ok(DispatchOutcome::ReturnedR0R1(r as u32, (r >> 32) as u32))
+    divide_pair(ctx, OperandOrder::DivisorFirst, Division::SignedRemainder)
 }
 
 /// `__rt_udiv64by64(uint64 dividend /*r0:r1*/, uint64 divisor /*r2:r3*/)`
@@ -916,13 +968,7 @@ pub(super) fn rt_srem64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 /// orders are indistinguishable for small values, which is why the
 /// bug survived until a game divided a `FILETIME` by 10000.
 pub(super) fn rt_udiv64by64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let n = (ctx.arg_u32(1)? as u64) << 32 | ctx.arg_u32(0)? as u64;
-    let d = (ctx.arg_u32(3)? as u64) << 32 | ctx.arg_u32(2)? as u64;
-    if d == 0 {
-        return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
-    }
-    let q = n / d;
-    Ok(DispatchOutcome::ReturnedR0R1(q as u32, (q >> 32) as u32))
+    divide_pair(ctx, OperandOrder::DividendFirst, Division::UnsignedQuotient)
 }
 
 /// Low 64 bits of the product; signed and unsigned multiplication agree here.
@@ -938,35 +984,21 @@ pub(super) fn mips_ll_mul(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
 
 /// `__rt_sdiv64by64(int64 dividend, int64 divisor)` — quotient in `r0:r1`.
 pub(super) fn rt_sdiv64by64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let n = ((ctx.arg_u32(1)? as u64) << 32 | ctx.arg_u32(0)? as u64) as i64;
-    let d = ((ctx.arg_u32(3)? as u64) << 32 | ctx.arg_u32(2)? as u64) as i64;
-    if d == 0 {
-        return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
-    }
-    let q = n.wrapping_div(d);
-    Ok(DispatchOutcome::ReturnedR0R1(q as u32, (q >> 32) as u32))
+    divide_pair(ctx, OperandOrder::DividendFirst, Division::SignedQuotient)
 }
 
 /// `__rt_urem64by64(uint64 dividend, uint64 divisor)` — remainder in `r0:r1`.
 pub(super) fn rt_urem64by64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let n = (ctx.arg_u32(1)? as u64) << 32 | ctx.arg_u32(0)? as u64;
-    let d = (ctx.arg_u32(3)? as u64) << 32 | ctx.arg_u32(2)? as u64;
-    if d == 0 {
-        return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
-    }
-    let r = n % d;
-    Ok(DispatchOutcome::ReturnedR0R1(r as u32, (r >> 32) as u32))
+    divide_pair(
+        ctx,
+        OperandOrder::DividendFirst,
+        Division::UnsignedRemainder,
+    )
 }
 
 /// `__rt_srem64by64(int64 dividend, int64 divisor)` — remainder in `r0:r1`.
 pub(super) fn rt_srem64by64(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let n = ((ctx.arg_u32(1)? as u64) << 32 | ctx.arg_u32(0)? as u64) as i64;
-    let d = ((ctx.arg_u32(3)? as u64) << 32 | ctx.arg_u32(2)? as u64) as i64;
-    if d == 0 {
-        return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
-    }
-    let r = n.wrapping_rem(d);
-    Ok(DispatchOutcome::ReturnedR0R1(r as u32, (r >> 32) as u32))
+    divide_pair(ctx, OperandOrder::DividendFirst, Division::SignedRemainder)
 }
 
 pub(super) fn rt_srsh(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

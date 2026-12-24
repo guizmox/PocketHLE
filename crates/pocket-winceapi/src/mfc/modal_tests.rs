@@ -416,9 +416,9 @@ fn exercise_modal_exception(mode: u32) {
         assert_eq!(cpu.read_u32_le(0x264c).unwrap(), 0);
         assert_eq!(cpu.read_u32_le(0x2674).unwrap(), 0);
         assert!(k.controls.children_of(7).is_empty());
-        assert!(k.dialog_frame.is_none());
-        assert!(k.dialog_frame_stack.is_empty());
-        assert!(k.dialog_default_frames.is_empty());
+        assert!(k.dialog_callbacks.frame.is_none());
+        assert!(k.dialog_callbacks.stack.is_empty());
+        assert!(k.dialog_callbacks.defaults.is_empty());
         assert!(!k.window_classes.values().any(|name| name == "#32770"));
         assert!(!k.dynamic_exports[&1]
             .keys()

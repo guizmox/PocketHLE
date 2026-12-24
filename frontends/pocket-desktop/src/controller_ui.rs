@@ -1408,7 +1408,7 @@ fn register(ui: &Ui, response: &Response, close: bool) {
             }
         });
     }
-    if reveal_gained_focus(ui, &response) {
+    if reveal_gained_focus(ui, response) {
         response.scroll_to_me(Some(egui::Align::Center));
     }
     if close && response.clicked() && widgets(ui.ctx()).collecting.is_some() {
@@ -1429,7 +1429,7 @@ pub fn button(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
 /// Register custom focusable widgets without changing their appearance/behavior.
 pub fn track_focus(ui: &Ui, response: &Response) {
     register_page_widget(ui, response);
-    if reveal_gained_focus(ui, &response) {
+    if reveal_gained_focus(ui, response) {
         response.scroll_to_me(Some(egui::Align::Center));
     }
 }

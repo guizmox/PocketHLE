@@ -175,7 +175,7 @@ impl VertexStream {
                 || attribute.stride <= 0
                 || attribute.normalized > 1
                 || attribute.offset % width != 0
-                || attribute.stride as usize % width != 0
+                || !(attribute.stride as usize).is_multiple_of(width)
             {
                 return false;
             }
@@ -2024,7 +2024,7 @@ impl Renderer {
                 && (!stream.flat_triangles
                     || mode != GL_TRIANGLES
                     || !stream.indices.is_empty()
-                    || stream.count % 3 != 0))
+                    || !stream.count.is_multiple_of(3)))
             || stream.count == 0
             || stream.count > 65536
             || stream.indices.len() > i32::MAX as usize
@@ -2052,7 +2052,7 @@ impl Renderer {
                 || attr.stride <= 0
                 || attr.normalized > 1
                 || attr.offset % width != 0
-                || attr.stride as usize % width != 0
+                || !(attr.stride as usize).is_multiple_of(width)
             {
                 return Err("invalid stream attribute".into());
             }
@@ -3320,7 +3320,7 @@ mod tests {
             // Every complex draw must immediately restore the complete shader.
             for feature in 0..12 {
                 let mut state = base.clone();
-                let mut stages = vec![stage.clone()];
+                let mut stages = vec![stage];
                 let mut mode = GL_TRIANGLES;
                 let mut coordinates = vertices;
                 match feature {
@@ -3340,10 +3340,7 @@ mod tests {
                     3 => mode = GL_POINTS,
                     4 => state.two_sided_lighting = true,
                     5 => stages[0].env = TexEnvMode::Replace,
-                    6 => stages.push(TextureStage {
-                        unit: 1,
-                        ..stage.clone()
-                    }),
+                    6 => stages.push(TextureStage { unit: 1, ..stage }),
                     7 => stages[0].unit = 1,
                     8 => stages[0].lod_bias = 1.,
                     9 => {
@@ -3377,7 +3374,7 @@ mod tests {
                         &base,
                         GL_TRIANGLES,
                         &vertices,
-                        &[stage.clone()],
+                        &[stage],
                         &textures,
                         [1; 6],
                     )
@@ -3388,7 +3385,7 @@ mod tests {
                             &base,
                             GL_TRIANGLES,
                             &vertices,
-                            &[stage.clone()],
+                            &[stage],
                             &textures,
                             [1; 6],
                         )

@@ -150,6 +150,17 @@ settings files.
 
 ## First-import setup
 
+Both launchers ask `PreparedImport::next_review()` after each choice.
+The order is cabinet, platform, CE profile, executable, update confirmation
+and ready. Only an explicit confirmation may overwrite an installation.
+After commit, `ImportedGames::apply` handles first-use prompts and GPU defaults
+for the whole batch.
+
+Deploy the Android UI and JNI library together. The prepared response uses
+`review.step` instead of the former `platform_choices` and `ce_profile_choices`
+queues. The platform and CE steps include the current game's ID and name.
+Android cancels the pending import on an unknown or missing step.
+
 The first Gizmondo import offers global defaults. Android also previews
 Gizmondo and PocketPC control layouts and sizes on their first import. Rotating the Android preview only changes the preview. **Keep current settings** leaves defaults
 unchanged. A multi-game import opens the assistant once. Windows CE instead

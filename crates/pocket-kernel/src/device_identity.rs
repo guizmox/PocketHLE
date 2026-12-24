@@ -14,7 +14,7 @@ pub struct DeviceIdentity {
 impl DeviceIdentity {
     pub fn from_hex(preset: &str, platform: &str) -> Result<Self, String> {
         fn decode(s: &str) -> Result<Vec<u8>, String> {
-            if s.len() % 2 != 0
+            if !s.len().is_multiple_of(2)
                 || s.len() > MAX_PART * 2
                 || !s.bytes().all(|b| b.is_ascii_hexdigit())
             {

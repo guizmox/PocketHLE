@@ -968,7 +968,8 @@ impl AudioEngine {
             return false;
         };
         let channels = v.format.channels.max(1) as usize;
-        if samples.is_empty() || samples.len() % channels != 0 || v.loop_buffer.is_some() {
+        if samples.is_empty() || !samples.len().is_multiple_of(channels) || v.loop_buffer.is_some()
+        {
             return false;
         }
         v.advance_virtual(active);
@@ -999,7 +1000,9 @@ impl AudioEngine {
         };
         let length = samples.len() as u64;
         if length == 0
-            || samples.len() % stream.format.channels.max(1) as usize != 0
+            || !samples
+                .len()
+                .is_multiple_of(stream.format.channels.max(1) as usize)
             || previous_end != stream.written
             || length > previous_end
         {

@@ -346,7 +346,6 @@ impl ToolbarLabels {
         Self(
             controls
                 .window_handles()
-                .into_iter()
                 .filter_map(|h| {
                     let toolbar = &controls.get(h)?.toolbar;
                     (!toolbar.labels.is_empty()).then(|| (h, toolbar.labels.clone()))

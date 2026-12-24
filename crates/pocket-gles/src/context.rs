@@ -5143,7 +5143,7 @@ mod tests {
             c.delete_textures(&[0]);
             c.draw_arrays(&mut m, GL_TRIANGLE_FAN, 0, 4);
             c.sync_gpu();
-            assert_eq!(pixel(&c, 32, 32), [0, 255, 0, 255], "name={name}");
+            assert_eq!(pixel(c, 32, 32), [0, 255, 0, 255], "name={name}");
             assert_eq!(c.take_error(), GL_NO_ERROR);
         }
     }

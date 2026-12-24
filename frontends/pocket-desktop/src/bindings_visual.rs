@@ -200,6 +200,204 @@ struct QuickAssign {
     message: String,
 }
 
+const HOLD: std::time::Duration =
+    std::time::Duration::from_millis(pocket_library::input_gestures::HOLD_MS);
+
+#[derive(Default)]
+struct AssignmentActions {
+    accept: bool,
+    cancel: bool,
+}
+
+impl QuickAssign {
+    /// Capture the first press until its matching release. Once a choice
+    /// exists, later presses navigate the menu, even within the same frame.
+    fn input(&mut self, input: &str, down: bool, now: std::time::Instant, nav: &mut Vec<String>) {
+        if self.choice.is_some() || self.done {
+            if down {
+                let command = match (self.controller, input) {
+                    (true, command) => command,
+                    (false, name) if name == egui::Key::ArrowUp.name() => "DPadUp",
+                    (false, name) if name == egui::Key::ArrowDown.name() => "DPadDown",
+                    (false, name) if name == egui::Key::Enter.name() => "South",
+                    (false, name) if name == egui::Key::Escape.name() => "East",
+                    _ => return,
+                };
+                nav.push(command.into());
+            }
+            return;
+        }
+        if down {
+            self.pressed.get_or_insert_with(|| (input.into(), now));
+        } else if let Some((name, at)) = &self.pressed {
+            if name == input {
+                self.choice = Some((name.clone(), now.duration_since(*at) >= HOLD));
+                self.pressed = None;
+                self.reveal_choice = true;
+            }
+        }
+    }
+
+    fn keyboard(&mut self, ctx: &egui::Context, nav: &mut Vec<String>) {
+        ctx.input_mut(|state| {
+            if !self.controller {
+                self.keyboard_events(state, nav);
+            }
+            state
+                .events
+                .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)));
+        });
+    }
+
+    fn keyboard_events(&mut self, state: &egui::InputState, nav: &mut Vec<String>) {
+        if self.wait_launch_release {
+            self.wait_launch_release = state.modifiers.ctrl || state.key_down(egui::Key::Enter);
+            return;
+        }
+        for event in &state.events {
+            if let egui::Event::Key {
+                key,
+                pressed,
+                repeat: false,
+                ..
+            } = event
+            {
+                self.input(key.name(), *pressed, std::time::Instant::now(), nav);
+            }
+        }
+    }
+
+    fn navigate(
+        &mut self,
+        nav: &mut Vec<String>,
+        targets: &[Assignment],
+        gizmondo: bool,
+    ) -> AssignmentActions {
+        let mut actions = AssignmentActions::default();
+        let count = if self.done { 3 } else { targets.len() };
+        for nav in nav.drain(..) {
+            match nav.as_str() {
+                "DPadUp" | "LeftStickUp" => {
+                    self.index = (self.index + count - 1) % count;
+                    self.reveal_choice = true;
+                }
+                "DPadDown" | "LeftStickDown" => {
+                    self.index = (self.index + 1) % count;
+                    self.reveal_choice = true;
+                }
+                "South" => actions.accept = true,
+                "East" => actions.cancel = true,
+                _ => {}
+            }
+        }
+        // Reserved inputs return to capture without requiring a pointer action.
+        if let Some((input, long)) = &self.choice {
+            let fixed = if self.controller {
+                controller_fixed(input, gizmondo)
+            } else {
+                keyboard_shortcut(input).is_some() || (*long && input == "Escape")
+            };
+            if fixed {
+                self.message =
+                    "This input is reserved by PocketHLE-Reborn. Choose another input.".into();
+                self.choice = None;
+                self.pressed = None;
+                actions.accept = false;
+            }
+        }
+
+        actions
+    }
+
+    fn dialog(
+        &mut self,
+        ui: &mut Ui,
+        targets: &[Assignment],
+        gizmondo: bool,
+        actions: &mut AssignmentActions,
+    ) {
+        egui::Window::new("Assign an input")
+            .id(egui::Id::new("input_assignment_assistant"))
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .movable(false)
+            .default_width((ui.ctx().screen_rect().width() - 32.0).clamp(180.0, 460.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                if !self.message.is_empty() {
+                    ui.colored_label(LIVE, &self.message);
+                }
+                if self.done {
+                    ui.label(crate::controller_labels::text(ui.ctx(),"Up / Down to choose · Enter / {South} to continue"));
+                    for (index, label) in [
+                        "Assign another input",
+                        "Save and finish",
+                        "Back to overview",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        if ui.selectable_label(index == self.index, *label).clicked() {
+                            self.index = index;
+                            actions.accept = true;
+                        }
+                    }
+                } else if let Some((input, long)) = &self.choice {
+                    ui.heading(format!(
+                        "{} · {} press",
+                        if self.controller {crate::controller_labels::button(ui.ctx(),input,input)} else {input.clone()},
+                        if *long { "Long" } else { "Short" }
+                    ));
+                    ui.label(crate::controller_labels::text(ui.ctx(),"Up / Down to choose · Enter / {South} to apply · Escape / {East} to cancel"));
+                    if *long {
+                        ui.label(
+                            "Adding a long action delays this input's short action until release.",
+                        );
+                    }
+                    if let Some(index) =
+                        assignment_choices(ui, targets, self.index, gizmondo, self.reveal_choice)
+                            .inner
+                    {
+                        self.index = index;
+                        actions.accept = true;
+                    }
+                    if crate::controller_ui::button(ui, "Apply assignment").clicked() {
+                        actions.accept = true;
+                    }
+                } else {
+                    ui.heading(if self.wait_launch_release {
+                        "Release the shortcut buttons first…"
+                    } else {
+                        "Press and release a key or controller button…"
+                    });
+                    if let Some((name, at)) = &self.pressed {
+ let long = at.elapsed() >= HOLD;
+                        ui.colored_label(
+                            if long {
+                                LONG_PRESS
+                            } else {
+                                LIVE
+                            },
+                            format!(
+                                "{} · {} press — release to continue",
+                                name,
+                                if long {
+                                    "Long"
+                                } else {
+                                    "Short"
+                                }
+                            ),
+                        );
+                    }
+                }
+                if crate::controller_ui::button(ui, "Cancel").clicked() {
+                    actions.cancel = true;
+                }
+            });
+        self.reveal_choice = false;
+    }
+}
+
 pub struct Editor {
     quick: Option<QuickAssign>,
     quick_save: bool,
@@ -280,7 +478,7 @@ fn visible_buttons(gizmondo: bool) -> impl Iterator<Item = GuestButton> {
                         | GuestButton::ToggleShader
                 )
         } else {
-            index < 11 || index >= 16
+            !(11..16).contains(&index)
         }
     })
 }
@@ -600,235 +798,88 @@ impl Editor {
             return;
         };
         crate::controller_ui::claim_modal_input(ui.ctx());
-        let mut cancel = false;
-        let mut accept = false;
-        let events = ui.input(|i| i.events.clone());
-        let waiting = q.wait_launch_release;
-        if waiting
-            && !q.controller
-            && !ui.input(|i| i.modifiers.ctrl || i.key_down(egui::Key::Enter))
-        {
-            q.wait_launch_release = false;
-        }
-        if !q.controller && !waiting {
-            for event in &events {
-                if let egui::Event::Key {
-                    key,
-                    pressed,
-                    repeat: false,
-                    ..
-                } = event
-                {
-                    if q.choice.is_some() || q.done {
-                        if *pressed {
-                            self.quick_nav.push(
-                                match key {
-                                    egui::Key::ArrowUp => "DPadUp",
-                                    egui::Key::ArrowDown => "DPadDown",
-                                    egui::Key::Enter => "South",
-                                    egui::Key::Escape => "East",
-                                    _ => "",
-                                }
-                                .into(),
-                            );
-                        }
-                    } else if *pressed {
-                        if q.pressed.is_none() {
-                            q.pressed = Some((key.name().into(), std::time::Instant::now()));
-                        }
-                    } else if q
-                        .pressed
-                        .as_ref()
-                        .is_some_and(|(name, _)| name == key.name())
-                    {
-                        let (name, at) = q.pressed.take().unwrap();
-                        q.choice = Some((name, at.elapsed().as_millis() >= 650));
-                        q.reveal_choice = true;
-                    }
-                }
-            }
-        }
-        ui.ctx().input_mut(|i| {
-            i.events
-                .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)))
-        });
+        q.keyboard(ui.ctx(), &mut self.quick_nav);
         let targets = assignment_targets(
             self.gizmondo,
-            controller,
+            q.controller,
             q.choice.as_ref().map(|(input, _)| input.as_str()),
             q.choice.as_ref().is_some_and(|(_, long)| *long),
         );
-        let count = if q.done { 3 } else { targets.len() };
-        for nav in self.quick_nav.drain(..) {
-            match nav.as_str() {
-                "DPadUp" | "LeftStickUp" => {
-                    q.index = (q.index + count - 1) % count;
-                    q.reveal_choice = true;
-                }
-                "DPadDown" | "LeftStickDown" => {
-                    q.index = (q.index + 1) % count;
-                    q.reveal_choice = true;
-                }
-                "South" => accept = true,
-                "East" => cancel = true,
-                _ => {}
-            }
+        let mut actions = q.navigate(&mut self.quick_nav, &targets, self.gizmondo);
+        q.dialog(ui, &targets, self.gizmondo, &mut actions);
+        if actions.cancel
+            || (actions.accept && self.accept_assignment(ui.ctx(), config, &mut q, &targets))
+        {
+            return;
         }
-        // Reserved inputs return to capture without requiring a pointer action.
-        if let Some((input, long)) = &q.choice {
-            let fixed = if controller {
-                controller_fixed(input, self.gizmondo)
-            } else {
-                keyboard_shortcut(input).is_some() || (*long && input == "Escape")
-            };
-            if fixed {
-                q.message =
-                    "This input is reserved by PocketHLE-Reborn. Choose another input.".into();
-                q.choice = None;
-                q.pressed = None;
-                accept = false;
-            }
-        }
-        egui::Window::new("Assign an input")
-            .id(egui::Id::new("input_assignment_assistant"))
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .movable(false)
-            .default_width((ui.ctx().screen_rect().width() - 32.0).clamp(180.0, 460.0))
-            .collapsible(false)
-            .resizable(false)
-            .show(ui.ctx(), |ui| {
-                if !q.message.is_empty() {
-                    ui.colored_label(LIVE, &q.message);
-                }
-                if q.done {
-                    ui.label(crate::controller_labels::text(ui.ctx(),"Up / Down to choose · Enter / {South} to continue"));
-                    for (index, label) in [
-                        "Assign another input",
-                        "Save and finish",
-                        "Back to overview",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        if ui.selectable_label(index == q.index, *label).clicked() {
-                            q.index = index;
-                            accept = true;
-                        }
-                    }
-                } else if let Some((input, long)) = &q.choice {
-                    ui.heading(format!(
-                        "{} · {} press",
-                        if q.controller {crate::controller_labels::button(ui.ctx(),input,input)} else {input.clone()},
-                        if *long { "Long" } else { "Short" }
-                    ));
-                    ui.label(crate::controller_labels::text(ui.ctx(),"Up / Down to choose · Enter / {South} to apply · Escape / {East} to cancel"));
-                    if *long {
-                        ui.label(
-                            "Adding a long action delays this input's short action until release.",
-                        );
-                    }
-                    if let Some(index) =
-                        assignment_choices(ui, &targets, q.index, self.gizmondo, q.reveal_choice)
-                            .inner
-                    {
-                        q.index = index;
-                        accept = true;
-                    }
-                    if crate::controller_ui::button(ui, "Apply assignment").clicked() {
-                        accept = true;
-                    }
-                } else {
-                    ui.heading(if q.wait_launch_release {
-                        "Release the shortcut buttons first…"
-                    } else {
-                        "Press and release a key or controller button…"
-                    });
-                    if let Some((name, at)) = &q.pressed {
-                        ui.colored_label(
-                            if at.elapsed().as_millis() >= 650 {
-                                LONG_PRESS
-                            } else {
-                                LIVE
-                            },
-                            format!(
-                                "{} · {} press — release to continue",
-                                name,
-                                if at.elapsed().as_millis() >= 650 {
-                                    "Long"
-                                } else {
-                                    "Short"
-                                }
-                            ),
-                        );
-                    }
-                }
-                if crate::controller_ui::button(ui, "Cancel").clicked() {
-                    cancel = true;
-                }
-            });
-        q.reveal_choice = false;
-        if accept && !cancel {
-            if q.done {
-                match q.index {
-                    0 => {
-                        q.done = false;
-                        q.choice = None;
-                        q.pressed = None;
-                        q.index = 0;
-                    }
-                    1 => {
-                        self.quick_save = true;
-                        cancel = true;
-                    }
-                    _ => cancel = true,
-                }
-            } else if let Some((input, long)) = q.choice.clone() {
-                let target = targets[q.index];
-                let applied = if long {
-                    let key = pocket_library::input_gestures::binding_key(
-                        self.gizmondo,
-                        controller,
-                        &input,
-                    );
-                    if let Assignment::Guest(button) = target {
-                        if controller && config.gamepad_fullscreen.as_deref() == Some(&input) {
-                            config.gamepad_fullscreen = None;
-                        }
-                        config.long_press_bindings.insert(key, button);
-                    } else {
-                        config.long_press_bindings.remove(&key);
-                    }
-                    if controller {
-                        self.control = Some(input.clone());
-                    } else {
-                        self.key = Some(input.clone());
-                    }
-                    true
-                } else {
-                    self.assign_short(config, &input, controller, target)
-                };
-                if applied {
-                    q.message = format!(
-                        "{} press: {} → {}",
-                        if long { "Long" } else { "Short" },
-                        if controller {
-                            crate::controller_labels::button(ui.ctx(), &input, &input)
-                        } else {
-                            input.clone()
-                        },
-                        target.label_for(self.gizmondo)
-                    );
-                    q.done = true;
+        self.quick = Some(q);
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(30));
+    }
+
+    /// Returns true when the assistant should close.
+    fn accept_assignment(
+        &mut self,
+        ctx: &egui::Context,
+        config: &mut LauncherConfig,
+        q: &mut QuickAssign,
+        targets: &[Assignment],
+    ) -> bool {
+        let controller = q.controller;
+        if q.done {
+            match q.index {
+                0 => {
+                    q.done = false;
                     q.choice = None;
+                    q.pressed = None;
                     q.index = 0;
                 }
+                1 => {
+                    self.quick_save = true;
+                    return true;
+                }
+                _ => return true,
+            }
+        } else if let Some((input, long)) = q.choice.clone() {
+            let target = targets[q.index];
+            let applied = if long {
+                let key =
+                    pocket_library::input_gestures::binding_key(self.gizmondo, controller, &input);
+                if let Assignment::Guest(button) = target {
+                    if controller && config.gamepad_fullscreen.as_deref() == Some(&input) {
+                        config.gamepad_fullscreen = None;
+                    }
+                    config.long_press_bindings.insert(key, button);
+                } else {
+                    config.long_press_bindings.remove(&key);
+                }
+                if controller {
+                    self.control = Some(input.clone());
+                } else {
+                    self.key = Some(input.clone());
+                }
+                true
+            } else {
+                self.assign_short(config, &input, controller, target)
+            };
+            if applied {
+                q.message = format!(
+                    "{} press: {} → {}",
+                    if long { "Long" } else { "Short" },
+                    if controller {
+                        crate::controller_labels::button(ctx, &input, &input)
+                    } else {
+                        input.clone()
+                    },
+                    target.label_for(self.gizmondo)
+                );
+                q.done = true;
+                q.choice = None;
+                q.index = 0;
             }
         }
-        if !cancel {
-            self.quick = Some(q);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(30));
-        }
+
+        false
     }
     pub fn live_input(&mut self, device: usize, control: &str, down: bool) {
         let key = (device, control.to_owned());
@@ -845,29 +896,19 @@ impl Editor {
                 !self.live_controls.contains(&(id, "LeftThumb".into()))
                     && !self.live_controls.contains(&(id, "RightThumb".into()))
             });
-        if let Some(q) = self.quick.as_mut() {
-            if q.controller {
-                if q.wait_launch_release {
-                    if launch_released {
-                        q.wait_launch_release = false;
-                    }
-                    return;
-                }
-                if q.choice.is_some() || q.done {
-                    if down {
-                        self.quick_nav.push(control.into());
-                    }
-                } else if down {
-                    if q.pressed.is_none() {
-                        q.pressed = Some((control.into(), std::time::Instant::now()));
-                    }
-                } else if q.pressed.as_ref().is_some_and(|(name, _)| name == control) {
-                    let (name, at) = q.pressed.take().unwrap();
-                    q.choice = Some((name, at.elapsed().as_millis() >= 650));
-                    q.reveal_choice = true;
-                }
-            }
+        let Some(q) = self.quick.as_mut().filter(|q| q.controller) else {
+            return;
+        };
+        if q.wait_launch_release {
+            q.wait_launch_release = !launch_released;
+            return;
         }
+        q.input(
+            control,
+            down,
+            std::time::Instant::now(),
+            &mut self.quick_nav,
+        );
     }
     pub fn clear_live(&mut self) {
         self.live_controls.clear();
@@ -1747,6 +1788,44 @@ fn controller_inputs() -> Vec<(&'static str, &'static str, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_uses_first_press_and_matching_release_for_both_devices() {
+        use std::time::{Duration, Instant};
+        for controller in [false, true] {
+            for (ms, long) in [(649, false), (650, true)] {
+                let mut q = QuickAssign {
+                    controller,
+                    ..Default::default()
+                };
+                let mut nav = Vec::new();
+                let start = Instant::now();
+                q.input("X", true, start, &mut nav);
+                q.input("Y", true, start, &mut nav);
+                q.input("Y", false, start, &mut nav);
+                assert!(q.choice.is_none());
+                let end = start + Duration::from_millis(ms);
+                q.input("X", false, end, &mut nav);
+                assert_eq!(q.choice, Some(("X".into(), long)));
+                q.input(
+                    if controller {
+                        "South"
+                    } else {
+                        egui::Key::Enter.name()
+                    },
+                    true,
+                    end,
+                    &mut nav,
+                );
+                assert_eq!(nav, ["South"]);
+                if !controller {
+                    q.input(egui::Key::ArrowUp.name(), true, end, &mut nav);
+                    q.input(egui::Key::ArrowDown.name(), true, end, &mut nav);
+                    assert_eq!(nav, ["South", "DPadUp", "DPadDown"]);
+                }
+            }
+        }
+    }
 
     fn quick_frame(editor: &mut Editor, config: &mut LauncherConfig) {
         let ctx = egui::Context::default();

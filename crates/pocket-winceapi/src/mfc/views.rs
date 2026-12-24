@@ -164,37 +164,7 @@ fn active(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     f.finish(ctx, 0)
 }
 fn command(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let f = Frame::enter(ctx)?;
-    let view = f.arg(ctx, 0)?;
-    if f.fresh {
-        let info = ctx.arg_u32(4)?;
-        f.set(ctx, 0, info)?;
-        let args = [view, f.arg(ctx, 1)?, f.arg(ctx, 2)?, f.arg(ctx, 3)?, info];
-        return f.call_service(ctx, 1, super::command_routing::BASE, &args);
-    }
-    let result = ctx.cpu.read_reg(ArmReg::R0)?;
-    if f.phase(ctx)? == 1 {
-        if result != 0 {
-            return f.finish(ctx, 1);
-        }
-        let document = word(ctx, view + 0x48)?;
-        if document == 0 {
-            return f.finish(ctx, 0);
-        }
-        let state = super::application::current_thread_state(ctx)?;
-        f.save_region(ctx, 128, state + 0x128, 4)?;
-        put(ctx, state + 0x128, view)?;
-        let target = virtual_function(ctx, document, 5)?;
-        let args = [
-            document,
-            f.arg(ctx, 1)?,
-            f.arg(ctx, 2)?,
-            f.arg(ctx, 3)?,
-            f.get(ctx, 0)?,
-        ];
-        return f.call_args(ctx, 2, target, &args);
-    }
-    f.finish(ctx, u32::from(result != 0))
+    super::command_routing::forward(ctx, super::command_routing::Source::View)
 }
 fn paint(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;

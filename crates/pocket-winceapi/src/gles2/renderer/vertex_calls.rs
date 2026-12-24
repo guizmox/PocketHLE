@@ -83,6 +83,32 @@ impl Renderer {
         Ok(0)
     }
 
+    pub(super) fn call_vertex_scalar(&mut self, name: &str, ctx: &mut GlIo<'_, '_>) -> Result<u32> {
+        let index = ctx.arg_u32(0)?;
+        let components = match name {
+            "glVertexAttrib1f" => 1,
+            "glVertexAttrib2f" => 2,
+            "glVertexAttrib3f" => 3,
+            "glVertexAttrib4f" => 4,
+            _ => return Ok(self.reject(0x0502)),
+        };
+        let mut values = [0., 0., 0., 1.];
+        for (i, value) in values[..components].iter_mut().enumerate() {
+            *value = f32::from_bits(ctx.arg_u32((i + 1) as u8)?);
+        }
+        if index == 0 {
+            self.attribute_zero = values;
+        }
+        let [x, y, z, w] = values;
+        match components {
+            1 => invoke!(self,name,(index=>u32,x=>f32),()),
+            2 => invoke!(self,name,(index=>u32,x=>f32,y=>f32),()),
+            3 => invoke!(self,name,(index=>u32,x=>f32,y=>f32,z=>f32),()),
+            _ => invoke!(self,name,(index=>u32,x=>f32,y=>f32,z=>f32,w=>f32),()),
+        }
+        Ok(0)
+    }
+
     pub(super) fn call_vertex_vector(&mut self, name: &str, ctx: &mut GlIo<'_, '_>) -> Result<u32> {
         let (index, address) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?);
         if index >= self.max_attributes {

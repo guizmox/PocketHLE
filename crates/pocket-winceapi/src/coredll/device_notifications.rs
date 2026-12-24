@@ -141,8 +141,7 @@ pub(super) fn create_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     } else {
         Some(String::from_utf16_lossy(&read_wstr(ctx, name, 260)?))
     };
-    let handle = ctx.kernel.next_msg_queue_handle;
-    ctx.kernel.next_msg_queue_handle = ctx.kernel.next_msg_queue_handle.wrapping_add(1);
+    let handle = ctx.kernel.reserve_queue_handle();
     ctx.kernel.msg_queues.insert(
         handle,
         pocket_kernel::MsgQueue {
@@ -284,15 +283,11 @@ pub(super) fn request_device_notifications(
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let handle = ctx.kernel.next_device_notification;
-    if handle >= 0xda90_0000 || ctx.kernel.device_notification_queues.len() >= 1024 {
+    // The device manager has no PnP interfaces to enumerate or hotplug.
+    let Some(handle) = ctx.kernel.subscribe_device(queue) else {
         set_thread_error(ctx, 8);
         return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    // The emulator exposes mounted filesystems through the VFS. Its device
-    // manager has no advertised PnP interfaces to enumerate or hotplug.
-    ctx.kernel.next_device_notification += 1;
-    ctx.kernel.device_notification_queues.insert(handle, queue);
+    };
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
 
@@ -300,11 +295,7 @@ pub(super) fn stop_device_notifications(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
-    let stopped = ctx
-        .kernel
-        .device_notification_queues
-        .remove(&handle)
-        .is_some();
+    let stopped = ctx.kernel.unsubscribe_device(handle);
     if !stopped {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
     }
@@ -467,17 +458,9 @@ pub(super) fn get_msg_queue_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 
 pub(super) fn close_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
-    Ok(DispatchOutcome::ReturnedR0(
-        if ctx.kernel.msg_queues.remove(&handle).is_some() {
-            ctx.kernel.power_notifications.close_queue(handle);
-            ctx.kernel
-                .device_notification_queues
-                .retain(|_, queue| *queue != handle);
-            1
-        } else {
-            0
-        },
-    ))
+    Ok(DispatchOutcome::ReturnedR0(u32::from(
+        ctx.kernel.close_message_queue(handle),
+    )))
 }
 
 pub(super) fn open_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -492,8 +475,7 @@ pub(super) fn open_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         ),
         None => return Ok(DispatchOutcome::ReturnedR0(0)),
     };
-    let handle = ctx.kernel.next_msg_queue_handle;
-    ctx.kernel.next_msg_queue_handle = ctx.kernel.next_msg_queue_handle.wrapping_add(1);
+    let handle = ctx.kernel.reserve_queue_handle();
     let (_, _, read_access) = read_msg_queue_options(ctx, options)?;
     let queue = pocket_kernel::MsgQueue {
         name: None,

@@ -122,17 +122,10 @@ pub(super) fn load(
     };
     if let Some(module) = ctx.kernel.module_by_name(request) {
         let handle = module.handle;
-        let m = ctx
-            .kernel
-            .modules
-            .iter_mut()
-            .find(|m| m.handle == handle)
-            .unwrap();
-        let Some(refs) = m.refcount.checked_add(1) else {
+        if !ctx.kernel.try_retain_module(handle) {
             set_thread_error(ctx, 8);
             return Ok(Some(DispatchOutcome::ReturnedR0(0)));
         };
-        m.refcount = refs;
         return Ok(Some(DispatchOutcome::ReturnedR0(handle)));
     }
     let Some(path) = ctx.kernel.find_module_file(request) else {
@@ -143,17 +136,7 @@ pub(super) fn load(
     else {
         return Ok(Some(DispatchOutcome::ReturnedR0(0)));
     };
-    let module = ctx
-        .kernel
-        .modules
-        .iter_mut()
-        .find(|m| m.handle == base)
-        .unwrap();
-    // Keep the normal runtime reference counts and resource addresses, but no
-    // ROM instruction, import or DllMain is made executable or called.
-    ctx.kernel.image_metadata.datafiles.remove(&base);
-    module.attached = true;
-    module.image_entry = 0;
+    ctx.kernel.activate_resource_provider(base);
     ctx.kernel.dynamic_exports.insert(base, exports);
     ctx.kernel.set_classic_windows(true);
     log::info!(

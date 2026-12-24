@@ -694,144 +694,153 @@ class MainActivity : HostKeyActivity() {
     private fun showPreparedImport(raw: String) {
         val obj = JSONObject(raw)
         val token = obj.getString("token").toLong()
-        val cabinets = obj.optJSONArray("cabinet_choices")
-        if (cabinets != null && cabinets.length() > 0) {
-            setLibraryBusy("Waiting for cabinet selection…")
-            busyDialog?.dismiss()
-            busyDialog = null
-            val labels = (0 until cabinets.length()).map {
-                val c = cabinets.getJSONObject(it)
-                "${c.getString("name")} — ${c.getString("architecture") }"
-            }.toTypedArray()
-            AlertDialog.Builder(this).setTitle("Choose installer cabinet")
-                .setCancelable(false)
-                .setItems(labels) { _, which ->
-                    setLibraryBusy("Preparing selected cabinet…")
-                    lifecycleScope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val next = NativeBridge.choosePreparedImportCabinet(rootDir, token, cabinets.getJSONObject(which).getInt("index"))
-                                val response = JSONObject(next)
-                                if (!response.optBoolean("ok", false)) error(response.optString("error"))
-                                next
-                            }
-                        }
-                        setLibraryBusy(null)
-                        result.onSuccess { showPreparedImport(it) }.onFailure { error ->
-                            NativeBridge.cancelPreparedImport(rootDir, token)
-                            pendingImportToken = null
-                            showImportError(error.message ?: "Unknown error")
+        // The native library owns ordering, including re-evaluation after a choice.
+        val review = obj.optJSONObject("review") ?: JSONObject()
+        when (review.optString("step")) {
+            "cabinet" -> reviewCabinet(token, obj)
+            "platform" -> reviewPlatform(token, review)
+            "ce_profile" -> reviewCeProfile(token, review, obj)
+            "executable" -> reviewExecutable(token, obj)
+            "update" -> reviewUpdate(token, obj)
+            "ready" -> commitPreparedImport(token, false, obj.optBoolean("gizmondo_shell"))
+            else -> {
+                NativeBridge.cancelPreparedImport(rootDir, token)
+                pendingImportToken = null
+                setLibraryBusy(null)
+                showImportError("Unsupported import step")
+            }
+        }
+    }
+
+    private fun reviewCabinet(token: Long, obj: JSONObject) {
+        val cabinets = obj.getJSONArray("cabinet_choices")
+        setLibraryBusy("Waiting for cabinet selection…")
+        busyDialog?.dismiss()
+        busyDialog = null
+        val labels = (0 until cabinets.length()).map {
+            val c = cabinets.getJSONObject(it)
+            "${c.getString("name")} — ${c.getString("architecture") }"
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Choose installer cabinet")
+            .setCancelable(false)
+            .setItems(labels) { _, which ->
+                setLibraryBusy("Preparing selected cabinet…")
+                lifecycleScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val next = NativeBridge.choosePreparedImportCabinet(rootDir, token, cabinets.getJSONObject(which).getInt("index"))
+                            val response = JSONObject(next)
+                            if (!response.optBoolean("ok", false)) error(response.optString("error"))
+                            next
                         }
                     }
-                }
-                .setNegativeButton("Cancel import") { _, _ ->
-                    NativeBridge.cancelPreparedImport(rootDir, token)
-                    pendingImportToken = null
                     setLibraryBusy(null)
-                }.show()
-            return
-        }
-        val choices = obj.optJSONArray("platform_choices")
-        if (choices != null && choices.length() > 0) {
-            val game = choices.getJSONObject(0)
-            setLibraryBusy("Waiting for platform selection…")
-            busyDialog?.dismiss()
-            busyDialog = null
-            fun choose(platform: Int) {
-                runCatching {
-                    val next = NativeBridge.choosePreparedImportPlatform(rootDir, token, game.getString("id"), platform)
-                    val result = JSONObject(next)
-                    if (!result.optBoolean("ok", false)) error(result.optString("error"))
-                    next
-                }.onSuccess { showPreparedImport(it) }.onFailure { error ->
-                    NativeBridge.cancelPreparedImport(rootDir, token)
-                    pendingImportToken = null
-                    setLibraryBusy(null)
-                    showImportError(error.message ?: "Unknown error")
-                }
-            }
-            val dialog = AddDataDialog(this, ::handleHostKeyEvent)
-            dialog.setTitle("Choose platform for ${game.getString("display_name")}")
-            dialog.setCanceledOnTouchOutside(false)
-            dialog.setChoices(listOf("Gizmondo", "Pocket PC", "Windows CE")) { index -> dialog.dismiss(); choose(index) }
-            dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel import") { _, _ -> dialog.cancel() }
-            dialog.setOnCancelListener {
-                NativeBridge.cancelPreparedImport(rootDir, token)
-                pendingImportToken = null
-                setLibraryBusy(null)
-            }
-            dialog.show()
-            return
-        }
-        val ceChoices = obj.optJSONArray("ce_profile_choices")
-        if (ceChoices != null && ceChoices.length() > 0) {
-            val game = ceChoices.getJSONArray(0)
-            val profiles = obj.getJSONArray("ce_profiles")
-            busyDialog?.dismiss(); busyDialog = null
-            val dialog = AddDataDialog(this, ::handleHostKeyEvent)
-            dialog.setTitle("Choose Windows CE profile")
-            dialog.setCanceledOnTouchOutside(false)
-            dialog.setChoices((0 until profiles.length()).map { profiles.getJSONObject(it).getString("label") }) { index ->
-                dialog.dismiss()
-                runCatching {
-                    val next = NativeBridge.choosePreparedImportCeProfile(rootDir, token, game.getString(0), profiles.getJSONObject(index).getString("value"))
-                    val result = JSONObject(next)
-                    if (!result.optBoolean("ok", false)) error(result.optString("error"))
-                    next
-                }.onSuccess { showPreparedImport(it) }.onFailure { error ->
-                    NativeBridge.cancelPreparedImport(rootDir, token)
-                    pendingImportToken = null
-                    setLibraryBusy(null)
-                    showImportError(error.message ?: "Cannot select CE profile")
-                }
-            }
-            dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel import") { _, _ -> dialog.cancel() }
-            dialog.setOnCancelListener {
-                NativeBridge.cancelPreparedImport(rootDir, token)
-                pendingImportToken = null
-                setLibraryBusy(null)
-            }
-            dialog.show()
-            return
-        }
-        val executableChoices = obj.optJSONArray("executable_choices")
-        if (executableChoices != null && executableChoices.length() > 0) {
-            val game = executableChoices.getJSONObject(0)
-            val executables = game.getJSONArray("executables")
-            setLibraryBusy("Waiting for executable selection…")
-            busyDialog?.dismiss()
-            busyDialog = null
-            val paths = (0 until executables.length()).map { executables.getString(it) }
-            fun cancelImport() {
-                NativeBridge.cancelPreparedImport(rootDir, token)
-                pendingImportToken = null
-                setLibraryBusy(null)
-            }
-            val title = "Choose executable for ${game.getString("display_name")}"
-            val hint = "You can change this later in the game’s ⋯ menu → Switch Launch Executable."
-            val heading = android.text.SpannableString("$title\n$hint").apply {
-                setSpan(android.text.style.RelativeSizeSpan(0.75f), title.length + 1, length, 0)
-            }
-            val recommended = paths.indexOfFirst { it.replace('\\', '/').equals("extracted/Windows/explorer.exe", ignoreCase = true) }.takeIf { it >= 0 }
-            showExecutablePicker(heading, paths, "Cancel import", recommended, ::cancelImport) { index ->
-                    runCatching {
-                        val next = NativeBridge.choosePreparedImportExecutable(rootDir, token, game.getString("id"), index)
-                        val response = JSONObject(next)
-                        if (!response.optBoolean("ok", false)) error(response.optString("error"))
-                        next
-                    }.onSuccess { showPreparedImport(it) }.onFailure { error ->
-                        cancelImport()
+                    result.onSuccess { showPreparedImport(it) }.onFailure { error ->
+                        NativeBridge.cancelPreparedImport(rootDir, token)
+                        pendingImportToken = null
                         showImportError(error.message ?: "Unknown error")
                     }
                 }
+            }
+            .setNegativeButton("Cancel import") { _, _ ->
+                NativeBridge.cancelPreparedImport(rootDir, token)
+                pendingImportToken = null
+                setLibraryBusy(null)
+            }.show()
+    }
 
-            return
+    private fun reviewPlatform(token: Long, game: JSONObject) {
+        setLibraryBusy("Waiting for platform selection…")
+        busyDialog?.dismiss()
+        busyDialog = null
+        fun choose(platform: Int) {
+            runCatching {
+                val next = NativeBridge.choosePreparedImportPlatform(rootDir, token, game.getString("id"), platform)
+                val result = JSONObject(next)
+                if (!result.optBoolean("ok", false)) error(result.optString("error"))
+                next
+            }.onSuccess { showPreparedImport(it) }.onFailure { error ->
+                NativeBridge.cancelPreparedImport(rootDir, token)
+                pendingImportToken = null
+                setLibraryBusy(null)
+                showImportError(error.message ?: "Unknown error")
+            }
         }
+        val dialog = AddDataDialog(this, ::handleHostKeyEvent)
+        dialog.setTitle("Choose platform for ${game.getString("name")}")
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setChoices(listOf("Gizmondo", "Pocket PC", "Windows CE")) { index -> dialog.dismiss(); choose(index) }
+        dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel import") { _, _ -> dialog.cancel() }
+        dialog.setOnCancelListener {
+            NativeBridge.cancelPreparedImport(rootDir, token)
+            pendingImportToken = null
+            setLibraryBusy(null)
+        }
+        dialog.show()
+    }
+
+    private fun reviewCeProfile(token: Long, game: JSONObject, obj: JSONObject) {
+        val profiles = obj.getJSONArray("ce_profiles")
+        busyDialog?.dismiss(); busyDialog = null
+        val dialog = AddDataDialog(this, ::handleHostKeyEvent)
+        dialog.setTitle("Choose Windows CE profile")
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setChoices((0 until profiles.length()).map { profiles.getJSONObject(it).getString("label") }) { index ->
+            dialog.dismiss()
+            runCatching {
+                val next = NativeBridge.choosePreparedImportCeProfile(rootDir, token, game.getString("id"), profiles.getJSONObject(index).getString("value"))
+                val result = JSONObject(next)
+                if (!result.optBoolean("ok", false)) error(result.optString("error"))
+                next
+            }.onSuccess { showPreparedImport(it) }.onFailure { error ->
+                NativeBridge.cancelPreparedImport(rootDir, token)
+                pendingImportToken = null
+                setLibraryBusy(null)
+                showImportError(error.message ?: "Cannot select CE profile")
+            }
+        }
+        dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, "Cancel import") { _, _ -> dialog.cancel() }
+        dialog.setOnCancelListener {
+            NativeBridge.cancelPreparedImport(rootDir, token)
+            pendingImportToken = null
+            setLibraryBusy(null)
+        }
+        dialog.show()
+    }
+
+    private fun reviewExecutable(token: Long, obj: JSONObject) {
+        val game = obj.getJSONArray("executable_choices").getJSONObject(0)
+        val executables = game.getJSONArray("executables")
+        setLibraryBusy("Waiting for executable selection…")
+        busyDialog?.dismiss()
+        busyDialog = null
+        val paths = (0 until executables.length()).map { executables.getString(it) }
+        fun cancelImport() {
+            NativeBridge.cancelPreparedImport(rootDir, token)
+            pendingImportToken = null
+            setLibraryBusy(null)
+        }
+        val title = "Choose executable for ${game.getString("display_name")}"
+        val hint = "You can change this later in the game’s ⋯ menu → Switch Launch Executable."
+        val heading = android.text.SpannableString("$title\n$hint").apply {
+            setSpan(android.text.style.RelativeSizeSpan(0.75f), title.length + 1, length, 0)
+        }
+        val recommended = paths.indexOfFirst { it.replace('\\', '/').equals("extracted/Windows/explorer.exe", ignoreCase = true) }.takeIf { it >= 0 }
+        showExecutablePicker(heading, paths, "Cancel import", recommended, ::cancelImport) { index ->
+                runCatching {
+                    val next = NativeBridge.choosePreparedImportExecutable(rootDir, token, game.getString("id"), index)
+                    val response = JSONObject(next)
+                    if (!response.optBoolean("ok", false)) error(response.optString("error"))
+                    next
+                }.onSuccess { showPreparedImport(it) }.onFailure { error ->
+                    cancelImport()
+                    showImportError(error.message ?: "Unknown error")
+                }
+            }
+    }
+
+    private fun reviewUpdate(token: Long, obj: JSONObject) {
         val updates = obj.getJSONArray("updates")
-        if (updates.length() == 0) {
-            commitPreparedImport(token, false, obj.optBoolean("gizmondo_shell"))
-            return
-        }
         val names = (0 until updates.length()).map { updates.getJSONObject(it).getString("display_name") }
         val newCount = obj.getInt("count") - updates.length()
         setLibraryBusy("Waiting for update confirmation…")

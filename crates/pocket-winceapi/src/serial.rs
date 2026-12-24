@@ -28,7 +28,7 @@ fn output(ctx: &mut CallCtx<'_>, ptr: u32, size: u32) -> bool {
 pub(crate) fn open(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let flags = ctx.arg_u32(1)?;
     let share = ctx.arg_u32(2)?;
-    let access = u32::from(flags & 0x80000000 != 0) | u32::from(flags & 0x40000000 != 0) * 2;
+    let access = u32::from(flags & 0x80000000 != 0) | (u32::from(flags & 0x40000000 != 0) * 2);
     let error = if access == 0 || share & !3 != 0 || ctx.arg_u32(4)? != 3 {
         Some(87)
     } else if ctx

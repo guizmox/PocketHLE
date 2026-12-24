@@ -712,16 +712,9 @@ impl Renderer {
                 invoke!(self, name, ($($arg => $ty),*), ())
             };
         }
-        // Ordinary sessions retain the native-location fast path. Only a
-        // restored program whose linker changed locations needs a table lookup.
-        let uniform_location = if name.starts_with("glUniform") {
-            match self.uniform_host(self.uniform_program, i!(0)) {
-                Some(location) => location,
-                None => return Ok(self.reject(0x0502)),
-            }
-        } else {
-            0
-        };
+        if name.starts_with("glUniform") {
+            return self.set_uniform(name, ctx);
+        }
         match name {
             "glCreateProgram" => {
                 let host = invoke!(self, name, (), u32);
@@ -853,29 +846,8 @@ impl Renderer {
             "glBufferData" => return self.call_buffer_data(name, ctx),
             "glGetBufferParameteriv" => return self.call_get_buffer_parameteriv(name, ctx),
             "glBufferSubData" => return self.call_buffer_sub_data(name, ctx),
-            "glVertexAttrib1f" => {
-                if u!(0) == 0 {
-                    self.attribute_zero = [f!(1), 0., 0., 1.];
-                }
-                gl!(u!(0) => u32, f!(1) => f32);
-            }
-            "glVertexAttrib2f" => {
-                if u!(0) == 0 {
-                    self.attribute_zero = [f!(1), f!(2), 0., 1.];
-                }
-                gl!(u!(0) => u32, f!(1) => f32, f!(2) => f32);
-            }
-            "glVertexAttrib3f" => {
-                if u!(0) == 0 {
-                    self.attribute_zero = [f!(1), f!(2), f!(3), 1.];
-                }
-                gl!(u!(0) => u32, f!(1) => f32, f!(2) => f32, f!(3) => f32);
-            }
-            "glVertexAttrib4f" => {
-                if u!(0) == 0 {
-                    self.attribute_zero = [f!(1), f!(2), f!(3), f!(4)];
-                }
-                gl!(u!(0) => u32, f!(1) => f32, f!(2) => f32, f!(3) => f32, f!(4) => f32);
+            "glVertexAttrib1f" | "glVertexAttrib2f" | "glVertexAttrib3f" | "glVertexAttrib4f" => {
+                return self.call_vertex_scalar(name, ctx)
             }
             "glVertexAttrib1fv" | "glVertexAttrib2fv" | "glVertexAttrib3fv"
             | "glVertexAttrib4fv" => return self.call_vertex_vector(name, ctx),
@@ -918,25 +890,6 @@ impl Renderer {
             "glReadPixels" => return self.call_read_pixels(name, ctx),
             "glGetIntegerv" | "glGetBooleanv" | "glGetFloatv" => {
                 return self.call_query_state(name, ctx)
-            }
-            "glUniform1i" => gl!(uniform_location => i32, i!(1) => i32),
-            "glUniform2i" => gl!(uniform_location => i32, i!(1) => i32, i!(2) => i32),
-            "glUniform3i" => gl!(uniform_location => i32, i!(1) => i32, i!(2) => i32, i!(3) => i32),
-            "glUniform4i" => {
-                gl!(uniform_location => i32, i!(1) => i32, i!(2) => i32, i!(3) => i32, i!(4) => i32)
-            }
-            "glUniform1f" => gl!(uniform_location => i32, f!(1) => f32),
-            "glUniform2f" => gl!(uniform_location => i32, f!(1) => f32, f!(2) => f32),
-            "glUniform3f" => gl!(uniform_location => i32, f!(1) => f32, f!(2) => f32, f!(3) => f32),
-            "glUniform4f" => {
-                gl!(uniform_location => i32, f!(1) => f32, f!(2) => f32, f!(3) => f32, f!(4) => f32)
-            }
-            "glUniform1fv" | "glUniform2fv" | "glUniform3fv" | "glUniform4fv" | "glUniform1iv"
-            | "glUniform2iv" | "glUniform3iv" | "glUniform4iv" => {
-                return self.call_uniform_vector(name, ctx, uniform_location)
-            }
-            "glUniformMatrix2fv" | "glUniformMatrix3fv" | "glUniformMatrix4fv" => {
-                return self.call_uniform_matrix(name, ctx, uniform_location)
             }
             _ => {
                 log::warn!("Unsupported guest GLES2 call {name}");

@@ -123,7 +123,7 @@ fn detect(image: &LoadedImage) -> bool {
                         return None;
                     }
                     let offset = (seq[1] & 0xfff) as usize;
-                    (offset % 4 == 0
+                    (offset.is_multiple_of(4)
                         && offset < 64
                         && code[i + 4..code.len().min(i + 16)].iter().enumerate().any(
                             |(j, &word)| {

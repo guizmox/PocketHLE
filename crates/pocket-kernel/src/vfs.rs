@@ -2033,7 +2033,7 @@ impl Vfs {
             return false;
         };
         store.dirs.insert(key, charge);
-        return true;
+        true
     }
 
     /// Remove a guest file from the writable mount that owns it.

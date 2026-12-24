@@ -93,6 +93,24 @@ impl KernelSnapshot {
             .restore(state)
             .map_err(|error| error.to_string())?;
         state.zlib_streams = self.zlib.restore_snapshot()?;
+        state.module_slots = crate::ModuleSlots {
+            next: self.next_module_base,
+            free: self.free_module_bases,
+        };
+        state.searches = crate::FileSearches {
+            remaining: self.find_handles,
+            next: self.next_find_handle,
+        };
+        state.dialog_callbacks = DialogCallbackState {
+            frame: self.dialog_frame,
+            hwnd: self.dialog_frame_hwnd,
+            stack: self.dialog_frame_stack,
+            defaults: self.dialog_default_frames,
+        };
+        state.device_subscriptions = crate::runtime_tables::DeviceSubscriptions {
+            queues: self.device_notification_queues,
+            next: self.next_device_notification,
+        };
         state.module_path = self.module_path;
         state.process_launch_enabled = self.process_launch_enabled;
         self.family.install(state)?;
@@ -108,7 +126,7 @@ impl KernelSnapshot {
             .object_handles
             .set_process_version(state.image_metadata.process_version)?;
         move_fields!(self => state;
-            next_module_base, free_module_bases, fb_mapped, guest_fb_pitch, direct_fb_frames,
+            fb_mapped, guest_fb_pitch, direct_fb_frames,
         );
         // A cold frontend publishes the captured CPU image before observing
         // subsequent guest writes. Pending host upload work is not guest state.
@@ -117,13 +135,13 @@ impl KernelSnapshot {
             gapi_column_major, gx_last_pushed_counter, gx_suspended, gx_input_open, all_keys,
             hardware_keyboard_disabled, gx_draw_active, gx_draw_thread, gx_explicit_present,
             gx_guest_signature, gles_strings, wnd_proc, window_class_procs, window_background,
-            window_background_erase_pending, pending_create, pending_startup, find_handles,
-            next_find_handle, window_procs, window_userdata, window_classes, window_titles,
+            window_background_erase_pending, pending_create, pending_startup,
+            window_procs, window_userdata, window_classes, window_titles,
             window_class_controls, control_class_prototypes, window_styles, window_parents,
             window_threads, window_input_contexts, input_contexts, paint_regions, window_rects,
             window_dcs, window_visibility, window_user_data, synthetic_create_sent,
             synthetic_size_sent, create_frame, create_frame_hwnd, create_frame_stack,
-            window_create_scratch, create_stage, dialog_frame, dialog_frame_hwnd, active_window,
+            window_create_scratch, create_stage, active_window,
             window_ids, scroll_info,
         );
         migrate_window_adapters(
@@ -132,7 +150,7 @@ impl KernelSnapshot {
             &mut self.previous_window_adapters,
         );
         move_fields!(self => state;
-            previous_window_adapters, window_extra, dialog_default_frames, dialog_frame_stack,
+            previous_window_adapters, window_extra,
             parked_dialog_callbacks, window_destroy_frames, control_notify_frames,
             gesture_frames, dialog_key_frames, accelerator_frames, shell_status, status_bar,
             controls,
@@ -200,7 +218,7 @@ impl KernelSnapshot {
         move_fields!(self => state;
             notification_icons, winsock_last_errors, gz_files, msg_queues,
             next_msg_queue_handle, registry_notifications, power_notifications,
-            device_notification_queues, next_device_notification, battery_alerts, menus,
+              battery_alerts, menus,
             menu_items, window_menus, next_menu_handle, sub_menus,
         );
         finish_mappings(self.mappings, self.view_protections)

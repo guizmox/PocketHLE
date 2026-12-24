@@ -294,7 +294,7 @@ impl Frame {
         bytes: u32,
     ) -> Result<(), KernelError> {
         if offset < 48
-            || offset % 4 != 0
+            || !offset.is_multiple_of(4)
             || bytes == 0
             || bytes > BYTES
             || offset.checked_add(8 + bytes).is_none_or(|end| end > BYTES)

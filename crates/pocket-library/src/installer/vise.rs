@@ -109,7 +109,7 @@ fn decode(input: &[u8], limit: usize) -> Result<(Vec<u8>, usize)> {
             for _ in 0..n {
                 out.push(b.read(8)? as u8);
             }
-            if n % 2 != 0 {
+            if !n.is_multiple_of(2) {
                 b.read(8)?;
             }
         } else if kind == 1 || kind == 2 {
@@ -296,7 +296,7 @@ mod tests {
     use super::*;
     use std::io::{Cursor, Write};
     fn swap(mut b: Vec<u8>) -> Vec<u8> {
-        if b.len() % 2 != 0 {
+        if !b.len().is_multiple_of(2) {
             b.push(0);
         }
         for pair in b.chunks_exact_mut(2) {

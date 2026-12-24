@@ -369,7 +369,7 @@ fn icons_decode_and_masks_and_resolve_their_owning_module() {
     cpu.write_mem(0x30000200, &group).unwrap();
     let mut module = lifecycle_test_module(0x30000000, 0);
     module.resources = vec![entry(3, 5, 0x100, &green), entry(14, 1, 0x200, &group)];
-    kernel.modules.push(module);
+    kernel.publish_module(module);
     let thunk = thunk_at(0x70000100);
     let mut ctx = CallCtx {
         cpu: &mut cpu,
@@ -1058,8 +1058,8 @@ fn dialog_init_without_tab_stops_moves_focus_out_of_the_owner_dialog() {
     kernel.window_styles.insert(popup, (0x90000000, 0));
     kernel.window_visibility.insert(popup, true);
     kernel.controls.focus = 0xdead0e10;
-    kernel.dialog_frame_hwnd = popup;
-    kernel.dialog_frame = Some(GuestCallFrame {
+    kernel.dialog_callbacks.hwnd = popup;
+    kernel.dialog_callbacks.frame = Some(GuestCallFrame {
         args: [0, 0, 0, 0],
         sp: cpu.read_reg(ArmReg::Sp).unwrap(),
         lr: 0x4444,
@@ -1178,8 +1178,8 @@ fn dialog_init_preserves_explicit_focus_on_its_non_tabstop_icon_menu() {
         80,
     );
     kernel.controls.focus = list; // SetFocus performed by the guest WM_INITDIALOG handler.
-    kernel.dialog_frame_hwnd = popup;
-    kernel.dialog_frame = Some(GuestCallFrame {
+    kernel.dialog_callbacks.hwnd = popup;
+    kernel.dialog_callbacks.frame = Some(GuestCallFrame {
         args: [0, 0, 0, 0],
         sp: cpu.read_reg(ArmReg::Sp).unwrap(),
         lr: 0x4444,

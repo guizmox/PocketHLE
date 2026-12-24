@@ -473,7 +473,7 @@ impl Display {
                 {
                     return Err(Fault::UnsupportedD3dmState);
                 }
-                return uploads.lock(machine, *id, 0, r.size).map(Some);
+                uploads.lock(machine, *id, 0, r.size).map(Some)
             }
             (Member::TextureLock, [Ref(id), Int(n), Int(0), pitch]) => {
                 let d = uploads
@@ -491,11 +491,11 @@ impl Display {
                 }
                 let info = format::level(d.fmt, d.size, level).map_err(fault)?;
                 machine.write_address(*pitch, Int(info.pitch as i32))?;
-                return uploads
+                uploads
                     .lock(machine, *id, level, info.len as usize)
-                    .map(Some);
+                    .map(Some)
             }
-            _ => return Err(Fault::UnsupportedD3dmState),
+            _ => Err(Fault::UnsupportedD3dmState),
         }
     }
     fn unlock_resource(

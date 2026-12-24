@@ -571,7 +571,7 @@ fn initialized_mfc_owner_stays_hle_when_a_dll_appears_and_after_checkpoint_resto
         .dispatch(&mut f.cpu, &unsupported, &mut f.kernel)
         .unwrap_err();
     assert!(error.to_string().contains("Unsupported MFC API"));
-    assert!(f.kernel.modules.is_empty());
+    assert!(f.kernel.loaded_modules().is_empty());
 }
 
 #[test]

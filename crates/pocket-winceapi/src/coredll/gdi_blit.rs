@@ -273,7 +273,7 @@ fn draw_points(ctx: &mut CallCtx<'_>, closed: bool) -> Result<DispatchOutcome, K
     let dc = ctx.arg_u32(0)?;
     let ptr = ctx.arg_u32(1)?;
     let count = ctx.arg_u32(2)?;
-    if count > 65536 || count < 2 {
+    if !(2..=65536).contains(&count) {
         set_thread_error(ctx, 87);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
