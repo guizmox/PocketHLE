@@ -207,3 +207,47 @@ fn invalid_handle_returns_access_denied_without_starting_worker() {
     assert!(host.jobs.is_empty());
     assert_eq!(host.resets, 0);
 }
+
+#[test]
+fn idle_poll_preserves_previous_launch_flags() {
+    let mut state = fresh_kernel();
+    for initial in [false, true] {
+        let mut launched = initial;
+        let mut deferred = initial;
+        assert!(take_pending(&mut state, &mut launched, Some(&mut deferred)).is_none());
+        assert_eq!((launched, deferred), (initial, initial));
+    }
+}
+
+#[test]
+fn synchronous_checkpoint_preserves_the_request_until_consumed() {
+    let mut state = fresh_kernel();
+    let (mut req, _) = request(&mut state);
+    req.concurrent = false;
+    let handle = req.process_handle;
+    state.pending_process_launch = Some(req);
+    let (mut launched, mut deferred) = (false, false);
+    assert!(take_pending(&mut state, &mut launched, Some(&mut deferred)).is_none());
+    assert!(launched && deferred);
+    let saved = state.take_process_launch().unwrap();
+    assert_eq!(saved.process_handle, handle);
+    assert_eq!(saved.command_line, "worker");
+    assert_eq!(saved.call_key, Some((0, 1, 2)));
+    assert!(state.take_process_launch().is_none());
+}
+
+#[test]
+fn concurrent_requests_and_inline_fallback_are_dispatched_once() {
+    for concurrent in [false, true] {
+        let mut state = fresh_kernel();
+        let (mut req, _) = request(&mut state);
+        req.concurrent = concurrent;
+        state.pending_process_launch = Some(req);
+        let (mut launched, mut deferred) = (false, false);
+        let flag = concurrent.then_some(&mut deferred);
+        let ready = take_pending(&mut state, &mut launched, flag).unwrap();
+        assert_eq!(ready.concurrent, concurrent);
+        assert!(launched && !deferred);
+        assert!(state.take_process_launch().is_none());
+    }
+}

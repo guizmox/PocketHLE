@@ -807,12 +807,16 @@ struct LaunchContext {
 }
 
 impl LaunchContext {
-    fn child_executable_reference(
+    fn parent_game(&self) -> &GameEntry {
+        &self.game
+    }
+
+    fn child_game(
         &self,
         request: &pocket_core::kernel::ProcessLaunch,
-    ) -> Result<PathBuf, String> {
-        pocket_session::gizmondo_profile::child_executable_reference(
-            &self.game,
+    ) -> Result<GameEntry, String> {
+        pocket_session::launch::child::prepare_game(
+            self.parent_game(),
             &self.library_root,
             &self.card_root,
             request,
@@ -874,9 +878,7 @@ impl pocket_session::launch::child::ChildHost for RunHook {
             .launch_context
             .as_ref()
             .ok_or("missing runner context")?;
-        let executable = context.child_executable_reference(request)?;
-        let mut game = context.game.clone();
-        game.executable = executable;
+        let game = context.child_game(request)?;
         Ok((context.clone(), game))
     }
 
@@ -980,16 +982,15 @@ impl RunHook {
         }
     }
     fn run_pending_child(&mut self, state: &mut KernelState) {
-        let Some(request) = state.take_process_launch() else {
+        #[cfg(feature = "unicorn")]
+        let deferred = Some(&mut self.snapshots.synchronous_launch);
+        #[cfg(not(feature = "unicorn"))]
+        let deferred = None;
+        let Some(request) =
+            pocket_session::launch::child::take_pending(state, &mut self.launched_child, deferred)
+        else {
             return;
         };
-        self.launched_child = true;
-        #[cfg(feature = "unicorn")]
-        if !request.concurrent {
-            state.pending_process_launch = Some(request);
-            self.snapshots.synchronous_launch = true;
-            return;
-        }
         let parent = self.pid;
         let foreground = self.foreground.clone();
         pocket_session::launch::child::dispatch(self, state, request, parent, foreground);
@@ -1336,7 +1337,7 @@ impl FrameHook for RunHook {
 mod child_card_tests {
     use super::*;
 
-    fn with_shell_and_external_card(test: impl FnOnce(LaunchContext)) {
+    fn with_shell_and_card(test: impl FnOnce(LaunchContext)) {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1372,92 +1373,7 @@ mod child_card_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    fn request(executable: PathBuf, concurrent: bool) -> pocket_core::kernel::ProcessLaunch {
-        pocket_core::kernel::ProcessLaunch {
-            executable,
-            guest_path: "\\SD Card\\autorun.exe".into(),
-            process_handle: 1,
-            thread_handle: 2,
-            concurrent,
-            command_line: String::new(),
-            creation_flags: 0,
-            call_key: Some((0, 0, 0)),
-        }
-    }
-
-    #[test]
-    fn shell_launches_card_executable_outside_its_installation() {
-        with_shell_and_external_card(|context| {
-            let executable = context.card_root.join("autorun.exe");
-            assert!(!executable.starts_with(context.game.extracted_dir(&context.library_root)));
-            for concurrent in [false, true] {
-                let mut child = context.game.clone();
-                child.executable = context
-                    .child_executable_reference(&request(executable.clone(), concurrent))
-                    .unwrap();
-                assert!(child.executable.is_absolute());
-                assert_eq!(
-                    std::fs::read(child.executable_path(&context.library_root)).unwrap(),
-                    b"card game"
-                );
-            }
-            assert_eq!(
-                context
-                    .game
-                    .gizmondo_guest_exe_path(&context.library_root)
-                    .as_deref(),
-                Some("\\Flash Disk2\\GTShell.exe")
-            );
-        });
-    }
-
-    #[test]
-    fn foreground_launch_rejects_sibling_card_and_parent_directory_escape() {
-        with_shell_and_external_card(|context| {
-            let sibling = context.library_root.join("sd-card-copy");
-            std::fs::create_dir(&sibling).unwrap();
-            std::fs::write(sibling.join("outside.exe"), b"outside").unwrap();
-            for executable in [
-                sibling.join("outside.exe"),
-                context.card_root.join("../sd-card-copy/outside.exe"),
-            ] {
-                assert!(context
-                    .child_executable_reference(&request(executable, false))
-                    .unwrap_err()
-                    .contains("outside the mounted SD Card"));
-            }
-        });
-    }
-
-    #[test]
-    fn internal_child_keeps_installation_and_save_paths() {
-        with_shell_and_external_card(|context| {
-            let mut child = context.game.clone();
-            child.executable = context
-                .child_executable_reference(&request(
-                    context
-                        .game
-                        .extracted_dir(&context.library_root)
-                        .join("Flash Disk2/worker.exe"),
-                    true,
-                ))
-                .unwrap();
-            assert_eq!(
-                child.executable,
-                PathBuf::from("extracted/Flash Disk2/worker.exe")
-            );
-            assert_eq!(
-                child
-                    .gizmondo_guest_exe_path(&context.library_root)
-                    .as_deref(),
-                Some("\\Flash Disk2\\worker.exe")
-            );
-            assert_eq!(
-                child.save_dir(&context.library_root),
-                context.game.save_dir(&context.library_root)
-            );
-        });
-    }
+    include!("../../tests/child_card.rs");
 }
 
 #[cfg(test)]

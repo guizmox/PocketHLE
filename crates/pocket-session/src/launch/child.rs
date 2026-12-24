@@ -94,6 +94,39 @@ fn wait_ready(
     })
 }
 
+/// Poll once, including scheduled kernel launches. A synchronous request
+/// belongs to the checkpoint handler when that handler is installed.
+pub fn take_pending(
+    state: &mut KernelState,
+    launched_child: &mut bool,
+    synchronous_launch: Option<&mut bool>,
+) -> Option<ProcessLaunch> {
+    let request = state.take_process_launch()?;
+    *launched_child = true;
+    if !request.concurrent {
+        if let Some(pending) = synchronous_launch {
+            state.pending_process_launch = Some(request);
+            *pending = true;
+            return None;
+        }
+    }
+    Some(request)
+}
+
+/// Resolve before cloning. The child keeps the parent's installation and saves.
+pub fn prepare_game(
+    parent: &GameEntry,
+    library: &std::path::Path,
+    card: &std::path::Path,
+    request: &ProcessLaunch,
+) -> Result<GameEntry, String> {
+    let executable =
+        crate::gizmondo_profile::child_executable_reference(parent, library, card, request)?;
+    let mut game = parent.clone();
+    game.executable = executable;
+    Ok(game)
+}
+
 pub fn dispatch<H: ChildHost>(
     host: &mut H,
     state: &mut KernelState,

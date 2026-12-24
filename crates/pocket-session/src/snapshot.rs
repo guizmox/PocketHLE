@@ -229,8 +229,7 @@ pub fn wait_for_child(
     if !restoring {
         let spawn = (|| {
             let context = host.launch_context().ok_or("missing launcher context")?;
-            let mut game = context.game.clone();
-            game.executable = crate::gizmondo_profile::child_executable_reference(
+            let mut game = crate::launch::child::prepare_game(
                 &context.game,
                 &context.library,
                 &context.card,

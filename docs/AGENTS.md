@@ -209,7 +209,11 @@ present consumes the explicit boundary. A throttled draw stays pending. Android
 consumes a forced CPU refresh only when its slot is due. Keep CE composition
 and pixel transport in the frontends.
 
-Route live child requests through the [child dispatcher](../crates/pocket-session/src/launch/child.rs).
+Poll live requests once with `take_pending` in the [child dispatcher](../crates/pocket-session/src/launch/child.rs).
+Pass the synchronous launch flag only when a checkpoint handler is installed.
+Use `prepare_game` for both live and suspended requests. Cold restores already carry
+a resolved executable. Run the [card tests](../frontends/tests/child_card.rs)
+against both the absolute Desktop mount and the relative Android mount.
 Desktop inherits the parent clock. Android uses the host clock for live concurrent
 children. Both use the inherited clock for checkpoint jobs. Keep synchronous
 Unicorn requests parked at the snapshot rendezvous. A successful CreateProcess
