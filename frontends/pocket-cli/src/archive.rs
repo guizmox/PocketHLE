@@ -349,7 +349,12 @@ fn prepare_cab(path: &Path) -> Result<Launcher> {
         }
     } else {
         if setup.is_none() {
-            materialise_legacy_install_files(tmp.path(), &files, header.as_ref())?;
+            pocket_library::cab_defaults::install_legacy(
+                tmp.path(),
+                &files,
+                header.as_ref(),
+                pocket_library::cab_defaults::LegacyLayout::DirectRun,
+            )?;
         }
         if long_names.is_empty() && header.as_ref().is_none_or(|h| h.files.is_empty()) {
             pocket_library::cab_defaults::legacy_assets(
@@ -628,71 +633,6 @@ fn extract_payload_archives(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn materialise_legacy_install_files(
-    root: &Path,
-    files: &[pocket_core::cab::CabFile],
-    header: Option<&pocket_core::cab::WinCeInstallHeader>,
-) -> Result<()> {
-    let Some(header) = header else { return Ok(()) };
-    let install_dir = header.install_dir.as_deref().unwrap_or("");
-    for entry in &header.files {
-        let Some(source_id) = entry.source.rsplit('.').next() else {
-            continue;
-        };
-        let Some(src) = files
-            .iter()
-            .find(|file| {
-                file.short_name
-                    .rsplit('.')
-                    .next()
-                    .is_some_and(|suffix| suffix.eq_ignore_ascii_case(source_id))
-            })
-            .or_else(|| {
-                files.iter().find(|file| {
-                    file.short_name.rsplit('.').next().is_some_and(|suffix| {
-                        suffix
-                            .trim_start_matches('0')
-                            .eq_ignore_ascii_case(source_id.trim_start_matches('0'))
-                    })
-                })
-            })
-        else {
-            continue;
-        };
-        log::debug!(
-            "legacy CAB destination {} source {}",
-            entry.destination,
-            entry.source
-        );
-        let destination_lower = entry.destination.to_ascii_lowercase();
-        let install_lower = install_dir.to_ascii_lowercase();
-        let relative = if destination_lower.starts_with(&install_lower) {
-            &entry.destination[install_dir.len()..]
-        } else {
-            &entry.destination
-        };
-        let relative = relative
-            .replace("%CE14%", "")
-            .replace("%CE8%", "")
-            .trim_start_matches(['\\', '/'])
-            .to_string();
-        if relative.is_empty() || relative.contains("..") {
-            continue;
-        }
-        let dest = root.join(relative.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR));
-        if dest != src.extracted_path {
-            pocket_core::cab::copy_install_file(root, &src.extracted_path, &dest)?;
-        }
-        if let Some(name) = dest.file_name() {
-            let alias = root.join(name);
-            if alias != src.extracted_path && alias != dest {
-                pocket_core::cab::copy_install_file(root, &src.extracted_path, &alias)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// If `_setup.xml` declared a specific entry as the install target
 /// (and the long-name copy now exists on disk), prefer that file. This
 /// avoids picking the largest `.pak` archive as the "executable".
@@ -809,26 +749,41 @@ fn derive_extra_mounts(
     out
 }
 
-pub fn save_id(path: &Path) -> String {
-    let raw = path
-        .file_stem()
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-        } else if matches!(ch, '_' | '-' | '.') {
-            out.push(ch);
-        } else if ch.is_whitespace() {
-            out.push('_');
-        }
-    }
-    let trimmed = out.trim_matches('.').trim_matches('_').trim_matches('-');
-    if trimmed.is_empty() {
-        "game".to_string()
+pub use pocket_library::archive_id as save_id;
+
+fn archive_launcher(
+    tmp: TempDir,
+    written: &[PathBuf],
+    exe_path: PathBuf,
+    origin: String,
+) -> Launcher {
+    let gizmondo_layout = is_gizmondo_layout(written, &exe_path);
+    let mut extra_mounts = vec![(
+        "\\Program Files\\Game\\".to_string(),
+        tmp.path().to_path_buf(),
+    )];
+    let guest_exe_path = if gizmondo_layout {
+        extra_mounts.push(("\\SD Card\\".to_string(), tmp.path().to_path_buf()));
+        // The guest path has to name the *real* executable, not a fixed
+        // title: it is what relative opens resolve against. Ball Busters
+        // asks for `GZGA200045\vsdata.cfl`, so it only finds the container
+        // if it believes it is running from `\SD Card\Ball Busters.exe`.
+        exe_path
+            .file_name()
+            .map(|name| format!("\\SD Card\\{}", name.to_string_lossy()))
     } else {
-        trimmed.to_string()
+        None
+    };
+    Launcher {
+        exe: exe_path,
+        mount_dir: Some(tmp.path().to_path_buf()),
+        extra_mounts,
+        guest_exe_path,
+        registry: Vec::new(),
+        save_prefix: None,
+        native_screen: gizmondo_layout.then_some(GIZMONDO_SCREEN),
+        origin,
+        _tempdir: Some(tmp),
     }
 }
 
@@ -868,30 +823,7 @@ fn prepare_rar(path: &Path) -> Result<Launcher> {
     let exe_path = pick_entrypoint_pe(written.iter().map(PathBuf::as_path))
         .with_context(|| format!("no launchable PE found in RAR {}", path.display()))?;
     let origin = format!("RAR {} -> {}", path.display(), exe_path.display());
-    let gizmondo_layout = is_gizmondo_layout(&written, &exe_path);
-    let mut extra_mounts = vec![(
-        "\\Program Files\\Game\\".to_string(),
-        tmp.path().to_path_buf(),
-    )];
-    let guest_exe_path = if gizmondo_layout {
-        extra_mounts.push(("\\SD Card\\".to_string(), tmp.path().to_path_buf()));
-        exe_path
-            .file_name()
-            .map(|name| format!("\\SD Card\\{}", name.to_string_lossy()))
-    } else {
-        None
-    };
-    Ok(Launcher {
-        exe: exe_path,
-        mount_dir: Some(tmp.path().to_path_buf()),
-        extra_mounts,
-        guest_exe_path,
-        registry: Vec::new(),
-        save_prefix: None,
-        native_screen: gizmondo_layout.then_some(GIZMONDO_SCREEN),
-        origin,
-        _tempdir: Some(tmp),
-    })
+    Ok(archive_launcher(tmp, &written, exe_path, origin))
 }
 
 fn prepare_zip(path: &Path) -> Result<Launcher> {
@@ -970,34 +902,7 @@ fn prepare_zip(path: &Path) -> Result<Launcher> {
     })?;
 
     let origin = format!("ZIP {} -> {}", path.display(), exe_path.display());
-    let gizmondo_layout = is_gizmondo_layout(&written, &exe_path);
-    let mut extra_mounts = vec![(
-        "\\Program Files\\Game\\".to_string(),
-        tmp.path().to_path_buf(),
-    )];
-    let guest_exe_path = if gizmondo_layout {
-        extra_mounts.push(("\\SD Card\\".to_string(), tmp.path().to_path_buf()));
-        // The guest path has to name the *real* executable, not a fixed
-        // title: it is what relative opens resolve against. Ball Busters
-        // asks for `GZGA200045\vsdata.cfl`, so it only finds the container
-        // if it believes it is running from `\SD Card\Ball Busters.exe`.
-        exe_path
-            .file_name()
-            .map(|name| format!("\\SD Card\\{}", name.to_string_lossy()))
-    } else {
-        None
-    };
-    Ok(Launcher {
-        exe: exe_path,
-        mount_dir: Some(tmp.path().to_path_buf()),
-        extra_mounts,
-        guest_exe_path,
-        registry: Vec::new(),
-        save_prefix: None,
-        native_screen: gizmondo_layout.then_some(GIZMONDO_SCREEN),
-        origin,
-        _tempdir: Some(tmp),
-    })
+    Ok(archive_launcher(tmp, &written, exe_path, origin))
 }
 
 /// The Gizmondo's LCD: 320x240, landscape.

@@ -50,7 +50,7 @@ fn restore_callback(ctx: &mut CallCtx<'_>, c: &SendCallback) -> Result<(), Kerne
         })
         .ok_or_else(|| KernelError::Dispatch("synchronous send frame missing".into()))?;
     let f = ctx.kernel.notify_message_frames.remove(index);
-    restore(ctx, f.frame)
+    restore_callback_frame(ctx, f.frame)
 }
 fn wake_window_thread(kernel: &mut KernelState, thread: usize) {
     if let Some(t) = thread
@@ -91,31 +91,6 @@ fn thread_live(kernel: &KernelState, owner: usize) -> bool {
         .checked_sub(1)
         .and_then(|i| kernel.threads.get(i))
         .is_some_and(|t| !t.finished)
-}
-
-fn frame(ctx: &mut CallCtx<'_>) -> Result<GuestCallFrame, KernelError> {
-    Ok(GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-    })
-}
-
-fn restore(ctx: &mut CallCtx<'_>, frame: GuestCallFrame) -> Result<(), KernelError> {
-    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(frame.args)
-    {
-        ctx.cpu.write_reg(reg, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
-    Ok(())
 }
 
 fn fail(ctx: &mut CallCtx<'_>, code: u32) -> Result<DispatchOutcome, KernelError> {
@@ -233,7 +208,7 @@ fn invoke(
     output: u32,
     operation: SendOperation,
 ) -> Result<DispatchOutcome, KernelError> {
-    let saved = frame(ctx)?;
+    let saved = capture_callback_frame(ctx)?;
     let proc = ctx
         .kernel
         .window_procs

@@ -9,6 +9,19 @@ fn queue_paint(messages: &mut VecDeque<(u32, u32, u32, u32)>, hwnd: u32) {
     }
 }
 
+// A full queue must not acknowledge the change. Retry on the next frame.
+fn queue_changed_paint<T: PartialEq>(
+    stamps: &mut HashMap<u32, T>,
+    messages: &mut VecDeque<(u32, u32, u32, u32)>,
+    hwnd: u32,
+    stamp: T,
+) {
+    if messages.len() < 256 && stamps.get(&hwnd) != Some(&stamp) {
+        stamps.insert(hwnd, stamp);
+        queue_paint(messages, hwnd);
+    }
+}
+
 fn layer_order(
     hwnd: u32,
     styles: &HashMap<u32, (u32, u32)>,
@@ -55,8 +68,7 @@ impl KernelState {
         // Measure before notification stamps/item rectangles, not only before
         // the final render: native list painting must use the same row height.
         self.controls.update_choice_fonts(&self.gdi);
-        self.queue_list_paints();
-        self.queue_color_paints();
+        self.queue_control_paints();
         self.queue_owner_paints();
         self.controls
             .layout_choice_popups(self.framebuffer.height as i32);
@@ -88,13 +100,12 @@ impl KernelState {
         true
     }
 
-    fn queue_list_paints(&mut self) {
-        // Owner-drawn controls belong to the guest. Queue their normal paint
-        // notification; the presentation hook must never call guest code itself.
-        // A real ListView sends NM_CUSTOMDRAW even when it uses the OS
-        // procedure. Schedule a normal WM_PAINT; never run guest code here.
-        for c in self.controls.visible_list_views() {
-            use std::hash::{Hash, Hasher};
+    // Queue guest paint notifications in list-before-color order.
+    fn queue_control_paints(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let lists = self.controls.visible_list_views().map(|c| (c, true));
+        let colors = self.controls.visible_color_controls().map(|c| (c, false));
+        for (c, is_list) in lists.chain(colors) {
             let proc = self.window_procs.get(&c.parent).copied().unwrap_or(0);
             if proc == 0 {
                 continue;
@@ -103,64 +114,46 @@ impl KernelState {
                 continue;
             }
             let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (
-                proc,
-                c.x,
-                c.y,
-                c.w,
-                c.h,
-                c.style,
-                c.font,
-                c.list_selected,
-                c.list_scroll_y,
-                c.list_spacing,
-            )
-                .hash(&mut hash);
-            (
-                c.list_background,
-                c.list_text_color,
-                self.controls.focus == c.hwnd,
-            )
-                .hash(&mut hash);
-            c.list_items.hash(&mut hash);
-            c.list_images.hash(&mut hash);
-            c.list_image_lists.hash(&mut hash);
-            c.list_positions.hash(&mut hash);
-            c.list_selection.hash(&mut hash);
-            c.list_states.hash(&mut hash);
-            let stamp = hash.finish();
-            if self.gdi.list_paint_stamps.get(&c.hwnd) != Some(&stamp)
-                && self.posted_messages.len() < 256
-            {
-                self.gdi.list_paint_stamps.insert(c.hwnd, stamp);
-                queue_paint(&mut self.posted_messages, c.hwnd);
+            if is_list {
+                (
+                    proc,
+                    c.x,
+                    c.y,
+                    c.w,
+                    c.h,
+                    c.style,
+                    c.font,
+                    c.list_selected,
+                    c.list_scroll_y,
+                    c.list_spacing,
+                )
+                    .hash(&mut hash);
+                (
+                    c.list_background,
+                    c.list_text_color,
+                    self.controls.focus == c.hwnd,
+                )
+                    .hash(&mut hash);
+                c.list_items.hash(&mut hash);
+                c.list_images.hash(&mut hash);
+                c.list_image_lists.hash(&mut hash);
+                c.list_positions.hash(&mut hash);
+                c.list_selection.hash(&mut hash);
+                c.list_states.hash(&mut hash);
+            } else {
+                (
+                    proc, c.x, c.y, c.w, c.h, c.style, c.font, c.image, c.enabled, c.checked,
+                    c.pressed,
+                )
+                    .hash(&mut hash);
+                c.text.hash(&mut hash);
             }
-        }
-    }
-
-    fn queue_color_paints(&mut self) {
-        for c in self.controls.visible_color_controls() {
-            use std::hash::{Hash, Hasher};
-            let proc = self.window_procs.get(&c.parent).copied().unwrap_or(0);
-            if proc == 0 {
-                continue;
-            }
-            if !self.paint_ancestors_visible(c.parent) {
-                continue;
-            }
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (
-                proc, c.x, c.y, c.w, c.h, c.style, c.font, c.image, c.enabled, c.checked, c.pressed,
-            )
-                .hash(&mut hash);
-            c.text.hash(&mut hash);
-            let stamp = hash.finish();
-            if self.gdi.list_paint_stamps.get(&c.hwnd) != Some(&stamp)
-                && self.posted_messages.len() < 256
-            {
-                self.gdi.list_paint_stamps.insert(c.hwnd, stamp);
-                queue_paint(&mut self.posted_messages, c.hwnd);
-            }
+            queue_changed_paint(
+                &mut self.gdi.list_paint_stamps,
+                &mut self.posted_messages,
+                c.hwnd,
+                hash.finish(),
+            );
         }
     }
 
@@ -176,12 +169,12 @@ impl KernelState {
                 c.w,
                 c.h,
             );
-            if self.gdi.owner_draw_states.get(&c.hwnd) != Some(&state)
-                && self.posted_messages.len() < 256
-            {
-                self.gdi.owner_draw_states.insert(c.hwnd, state);
-                queue_paint(&mut self.posted_messages, c.hwnd);
-            }
+            queue_changed_paint(
+                &mut self.gdi.owner_draw_states,
+                &mut self.posted_messages,
+                c.hwnd,
+                state,
+            );
         }
     }
 
@@ -438,6 +431,44 @@ impl KernelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_state_only_change_invalidates_the_paint_stamp() {
+        let mut kernel = crate::test_support::fresh_kernel();
+        let parent = 0x1234;
+        kernel.window_procs.insert(parent, 0x1000);
+        let hwnd = kernel.controls.create(
+            parent,
+            crate::controls::ControlClass::ListView,
+            1,
+            String::new(),
+            0x1000_0000,
+            0,
+            0,
+            16,
+            16,
+        );
+        kernel.queue_control_paints();
+        assert_eq!(kernel.posted_messages.pop_front(), Some((hwnd, 0xf, 0, 0)));
+        kernel.queue_control_paints();
+        assert!(kernel.posted_messages.is_empty());
+        kernel.controls.get_mut(hwnd).unwrap().list_states.push(1);
+        kernel.queue_control_paints();
+        assert_eq!(kernel.posted_messages.pop_front(), Some((hwnd, 0xf, 0, 0)));
+    }
+
+    #[test]
+    fn full_queue_retries_changed_stamp_without_repainting_unchanged_controls() {
+        let mut stamps = HashMap::from([(1, 7)]);
+        let mut queue = VecDeque::from(vec![(2, 0, 0, 0); 256]);
+        queue_changed_paint(&mut stamps, &mut queue, 1, 8);
+        assert_eq!(stamps[&1], 7);
+        queue.clear();
+        queue_changed_paint(&mut stamps, &mut queue, 1, 8);
+        assert_eq!(queue.pop_front(), Some((1, 0xf, 0, 0)));
+        queue_changed_paint(&mut stamps, &mut queue, 1, 8);
+        assert!(queue.is_empty());
+    }
     #[test]
     fn paint_queue_coalesces_only_matching_window_and_message() {
         let mut queue = VecDeque::from([(1, 1, 0, 0), (2, 15, 0, 0)]);

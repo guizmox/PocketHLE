@@ -4,6 +4,17 @@ use super::NativeLaunch;
 use pocket_netcf::{host::Options, snapshot::ManagedSnapshot};
 
 impl NativeLaunch<'_> {
+    /// Consume a pending managed restore once, only on a checkpoint-capable host.
+    pub fn managed_options_for_host<H: super::process::Host>(&self, _hook: &mut H) -> Options {
+        #[cfg(feature = "snapshots")]
+        let restore = _hook
+            .checkpoints()
+            .and_then(|state| state.managed_restore.take());
+        #[cfg(not(feature = "snapshots"))]
+        let restore = None;
+        self.managed_options(restore)
+    }
+
     pub fn managed_options(&self, restore: Option<ManagedSnapshot>) -> Options {
         let settings = &self.game.settings;
         Options {

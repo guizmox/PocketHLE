@@ -825,16 +825,7 @@ fn change_capture(
             .copied()
             .filter(|p| *p != 0)
         {
-            let frame = GuestCallFrame {
-                args: [
-                    ctx.arg_u32(0)?,
-                    ctx.arg_u32(1)?,
-                    ctx.arg_u32(2)?,
-                    ctx.arg_u32(3)?,
-                ],
-                sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-                lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-            };
+            let frame = crate::coredll::capture_callback_frame(ctx)?;
             ctx.kernel
                 .controls
                 .capture_frames

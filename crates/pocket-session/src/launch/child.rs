@@ -29,6 +29,80 @@ pub struct ChildProcess {
     pub startup: Option<ProcessStartup>,
 }
 
+/// Keep the same parent and card roots for inline and worker launches.
+/// Desktop carries its renderer here. Android supplies it through the hook.
+#[derive(Clone)]
+pub struct ChildContext<R> {
+    pub runner: R,
+    pub library_root: std::path::PathBuf,
+    pub card_root: std::path::PathBuf,
+    game: GameEntry,
+    #[cfg(feature = "snapshots")]
+    config: pocket_library::LauncherConfig,
+}
+
+impl<R: Clone> ChildContext<R> {
+    pub fn new(
+        runner: R,
+        library: &std::path::Path,
+        game: &GameEntry,
+        card: &std::path::Path,
+        _config: &pocket_library::LauncherConfig,
+    ) -> Self {
+        Self {
+            runner,
+            library_root: library.to_path_buf(),
+            card_root: card.to_path_buf(),
+            game: game.clone(),
+            #[cfg(feature = "snapshots")]
+            config: _config.clone(),
+        }
+    }
+    pub fn parent_game(&self) -> &GameEntry {
+        &self.game
+    }
+    pub fn child_game(&self, request: &ProcessLaunch) -> Result<GameEntry, String> {
+        prepare_game(
+            self.parent_game(),
+            &self.library_root,
+            &self.card_root,
+            request,
+        )
+    }
+    pub fn prepare(
+        parent: Option<&Self>,
+        request: &ProcessLaunch,
+    ) -> Result<(Self, GameEntry), String> {
+        let context = parent.ok_or("missing runner context")?;
+        let game = context.child_game(request)?;
+        Ok((context.clone(), game))
+    }
+    pub fn run<T>(
+        &self,
+        child: ChildProcess,
+        run: impl FnOnce(super::process::Request<'_>) -> T,
+    ) -> T {
+        run(super::process::Request {
+            library_root: &self.library_root,
+            game: &child.game,
+            card_root: &self.card_root,
+            guest_path: Some(&child.guest),
+            inherited_ram: child.ram,
+            handle_context: Some(child.handles),
+            startup: child.startup,
+        })
+    }
+    #[cfg(feature = "snapshots")]
+    pub fn snapshot_context(&self) -> crate::LaunchContext {
+        crate::LaunchContext {
+            library: self.library_root.clone(),
+            card: self.card_root.clone(),
+            game: self.game.clone(),
+            config: self.config.clone(),
+        }
+    }
+}
+
 /// A frontend supplies its runner and the UI state to restore after inline execution.
 pub trait ChildHost: Sized + Send + 'static {
     type Context: Send + 'static;

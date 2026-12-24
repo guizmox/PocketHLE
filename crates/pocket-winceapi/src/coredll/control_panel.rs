@@ -417,7 +417,7 @@ fn power_summary() -> String {
 fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPanel, KernelError> {
     ctx.kernel.device_settings.enabled = true;
     ctx.kernel.sync_device_settings();
-    let frame = capture_modal_frame(ctx)?;
+    let frame = capture_callback_frame(ctx)?;
     let hwnd = (0xdead2100..0xdead2200)
         .find(|h| !ctx.kernel.window_classes.contains_key(h))
         .ok_or_else(|| KernelError::Loader("Control Panel window handles exhausted".into()))?;
@@ -958,13 +958,13 @@ fn apply(k: &mut KernelState, state: &ControlPanel) -> Result<(), String> {
 
 fn finish(ctx: &mut CallCtx<'_>, state: ControlPanel) -> Result<DispatchOutcome, KernelError> {
     system_sound::play_event(ctx.kernel, sound_settings::SystemEvent::Close);
-    discard_window_metadata(ctx, &state.hwnd)?;
-    ctx.kernel.active_window = state.previous_active;
-    ctx.kernel.controls.focus = state.previous_focus;
-    restore_modal_frame(ctx, state.frame)?;
-    queue_visible_window_paints(ctx.kernel, state.previous_active);
-    repaint_controls(ctx);
-    ctx.kernel.framebuffer.mark_dirty();
+    finish_modal_window(
+        ctx,
+        state.hwnd,
+        state.previous_active,
+        state.previous_focus,
+        state.frame,
+    )?;
     ret(u32::from(matches!(state.frame.args[1], 9 | 10)))
 }
 fn run(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<DispatchOutcome, KernelError> {
@@ -978,11 +978,7 @@ fn run(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<DispatchOutc
         begin(ctx, index, info)?
     };
     crate::shell_keyboard::service(ctx);
-    while let Some(event) = take_pending_input(ctx) {
-        update_key_state(ctx, event);
-        if crate::shell_keyboard::input(ctx, event) {
-            continue;
-        }
+    while let Some(event) = next_modal_input(ctx) {
         let action = match event {
             InputEvent::PointerDown { x, y } => {
                 ctx.kernel

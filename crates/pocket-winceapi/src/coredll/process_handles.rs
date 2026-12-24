@@ -672,25 +672,31 @@ pub(super) fn get_thread_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 
 /// Suspension is counted; only suspending the current thread parks the caller.
 pub(super) fn suspend_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    change_suspend_count(ctx, true)
+}
+
+pub(super) fn resume_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    change_suspend_count(ctx, false)
+}
+
+fn change_suspend_count(
+    ctx: &mut CallCtx<'_>,
+    suspend: bool,
+) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     if let Some((pid, index)) = remote_thread_target(ctx.kernel, handle) {
-        return Ok(remote_suspend_result(ctx, pid, index, true));
+        return Ok(remote_suspend_result(ctx, pid, index, suspend));
     }
     let target = thread_control_index(ctx.kernel, handle);
     if target == Some(0) {
         let previous = ctx.kernel.main_thread.suspend_count;
-        if ctx.kernel.main_thread.exit_code.is_some() || previous == MAXIMUM_SUSPEND_COUNT {
-            set_thread_error(
-                ctx,
-                if previous == MAXIMUM_SUSPEND_COUNT {
-                    156
-                } else {
-                    ERROR_INVALID_HANDLE
-                },
-            );
+
+        let limit = suspend && previous == MAXIMUM_SUSPEND_COUNT;
+        if ctx.kernel.main_thread.exit_code.is_some() || limit {
+            set_thread_error(ctx, if limit { 156 } else { ERROR_INVALID_HANDLE });
             return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
         }
-        if previous == 0 {
+        if suspend && previous == 0 {
             let mut regs = if ctx.kernel.current_thread == 0 {
                 read_guest_regs(ctx.cpu)?
             } else {
@@ -702,11 +708,16 @@ pub(super) fn suspend_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
             }
             ctx.kernel.main_thread.saved_regs = Some(regs);
         }
-        ctx.kernel.main_thread.suspend_count += 1;
+
+        ctx.kernel.main_thread.suspend_count = if suspend {
+            previous + 1
+        } else {
+            previous.saturating_sub(1)
+        };
         ctx.kernel
             .object_handles
             .set_thread_count(0, ctx.kernel.main_thread.suspend_count);
-        if ctx.kernel.current_thread == 0 {
+        if suspend && ctx.kernel.current_thread == 0 {
             return Ok(DispatchOutcome::JumpTo(
                 pocket_kernel::THREAD_SCHEDULER_IDLE_VA,
             ));
@@ -723,57 +734,26 @@ pub(super) fn suspend_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
     let previous = thread.suspend_count;
-    if previous == MAXIMUM_SUSPEND_COUNT {
+    if suspend && previous == MAXIMUM_SUSPEND_COUNT {
         set_thread_error(ctx, 156); // ERROR_SIGNAL_REFUSED: count limit reached.
         return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
     }
-    thread.suspend_count += 1;
+
+    thread.suspend_count = if suspend {
+        previous + 1
+    } else {
+        previous.saturating_sub(1)
+    };
     ctx.kernel
         .object_handles
         .set_thread_count(index + 1, thread.suspend_count);
-    thread.started = false;
-    if ctx.kernel.current_thread == index + 1 {
+
+    thread.started = thread.suspend_count == 0;
+    if suspend && ctx.kernel.current_thread == index + 1 {
         if let Some(outcome) = park_worker(ctx, previous)? {
             return Ok(outcome);
         }
-    }
-    Ok(DispatchOutcome::ReturnedR0(previous))
-}
-
-pub(super) fn resume_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let handle = ctx.arg_u32(0)?;
-    if let Some((pid, index)) = remote_thread_target(ctx.kernel, handle) {
-        return Ok(remote_suspend_result(ctx, pid, index, false));
-    }
-    let target = thread_control_index(ctx.kernel, handle);
-    if target == Some(0) {
-        if ctx.kernel.main_thread.exit_code.is_some() {
-            set_thread_error(ctx, ERROR_INVALID_HANDLE);
-            return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
-        }
-        let previous = ctx.kernel.main_thread.suspend_count;
-        ctx.kernel.main_thread.suspend_count = previous.saturating_sub(1);
-        ctx.kernel
-            .object_handles
-            .set_thread_count(0, ctx.kernel.main_thread.suspend_count);
-        return Ok(DispatchOutcome::ReturnedR0(previous));
-    }
-    let Some(index) = target.and_then(|i| i.checked_sub(1)) else {
-        set_thread_error(ctx, ERROR_INVALID_HANDLE);
-        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
-    };
-    let thread = &mut ctx.kernel.threads[index];
-    if thread.finished {
-        set_thread_error(ctx, ERROR_INVALID_HANDLE);
-        return Ok(DispatchOutcome::ReturnedR0(u32::MAX));
-    }
-    let previous = thread.suspend_count;
-    thread.suspend_count = previous.saturating_sub(1);
-    ctx.kernel
-        .object_handles
-        .set_thread_count(index + 1, thread.suspend_count);
-    thread.started = thread.suspend_count == 0;
-    if thread.started && ctx.kernel.current_thread == 0 {
+    } else if thread.started && ctx.kernel.current_thread == 0 {
         ctx.kernel.worker_preempt_after_ms = ctx
             .kernel
             .worker_preempt_after_ms
@@ -950,6 +930,14 @@ pub(super) fn get_exit_code_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
         ),
         _ => None,
     };
+    return_exit_code(ctx, output, code)
+}
+
+fn return_exit_code(
+    ctx: &mut CallCtx<'_>,
+    output: u32,
+    code: Option<u32>,
+) -> Result<DispatchOutcome, KernelError> {
     let Some(code) = code else {
         set_thread_error(ctx, ERROR_INVALID_HANDLE);
         return Ok(DispatchOutcome::ReturnedR0(0));
@@ -1558,15 +1546,7 @@ pub(super) fn get_exit_code_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutc
         ),
         _ => None,
     };
-    let Some(code) = code else {
-        set_thread_error(ctx, ERROR_INVALID_HANDLE);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    if ctx.cpu.write_mem(output, &code.to_le_bytes()).is_err() {
-        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    Ok(DispatchOutcome::ReturnedR0(1))
+    return_exit_code(ctx, output, code)
 }
 
 pub(super) fn exit_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {

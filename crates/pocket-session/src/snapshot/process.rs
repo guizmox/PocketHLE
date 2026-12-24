@@ -44,6 +44,19 @@ impl ProcessSnapshots {
             || self.domain.requested(pid)
             || (active && !self.requests.is_empty())
     }
+    /// A completed child may hand focus back during input delivery.
+    /// Check the current owner immediately before requesting a checkpoint.
+    pub fn request_if_foreground(
+        &mut self,
+        pid: u32,
+        state: &pocket_core::kernel::KernelState,
+        foreground: &std::sync::atomic::AtomicU32,
+    ) {
+        if foreground.load(std::sync::atomic::Ordering::Acquire) == pid {
+            self.request(pid, state);
+        }
+    }
+
     pub fn request(&mut self, pid: u32, state: &pocket_core::kernel::KernelState) {
         if self.requests.is_empty() || self.domain.requested(pid) {
             return;

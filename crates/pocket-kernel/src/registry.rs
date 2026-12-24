@@ -688,10 +688,13 @@ impl Registry {
         true
     }
     pub fn create_key(&mut self, path: &str) -> bool {
-        if self.contains_key(path) {
-            return true;
-        }
-        let canonical = canonical_key(path);
+        self.contains_key(path) || self.commit_key(canonical_key(path), None)
+    }
+
+    // Stage ancestors and the optional value together. Do not publish even
+    // the display spelling until the complete update fits in the RAM budget.
+    fn commit_key(&mut self, canonical: String, write: Option<(&str, RegistryValue)>) -> bool {
+        let lower = canonical.to_ascii_lowercase();
         let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
         let ancestors: Vec<_> = canonical
             .match_indices('\\')
@@ -702,6 +705,12 @@ impl Registry {
         for key in &ancestors {
             keys.entry(key.to_ascii_lowercase()).or_default();
         }
+        let display_name = write.map(|(name, value)| {
+            keys.entry(lower.clone())
+                .or_default()
+                .insert(name.to_ascii_lowercase(), value);
+            name
+        });
         if store
             .charge
             .as_mut()
@@ -709,12 +718,21 @@ impl Registry {
         {
             return false;
         }
+        if let Some(name) = display_name {
+            store
+                .value_display
+                .entry(lower.clone())
+                .or_default()
+                .entry(name.to_ascii_lowercase())
+                .or_insert_with(|| name.to_string());
+        }
         for key in ancestors {
             store.display.entry(key.to_ascii_lowercase()).or_insert(key);
         }
         store.keys = keys;
         true
     }
+
     /// Supply an inferred CAB location only to this launch. Preserve a user
     /// choice unless it points exactly to another installed application's root.
     pub fn apply_cab_save_default(&mut self, key: &str, dir: &str) {
@@ -754,10 +772,8 @@ impl Registry {
             );
     }
     pub fn set_value(&mut self, path: &str, name: &str, value: RegistryValue) -> bool {
-        let view_key = (
-            canonical_key(path).to_ascii_lowercase(),
-            name.to_ascii_lowercase(),
-        );
+        let canonical = canonical_key(path);
+        let view_key = (canonical.to_ascii_lowercase(), name.to_ascii_lowercase());
         {
             let mut overlay = self
                 .volatile_values
@@ -768,39 +784,7 @@ impl Registry {
                 return true;
             }
         }
-        let canonical = canonical_key(path);
-        let lower = canonical.to_ascii_lowercase();
-        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        let ancestors: Vec<_> = canonical
-            .match_indices('\\')
-            .map(|(end, _)| canonical[..end].to_string())
-            .chain(std::iter::once(canonical.clone()))
-            .collect();
-        let mut keys = store.keys.clone();
-        for key in &ancestors {
-            keys.entry(key.to_ascii_lowercase()).or_default();
-        }
-        keys.entry(lower.clone())
-            .or_default()
-            .insert(name.to_ascii_lowercase(), value);
-        if store
-            .charge
-            .as_mut()
-            .is_some_and(|charge| !charge.resize(Self::stored_pages(&keys)))
-        {
-            return false;
-        }
-        store
-            .value_display
-            .entry(lower.clone())
-            .or_default()
-            .entry(name.to_ascii_lowercase())
-            .or_insert_with(|| name.to_string());
-        for key in ancestors {
-            store.display.entry(key.to_ascii_lowercase()).or_insert(key);
-        }
-        store.keys = keys;
-        true
+        self.commit_key(canonical, Some((name, value)))
     }
     pub fn value(&self, path: &str, name: &str) -> Option<RegistryValue> {
         if let Some(value) = self

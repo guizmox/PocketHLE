@@ -2,36 +2,34 @@
 
 use super::*;
 
-// Modal APIs decode arguments through CallCtx, then save SP before LR.
-// Popup menus supply their own translated arguments but share the return path.
-pub(super) fn capture_modal_frame(ctx: &mut CallCtx<'_>) -> Result<GuestCallFrame, KernelError> {
-    Ok(GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-    })
+// The file picker and control panel consume keyboard input locally.
+// Native dialogs additionally translate clicks and service shell bars.
+pub(super) fn next_modal_input(ctx: &mut CallCtx<'_>) -> Option<InputEvent> {
+    while let Some(event) = take_pending_input(ctx) {
+        update_key_state(ctx, event);
+        if !crate::shell_keyboard::input(ctx, event) {
+            return Some(event);
+        }
+    }
+    None
 }
 
-pub(super) fn restore_modal_frame(
+pub(super) fn finish_modal_window(
     ctx: &mut CallCtx<'_>,
+    hwnd: u32,
+    previous_active: u32,
+    previous_focus: u32,
     frame: GuestCallFrame,
 ) -> Result<(), KernelError> {
-    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
-        .into_iter()
-        .zip(frame.args)
-    {
-        ctx.cpu.write_reg(reg, value)?;
-    }
-    ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
-    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
+    discard_window_metadata(ctx, &hwnd)?;
+    ctx.kernel.active_window = previous_active;
+    ctx.kernel.controls.focus = previous_focus;
+    restore_callback_frame(ctx, frame)?;
+    queue_visible_window_paints(ctx.kernel, previous_active);
+    repaint_controls(ctx);
+    ctx.kernel.framebuffer.mark_dirty();
     Ok(())
 }
-
 /// A nested call on the same thread must not consume the suspended dialog.
 pub(super) fn owns_modal_frame(
     ctx: &mut CallCtx<'_>,
@@ -199,7 +197,7 @@ fn begin_modal_dialog(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
             log::debug!("DialogBoxIndirectParamW: no panel materialised, reporting cancelled");
             return Ok(Some(DispatchOutcome::ReturnedR0(1)));
         }
-        let frame = capture_modal_frame(ctx)?;
+        let frame = capture_callback_frame(ctx)?;
         ctx.kernel.window_parents.insert(hwnd, frame.args[2]);
         ctx.kernel.window_classes.insert(hwnd, "#32770".into());
         let mut windows = ctx.kernel.controls.children_of(hwnd);
@@ -477,7 +475,7 @@ pub(super) fn finish_modal_dialog(
             ctx.thunk.thunk_va,
             frame.sp,
         ));
-        restore_modal_frame(ctx, frame)?;
+        restore_callback_frame(ctx, frame)?;
     }
     Ok(DispatchOutcome::ReturnedR0(result))
 }

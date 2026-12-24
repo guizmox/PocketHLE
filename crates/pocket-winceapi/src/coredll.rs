@@ -208,6 +208,36 @@ use device_io::*;
 mod device_notifications;
 use device_notifications::*;
 
+// Callback handlers decode arguments through CallCtx, then save SP before LR.
+// Popup menus supply their own translated arguments but share the return path.
+pub(crate) fn capture_callback_frame(ctx: &mut CallCtx<'_>) -> Result<GuestCallFrame, KernelError> {
+    Ok(GuestCallFrame {
+        args: [
+            ctx.arg_u32(0)?,
+            ctx.arg_u32(1)?,
+            ctx.arg_u32(2)?,
+            ctx.arg_u32(3)?,
+        ],
+        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
+        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
+    })
+}
+
+pub(super) fn restore_callback_frame(
+    ctx: &mut CallCtx<'_>,
+    frame: GuestCallFrame,
+) -> Result<(), KernelError> {
+    for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
+        .into_iter()
+        .zip(frame.args)
+    {
+        ctx.cpu.write_reg(reg, value)?;
+    }
+    ctx.cpu.write_reg(ArmReg::Sp, frame.sp)?;
+    ctx.cpu.write_reg(ArmReg::Lr, frame.lr)?;
+    Ok(())
+}
+
 mod dialogs;
 pub(crate) use dialogs::dialog_units;
 pub(crate) use dialogs::fitted_dialog_units;
@@ -292,7 +322,6 @@ use process_handles::*;
 
 mod resource_api;
 pub use resource_api::decode_resource_string;
-pub(crate) use resource_api::load_bitmap_w;
 pub(crate) use resource_api::lookup_resource;
 pub(crate) use resource_api::lookup_resource_in_module;
 pub(crate) use resource_api::read_wide_resource_key;
@@ -300,6 +329,7 @@ pub(crate) use resource_api::resource_string;
 pub(crate) use resource_api::resource_string_in_module;
 pub(crate) use resource_api::resource_string_span;
 use resource_api::*;
+pub(crate) use resource_api::{load_bitmap_w, register_rgb_bitmap};
 
 mod synchronization;
 use synchronization::*;

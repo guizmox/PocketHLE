@@ -2773,7 +2773,7 @@ impl Library {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown.cab".to_string());
-        let id = sanitize_id(cab_path.file_stem().map(|s| s.to_string_lossy()).as_deref());
+        let id = archive_id(cab_path);
         if id.is_empty() {
             return Err(LibraryError::InvalidId(source_cab));
         }
@@ -3033,7 +3033,7 @@ impl Library {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown.exe".to_string());
-        let id = sanitize_id(exe_path.file_stem().map(|s| s.to_string_lossy()).as_deref());
+        let id = archive_id(exe_path);
         if id.is_empty() {
             return Err(LibraryError::InvalidId(source_name));
         }
@@ -3226,12 +3226,7 @@ impl Library {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown.zip".to_string());
-        let id = sanitize_id(
-            source_path
-                .file_stem()
-                .map(|s| s.to_string_lossy())
-                .as_deref(),
-        );
+        let id = archive_id(source_path);
         if id.is_empty() {
             return Err(LibraryError::InvalidId(source_name));
         }
@@ -3788,7 +3783,7 @@ impl Library {
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "unknown.rar".to_string());
-        let id = sanitize_id(rar_path.file_stem().map(|s| s.to_string_lossy()).as_deref());
+        let id = archive_id(rar_path);
         if id.is_empty() {
             return Err(LibraryError::InvalidId(source_name));
         }
@@ -4332,40 +4327,7 @@ fn materialise_legacy_install_files(
     files: &[pocket_cab::CabFile],
     header: Option<&pocket_cab::WinCeInstallHeader>,
 ) -> Result<(), pocket_cab::CabError> {
-    let Some(header) = header else { return Ok(()) };
-    let install_dir = header.install_dir.as_deref().unwrap_or("");
-    for entry in &header.files {
-        let Some(source_id) = entry.source.rsplit('.').next() else {
-            continue;
-        };
-        let Some(src) = files.iter().find(|file| {
-            file.short_name
-                .rsplit('.')
-                .next()
-                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(source_id))
-        }) else {
-            continue;
-        };
-        let destination_lower = entry.destination.to_ascii_lowercase();
-        let install_lower = install_dir.to_ascii_lowercase();
-        let relative = if destination_lower.starts_with(&install_lower) {
-            &entry.destination[install_dir.len()..]
-        } else {
-            &entry.destination
-        };
-        let relative = relative.trim_start_matches(['\\', '/']);
-        if relative.is_empty() || relative.split(['\\', '/']).any(|part| part == "..") {
-            continue;
-        }
-        let dest = relative
-            .split(['\\', '/'])
-            .filter(|part| !part.is_empty())
-            .fold(root.to_path_buf(), |acc, part| acc.join(part));
-        if dest != src.extracted_path {
-            pocket_cab::copy_install_file(root, &src.extracted_path, &dest)?;
-        }
-    }
-    Ok(())
+    cab_defaults::install_legacy(root, files, header, cab_defaults::LegacyLayout::Library)
 }
 
 /// Install directory the cabinet's `_setup.xml` declares.
@@ -4440,6 +4402,11 @@ fn setup_install_dir(files: &[pocket_cab::CabFile]) -> Option<String> {
     // the directory form every other guest path is built against.
     let root = pocket_cab::WinCeSetupScript::parse_bytes(&data).install_root()?;
     Some(format!("{root}\\"))
+}
+
+/// Stable identifier for saves shared by direct runs and library imports.
+pub fn archive_id(path: &Path) -> String {
+    sanitize_id(path.file_stem().map(|s| s.to_string_lossy()).as_deref())
 }
 
 fn sanitize_id(stem: Option<&str>) -> String {

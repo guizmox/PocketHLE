@@ -8,7 +8,7 @@ use pocket_kernel::{DispatchOutcome, KernelError};
 pub(crate) const CLASS: [u8; 16] = [
     0x40, 0xbc, 0xe4, 0xe7, 0x6a, 0xe7, 0xce, 0x11, 0xa9, 0xbb, 0, 0xaa, 0, 0x4a, 0xe8, 0x37,
 ];
-const UNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+use crate::native_com::IID_UNKNOWN as UNKNOWN;
 const DELEGATE: [u8; 16] = [
     0x80, 0xba, 0xd8, 0xad, 0x2b, 0, 0xd0, 0x11, 0x8f, 0x0f, 0, 0xc0, 0x4f, 0xd7, 0xd0, 0x62,
 ];
@@ -197,20 +197,7 @@ pub(crate) fn create(
     ret(0)
 }
 fn root(ctx: &mut CallCtx<'_>, this: u32) -> Result<Option<(u32, usize)>, KernelError> {
-    if !com::access(ctx, this, 12, Prot::READ)? {
-        return Ok(None);
-    }
-    let root = word(ctx, this + 4)?;
-    let kind = word(ctx, this + 8)? as usize;
-    if kind >= HEADS.len()
-        || root.checked_add(HEADS[kind]) != Some(this)
-        || ctx.kernel.heap.msize(root) != Some(BYTES)
-        || !com::access(ctx, root, BYTES, Prot::READ | Prot::WRITE)?
-        || word(ctx, root)? != MAGIC
-    {
-        return Ok(None);
-    }
-    Ok(Some((root, kind)))
+    com::interface_owner(ctx, this, &HEADS, BYTES, MAGIC)
 }
 fn add(ctx: &mut CallCtx<'_>, r: u32) -> Result<Option<u32>, KernelError> {
     let n = word(ctx, r + 4)?;

@@ -1721,29 +1721,31 @@ impl<'a> Surface<'a> {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u16) {
+        let color_le = color.to_le();
+        self.fill_rows(x, y, w, h, |row| row.fill(color_le));
+    }
+
+    // Clip once and publish dirty coverage after all RGB565 rows are updated.
+    fn fill_rows(&mut self, x: i32, y: i32, w: i32, h: i32, mut fill: impl FnMut(&mut [u16])) {
         let (sw, sh) = self.dimensions();
         if w <= 0 || h <= 0 {
             return;
         }
         let x0 = x.max(0).min(sw as i32) as u32;
         let y0 = y.max(0).min(sh as i32) as u32;
-        let x1 = (x + w).max(0).min(sw as i32) as u32;
-        let y1 = (y + h).max(0).min(sh as i32) as u32;
+        let x1 = x.saturating_add(w).max(0).min(sw as i32) as u32;
+        let y1 = y.saturating_add(h).max(0).min(sh as i32) as u32;
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        // Reinterpret the surface as `[u16]` so each row collapses
-        // into one `slice::fill`. The naive per-byte loop became a
-        // hot spot in profiles of games that issue many `FillRect`
-        // calls per frame to clear the background.
         let pix = self.pixels_mut();
         let words: &mut [u16] = bytemuck::cast_slice_mut(pix);
         let stride = sw as usize;
         let row_len = (x1 - x0) as usize;
-        let color_le = color.to_le();
+
         for row in y0..y1 {
             let off = row as usize * stride + x0 as usize;
-            words[off..off + row_len].fill(color_le);
+            fill(&mut words[off..off + row_len]);
         }
         self.cover_rect(x0, y0, x1, y1);
         self.mark_dirty();
@@ -1917,32 +1919,15 @@ impl<'a> Surface<'a> {
             self.fill_rect(x, y, w, h, pat);
             return;
         }
-        let (sw, sh) = self.dimensions();
-        if w <= 0 || h <= 0 {
-            return;
-        }
-        let x0 = x.max(0).min(sw as i32) as u32;
-        let y0 = y.max(0).min(sh as i32) as u32;
-        let x1 = (x + w).max(0).min(sw as i32) as u32;
-        let y1 = (y + h).max(0).min(sh as i32) as u32;
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
-        let stride = sw as usize;
-        let pix = self.pixels_mut();
-        let words: &mut [u16] = bytemuck::cast_slice_mut(pix);
-        for row in y0..y1 {
-            let off = row as usize * stride;
-            for word in &mut words[off + x0 as usize..off + x1 as usize] {
+        self.fill_rows(x, y, w, h, |row| {
+            for word in row {
                 // The surface stores little-endian RGB565; normalise to
                 // native order before the ROP and back afterwards so the
                 // result is byte-order correct on any host.
                 let d = u16::from_le(*word);
                 *word = rop3::apply(rop, pat, 0, d).to_le();
             }
-        }
-        self.cover_rect(x0, y0, x1, y1);
-        self.mark_dirty();
+        });
     }
 }
 
@@ -2422,6 +2407,15 @@ mod tests {
         let mut g = GdiState::new();
         assert!(g.delete(STOCK_WHITE_BRUSH));
         assert!(g.brush(STOCK_WHITE_BRUSH).is_some());
+    }
+
+    #[test]
+    fn oversized_fill_clips_to_the_remaining_bitmap() {
+        let mut bitmap = Bitmap::new(4, 4);
+        let mut surface = Surface::Bitmap(&mut bitmap);
+        surface.fill_rect(2, 3, i32::MAX, i32::MAX, 0xabcd);
+        assert_eq!(&surface.pixels()[28..], &[0xcd, 0xab, 0xcd, 0xab]);
+        assert!(surface.pixels()[..28].iter().all(|&b| b == 0));
     }
 
     #[test]

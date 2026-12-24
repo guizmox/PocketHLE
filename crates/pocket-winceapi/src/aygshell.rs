@@ -417,18 +417,15 @@ fn register_image_bitmap(
     decoded: &image::RgbaImage,
 ) -> Result<DispatchOutcome, KernelError> {
     let (width, height) = decoded.dimensions();
-    let handle = ctx.kernel.gdi.create_compatible_bitmap(width, height);
-    let Some(bitmap) = ctx.kernel.gdi.bitmap_mut(handle) else {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    for y in 0..height {
-        for x in 0..width {
-            let pixel = decoded.get_pixel(x, y).0;
-            let offset = ((y * width + x) * 2) as usize;
-            let rgb565 = pocket_kernel::framebuffer::pack_rgb565(pixel[0], pixel[1], pixel[2]);
-            bitmap.pixels[offset..offset + 2].copy_from_slice(&rgb565.to_le_bytes());
-        }
-    }
+    let handle = crate::coredll::register_rgb_bitmap(
+        ctx,
+        width,
+        height,
+        decoded.pixels().map(|pixel| {
+            let [r, g, b, _] = pixel.0;
+            [r, g, b]
+        }),
+    );
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
 

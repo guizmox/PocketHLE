@@ -974,30 +974,19 @@ fn read_ex(ctx: &mut CallCtx<'_>) -> Outcome {
     let heap = ctx.arg_u32(6)?;
     super::read_with_heap(ctx, heap)
 }
-pub(super) fn read(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
-    let handle = ctx.arg_u32(0)?;
-    let flags = ctx.arg_u32(1)?;
-    let count_ptr = ctx.arg_u32(2)?;
-    let ids_ptr = ctx.arg_u32(3)?;
-    let buffer_ptr = ctx.arg_u32(4)?;
-    let size_ptr = ctx.arg_u32(5)?;
+pub(super) fn read(
+    ctx: &mut CallCtx<'_>,
+    handle: u32,
+    output: RecordOutput,
+    ids_ptr: u32,
+) -> Outcome {
     let Some(cursor) = ctx.kernel.cedb.generic.cursors.get(&handle).cloned() else {
         return fail(ctx, 6, 0);
     };
-    if flags & !1 != 0
-        || !access(ctx, count_ptr, 2, Prot::READ | Prot::WRITE)?
-        || !access(ctx, buffer_ptr, 4, Prot::READ | Prot::WRITE)?
-        || !access(ctx, size_ptr, 4, Prot::READ | Prot::WRITE)?
-    {
+    if !output.valid(|p, n| access(ctx, p, n, Prot::READ | Prot::WRITE))? {
         return fail(ctx, 87, 0);
     }
-    // With no property array the count is output-only, including on the
-    // next read when it still contains the previous record's count.
-    let count = if ids_ptr == 0 {
-        0
-    } else {
-        u32::from(word(&ctx.cpu.read_mem(count_ptr, 2)?, 0))
-    };
+    let count = output.requested_count(ctx, ids_ptr)?;
     if count > 1024 || count != 0 && !access(ctx, ids_ptr, count * 4, Prot::READ)? {
         return fail(ctx, 87, 0);
     }
@@ -1028,13 +1017,11 @@ pub(super) fn read(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
         }
         ids
     };
-    let mut data = vec![0; ids.len() * 16];
-    let mut fixups = Vec::new();
+    let mut buffer = RecordBuffer::new(&ids);
     for (i, id) in ids.iter().enumerate() {
-        let p = i * 16;
-        data[p..p + 4].copy_from_slice(&id.to_le_bytes());
+        let p = i * PROP_SIZE;
         let Some(value) = record.get(id) else {
-            data[p + 6..p + 8].copy_from_slice(&0x100u16.to_le_bytes());
+            buffer.missing(p);
             continue;
         };
         let (low, high) = match value {
@@ -1044,29 +1031,11 @@ pub(super) fn read(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
             Value::U32(v) | Value::Bool(v) => (*v, 0),
             Value::FileTime(v) | Value::Double(v) => (*v as u32, (*v >> 32) as u32),
             Value::Text(text) => {
-                while !data.len().is_multiple_of(4) {
-                    data.push(0);
-                }
-                let offset = data.len() as u32;
-                let bytes: Vec<_> = text
-                    .iter()
-                    .copied()
-                    .chain(Some(0))
-                    .flat_map(u16::to_le_bytes)
-                    .collect();
-                data[p + 4..p + 6].copy_from_slice(&(bytes.len().min(65535) as u16).to_le_bytes());
-                data.extend(bytes);
-                fixups.push((p + 8, offset));
-                (0, 0)
+                buffer.text(p, text, true);
+                continue;
             }
             Value::Blob(bytes) => {
-                while !data.len().is_multiple_of(4) {
-                    data.push(0);
-                }
-                let offset = data.len() as u32;
-                data[p + 4..p + 6].copy_from_slice(&(bytes.len().min(65535) as u16).to_le_bytes());
-                data.extend(bytes);
-                fixups.push((p + 12, offset));
+                buffer.blob(p, bytes);
                 (bytes.len() as u32, 0)
             }
         };
@@ -1077,19 +1046,12 @@ pub(super) fn read(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
             Value::Text(_) | Value::Blob(_) => 0,
         };
         if fixed_size != 0 {
-            data[p + 4..p + 6].copy_from_slice(&fixed_size.to_le_bytes());
+            buffer.data[p + 4..p + 6].copy_from_slice(&fixed_size.to_le_bytes());
         }
-        data[p + 8..p + 12].copy_from_slice(&low.to_le_bytes());
-        data[p + 12..p + 16].copy_from_slice(&high.to_le_bytes());
+        buffer.data[p + 8..p + 12].copy_from_slice(&low.to_le_bytes());
+        buffer.data[p + 12..p + 16].copy_from_slice(&high.to_le_bytes());
     }
-    let output = RecordOutput {
-        heap,
-        flags,
-        count_ptr,
-        buffer_ptr,
-        size_ptr,
-    };
-    if let Some(error) = output.publish(ctx, ids.len() as u16, data, fixups)? {
+    if let Some(error) = output.publish(ctx, ids.len() as u16, buffer.data, buffer.fixups)? {
         return fail(ctx, error, 0);
     }
     if cursor.autoincrement {
@@ -1099,13 +1061,7 @@ pub(super) fn read(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
             .cursors
             .get_mut(&handle)
             .unwrap()
-            .record = Some(
-            ordered
-                .iter()
-                .position(|id| *id == oid)
-                .and_then(|i| ordered.get(i + 1).copied())
-                .unwrap_or(0),
-        );
+            .record = Some(next_record(&ordered, oid));
     }
     ret(oid)
 }

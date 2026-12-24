@@ -278,6 +278,26 @@ impl Environment {
     }
     /// Keep composition and mailbox publication ordered across process workers.
     /// The host callback only replaces its latest CPU frame; it must not block.
+    /// Publishing can return focus to the parent. Decide the next action
+    /// afterwards, even when composition produced no new pixels.
+    pub fn present_frame(
+        &self,
+        pid: u32,
+        state: &mut KernelState,
+        foreground: &AtomicU32,
+        stop: bool,
+        error: &mut Option<String>,
+        send: impl FnOnce(ComposedFrame),
+    ) -> pocket_core::kernel::FrameAction {
+        if let Err(e) = self.publish(pid, state, foreground, |frame| {
+            send(frame);
+            Ok(())
+        }) {
+            return crate::presentation::fail(state, error, e.to_string());
+        }
+        crate::presentation::next_action(state, stop, foreground.load(Ordering::Acquire) == pid)
+    }
+
     pub fn publish(
         &self,
         pid: u32,

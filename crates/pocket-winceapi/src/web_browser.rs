@@ -9,7 +9,7 @@ use pocket_kernel::{registry::RegistryValue, DispatchOutcome, KernelError};
 const CLASS: [u8; 16] = [
     0x61, 0xf9, 0x56, 0x88, 0x0a, 0x34, 0xd0, 0x11, 0xa9, 0x6b, 0, 0xc0, 0x4f, 0xd7, 5, 0xa2,
 ];
-const UNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+use crate::native_com::IID_UNKNOWN as UNKNOWN;
 const FACTORY: [u8; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
 const BROWSER: [u8; 16] = [
     0x61, 0x16, 0x0c, 0xd3, 0xaf, 0xcd, 0xd0, 0x11, 0x8a, 0x3e, 0, 0xc0, 0x4f, 0xc9, 0xe2, 0x6e,
@@ -214,20 +214,7 @@ pub(crate) fn try_create(
         .map(Some)
 }
 fn object(ctx: &mut CallCtx<'_>, this: u32) -> Result<Option<(u32, usize)>, KernelError> {
-    if !com::access(ctx, this, 12, Prot::READ)? {
-        return Ok(None);
-    }
-    let root = word(ctx, this + 4)?;
-    let kind = word(ctx, this + 8)? as usize;
-    if kind >= HEADS.len()
-        || root.checked_add(HEADS[kind]) != Some(this)
-        || ctx.kernel.heap.msize(root) != Some(BYTES)
-        || !com::access(ctx, root, BYTES, Prot::READ | Prot::WRITE)?
-        || word(ctx, root)? != MAGIC
-    {
-        return Ok(None);
-    }
-    Ok(Some((root, kind)))
+    com::interface_owner(ctx, this, &HEADS, BYTES, MAGIC)
 }
 fn query(ctx: &mut CallCtx<'_>, root: u32) -> Result<DispatchOutcome, KernelError> {
     let (iid, out) = (ctx.arg_u32(1)?, ctx.arg_u32(2)?);

@@ -1814,15 +1814,19 @@ fn decode_dib(
         return Ok(None);
     }
     let hdr = ctx.cpu.read_mem(p_bmi, 40)?;
-    let bi_size = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
-    if bi_size < 40 {
+    use super::gdi_dib_transfer::DibHeader;
+    let Some(DibHeader {
+        size: bi_size,
+        width: bi_width,
+        height: bi_height,
+        bpp: bi_bpp,
+        compression: bi_compression,
+        colors_used: bi_colors_used,
+        ..
+    }) = DibHeader::parse(&hdr)
+    else {
         return Ok(None);
-    }
-    let bi_width = i32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
-    let bi_height = i32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
-    let bi_bpp = u16::from_le_bytes([hdr[14], hdr[15]]);
-    let bi_compression = u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
-    let bi_colors_used = u32::from_le_bytes([hdr[32], hdr[33], hdr[34], hdr[35]]);
+    };
     if bi_width <= 0 || bi_height == 0 || bi_height == i32::MIN || bi_compression > 3 {
         return Ok(None);
     }

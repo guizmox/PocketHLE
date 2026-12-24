@@ -4093,18 +4093,7 @@ impl Heap {
         }
         self.release_resident(base, size);
         self.free.push((base, size));
-        self.free.sort_unstable_by_key(|r| r.0);
-        let mut merged: Vec<(u32, u32)> = Vec::new();
-        for (start, len) in self.free.drain(..) {
-            if let Some(last) = merged.last_mut() {
-                if last.0 + last.1 == start {
-                    last.1 += len;
-                    continue;
-                }
-            }
-            merged.push((start, len));
-        }
-        self.free = merged;
+        self.coalesce_free();
     }
     pub fn base(&self) -> u32 {
         self.base
@@ -4217,20 +4206,31 @@ impl Heap {
         self.return_extent(block_start, block_size);
     }
 
+    // Bulk releases may append pages in arbitrary order. A single extent
+    // inserted in address order can skip the sort.
+    fn coalesce_free(&mut self) {
+        self.free.sort_unstable_by_key(|r| r.0);
+        self.merge_sorted_free();
+    }
+
+    fn merge_sorted_free(&mut self) {
+        self.free.dedup_by(|next, previous| {
+            if previous.0 + previous.1 == next.0 {
+                previous.1 += next.1;
+                true
+            } else {
+                false
+            }
+        });
+        self.free_may_touch = false;
+    }
+
     fn return_extent(&mut self, block_start: u32, block_size: u32) {
         let mut pos = self.free.partition_point(|(s, _)| *s < block_start);
         if self.free_may_touch {
             // Preserve the original full coalescing after a new arena is added.
             self.free.insert(pos, (block_start, block_size));
-            self.free.dedup_by(|next, previous| {
-                if previous.0 + previous.1 == next.0 {
-                    previous.1 += next.1;
-                    true
-                } else {
-                    false
-                }
-            });
-            self.free_may_touch = false;
+            self.merge_sorted_free();
             return;
         }
 
@@ -4598,19 +4598,8 @@ impl Heap {
                     self.release_pages(page * 4096, 4096);
                 }
                 self.free.push((address, block.size));
+                self.coalesce_free();
             }
-            self.free.sort_unstable_by_key(|r| r.0);
-            let mut merged: Vec<(u32, u32)> = Vec::new();
-            for (start, len) in self.free.drain(..) {
-                if let Some(last) = merged.last_mut() {
-                    if last.0 + last.1 == start {
-                        last.1 += len;
-                        continue;
-                    }
-                }
-                merged.push((start, len));
-            }
-            self.free = merged;
             return true;
         }
         let Some((&base, block)) = self
@@ -4799,18 +4788,7 @@ impl Heap {
             self.release_pages(page * 4096, 4096);
             self.free.push((page * 4096, 4096));
         }
-        self.free.sort_unstable_by_key(|r| r.0);
-        let mut merged: Vec<(u32, u32)> = Vec::new();
-        for (start, len) in self.free.drain(..) {
-            if let Some(last) = merged.last_mut() {
-                if last.0 + last.1 == start {
-                    last.1 += len;
-                    continue;
-                }
-            }
-            merged.push((start, len));
-        }
-        self.free = merged;
+        self.coalesce_free();
     }
 
     pub fn has_private_arena(&self) -> bool {
@@ -6763,6 +6741,21 @@ mod tests {
         h.free(b);
         // After freeing both, the heap should be fully coalesced.
         assert_eq!(h.free_bytes(), initial_free);
+    }
+
+    #[test]
+    fn unsorted_page_runs_merge_in_place_and_keep_holes() {
+        let mut heap = Heap::new(0x10000, 0x10000);
+        heap.free = vec![
+            (0x14000, 4096),
+            (0x11000, 4096),
+            (0x10000, 4096),
+            (0x13000, 4096),
+        ];
+        heap.free_may_touch = true;
+        heap.coalesce_free();
+        assert_eq!(heap.free, [(0x10000, 8192), (0x13000, 8192)]);
+        assert!(!heap.free_may_touch);
     }
 
     #[test]

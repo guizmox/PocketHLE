@@ -379,7 +379,129 @@ struct RecordOutput {
     size_ptr: u32,
 }
 
+// Both providers return a CEPROPVAL table followed by variable-length data.
+// Legacy strings are packed. The typed provider aligns each payload to a DWORD.
+struct RecordBuffer {
+    data: Vec<u8>,
+    fixups: Vec<(usize, u32)>,
+}
+impl RecordBuffer {
+    fn new(ids: &[u32]) -> Self {
+        let mut data = vec![0; ids.len() * PROP_SIZE];
+        for (slot, id) in data.chunks_exact_mut(PROP_SIZE).zip(ids) {
+            slot[..4].copy_from_slice(&id.to_le_bytes());
+        }
+        Self {
+            data,
+            fixups: Vec::new(),
+        }
+    }
+    fn missing(&mut self, slot: usize) {
+        self.data[slot + 6..slot + 8].copy_from_slice(&0x100u16.to_le_bytes());
+    }
+    fn text(&mut self, slot: usize, text: &[u16], typed: bool) {
+        if typed {
+            self.align();
+        }
+        let start = self.data.len();
+        self.fixups.push((slot + 8, start as u32));
+        self.data.extend(
+            text.iter()
+                .copied()
+                .chain(Some(0))
+                .flat_map(u16::to_le_bytes),
+        );
+        if typed {
+            self.payload_size(slot, start);
+        }
+    }
+    fn blob(&mut self, slot: usize, bytes: &[u8]) {
+        self.align();
+        let start = self.data.len();
+        self.fixups.push((slot + 12, start as u32));
+        self.data.extend_from_slice(bytes);
+        self.payload_size(slot, start);
+    }
+    fn align(&mut self) {
+        self.data.resize(self.data.len().next_multiple_of(4), 0);
+    }
+    fn payload_size(&mut self, slot: usize, start: usize) {
+        let size = (self.data.len() - start).min(u16::MAX as usize) as u16;
+        self.data[slot + 4..slot + 6].copy_from_slice(&size.to_le_bytes());
+    }
+}
+
+fn next_record(ordered: &[u32], current: u32) -> u32 {
+    ordered
+        .iter()
+        .position(|&id| id == current)
+        .and_then(|i| ordered.get(i + 1).copied())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod record_buffer_tests {
+    use super::*;
+    #[test]
+    fn packed_strings_and_aligned_payloads_use_different_offsets() {
+        let mut legacy = RecordBuffer::new(&[1, 2]);
+        legacy.text(0, &[65, 66], false);
+        legacy.text(16, &[], false);
+        assert_eq!(legacy.fixups, [(8, 32), (24, 38)]);
+        assert_eq!(&legacy.data[32..], &[65, 0, 66, 0, 0, 0, 0, 0]);
+        assert_eq!(&legacy.data[4..6], &[0, 0]);
+        let mut typed = RecordBuffer::new(&[1, 2, 3]);
+        typed.text(0, &[65, 66], true);
+        typed.blob(16, &[9, 8, 7]);
+        typed.missing(32);
+        assert_eq!(typed.fixups, [(8, 48), (28, 56)]);
+        assert_eq!(&typed.data[4..6], &[6, 0]);
+        assert_eq!(&typed.data[20..22], &[3, 0]);
+        assert_eq!(&typed.data[38..40], &[0, 1]);
+        assert_eq!(&typed.data[54..], &[0, 0, 9, 8, 7]);
+    }
+    #[test]
+    fn cursor_advances_in_sort_order_and_stops_at_end() {
+        assert_eq!(next_record(&[4, 2, 8], 2), 8);
+        assert_eq!(next_record(&[4, 2, 8], 8), 0);
+        assert_eq!(next_record(&[4, 2, 8], 1), 0);
+    }
+}
 impl RecordOutput {
+    fn arguments(ctx: &mut CallCtx<'_>, heap: u32) -> Result<(Self, u32), KernelError> {
+        let flags = ctx.arg_u32(1)?;
+        let count_ptr = ctx.arg_u32(2)?;
+        let ids_ptr = ctx.arg_u32(3)?;
+        let buffer_ptr = ctx.arg_u32(4)?;
+        let size_ptr = ctx.arg_u32(5)?;
+        Ok((
+            Self {
+                heap,
+                flags,
+                count_ptr,
+                buffer_ptr,
+                size_ptr,
+            },
+            ids_ptr,
+        ))
+    }
+    fn valid(
+        &self,
+        mut check: impl FnMut(u32, u32) -> Result<bool, KernelError>,
+    ) -> Result<bool, KernelError> {
+        Ok(self.flags & !1 == 0
+            && check(self.count_ptr, 2)?
+            && check(self.buffer_ptr, 4)?
+            && check(self.size_ptr, 4)?)
+    }
+    // Without a property array the count is output-only, even on repeated reads.
+    fn requested_count(&self, ctx: &mut CallCtx<'_>, ids_ptr: u32) -> Result<u32, KernelError> {
+        if ids_ptr == 0 {
+            return Ok(0);
+        }
+        Ok(u32::from(word(&ctx.cpu.read_mem(self.count_ptr, 2)?, 0)))
+    }
+
     fn publish(
         self,
         ctx: &mut CallCtx<'_>,
@@ -463,14 +585,10 @@ fn read_with_heap(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
         return fail(ctx, 6, 0);
     }
     let handle = ctx.arg_u32(0)?;
+    let (output, ids_ptr) = RecordOutput::arguments(ctx, heap)?;
     if generic::has_handle(ctx, handle) {
-        return generic::read(ctx, heap);
+        return generic::read(ctx, handle, output, ids_ptr);
     }
-    let flags = ctx.arg_u32(1)?;
-    let count_ptr = ctx.arg_u32(2)?;
-    let ids_ptr = ctx.arg_u32(3)?;
-    let buffer_ptr = ctx.arg_u32(4)?;
-    let size_ptr = ctx.arg_u32(5)?;
     let Some(cursor) = ctx.kernel.cedb.cursors.get(&handle) else {
         return fail(ctx, 6, 0);
     };
@@ -484,65 +602,41 @@ fn read_with_heap(ctx: &mut CallCtx<'_>, heap: u32) -> Outcome {
     let Some(record) = db.records.get(&oid) else {
         return fail(ctx, 259, 0);
     };
-    if flags & !1 != 0
-        || !access(ctx, count_ptr, 2, Prot::READ | Prot::WRITE)
-        || !access(ctx, buffer_ptr, 4, Prot::READ | Prot::WRITE)
-        || !access(ctx, size_ptr, 4, Prot::READ | Prot::WRITE)
-    {
+    if !output.valid(|p, n| Ok(access(ctx, p, n, Prot::READ | Prot::WRITE)))? {
         return fail(ctx, 87, 0);
     }
-    let count = if ids_ptr == 0 {
-        0
-    } else {
-        word(&ctx.cpu.read_mem(count_ptr, 2)?, 0)
-    };
+    let count = output.requested_count(ctx, ids_ptr)?;
     if count > 64 {
         return fail(ctx, 87, 0);
     }
     let ids: Vec<_> = if count == 0 {
         record.keys().copied().collect()
     } else {
-        let Ok(bytes) = ctx.cpu.read_mem(ids_ptr, u32::from(count) * 4) else {
+        let Ok(bytes) = ctx.cpu.read_mem(ids_ptr, count * 4) else {
             return fail(ctx, 998, 0);
         };
         bytes.chunks_exact(4).map(|chunk| dword(chunk, 0)).collect()
     };
-    let mut data = vec![0; ids.len() * PROP_SIZE];
-    let mut fixups = Vec::new();
+    let mut record_buffer = RecordBuffer::new(&ids);
     for (i, id) in ids.iter().enumerate() {
-        let off = i * PROP_SIZE;
-        data[off..off + 4].copy_from_slice(&id.to_le_bytes());
+        let slot = i * PROP_SIZE;
         if let Some(value) = record.get(id) {
-            fixups.push((off + 8, data.len() as u32));
-            data.extend(
-                value
-                    .iter()
-                    .copied()
-                    .chain(Some(0))
-                    .flat_map(u16::to_le_bytes),
-            );
+            record_buffer.text(slot, value, false);
         } else {
-            data[off + 6..off + 8].copy_from_slice(&0x0100u16.to_le_bytes());
+            record_buffer.missing(slot);
         }
     }
-    let output = RecordOutput {
-        heap,
-        flags,
-        count_ptr,
-        buffer_ptr,
-        size_ptr,
-    };
-    if let Some(error) = output.publish(ctx, ids.len() as u16, data, fixups)? {
+    if let Some(error) = output.publish(
+        ctx,
+        ids.len() as u16,
+        record_buffer.data,
+        record_buffer.fixups,
+    )? {
         return fail(ctx, error, 0);
     }
     if autoincrement {
-        let ids = db.ordered_oids();
-        ctx.kernel.cedb.cursors.get_mut(&handle).unwrap().oid = Some(
-            ids.iter()
-                .position(|&id| id == oid)
-                .and_then(|index| ids.get(index + 1).copied())
-                .unwrap_or(0),
-        );
+        let next = next_record(&db.ordered_oids(), oid);
+        ctx.kernel.cedb.cursors.get_mut(&handle).unwrap().oid = Some(next);
     }
     ret(oid)
 }

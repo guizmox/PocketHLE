@@ -95,18 +95,37 @@ pub(super) fn construct(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
     f.finish(ctx, a)
 }
 pub(super) fn read(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    transfer(ctx, Direction::Read)
+}
+pub(super) fn write(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    transfer(ctx, Direction::Write)
+}
+
+enum Direction {
+    Read,
+    Write,
+}
+
+// Both operations resume at the byte count in slot zero. Only a read
+// treats a zero result from the guest service as end of stream.
+fn transfer(ctx: &mut CallCtx<'_>, direction: Direction) -> Result<DispatchOutcome, KernelError> {
+    let reading = matches!(direction, Direction::Read);
     let f = Frame::enter(ctx)?;
     let a = f.arg(ctx, 0)?;
-    let dst = f.arg(ctx, 1)?;
+    let buffer = f.arg(ctx, 1)?;
     let count = f.arg(ctx, 2)?;
     if f.fresh {
         let checked = (|| {
             mutable_archive(ctx, a)?;
-            if !loading(ctx, a)? {
-                return Err(fault(ctx, a, 2));
+            if loading(ctx, a)? != reading {
+                return Err(fault(ctx, a, if reading { 2 } else { 4 }));
             }
             file(ctx, a)?;
-            ctx.cpu.check_guest_access(dst, count, Prot::WRITE)?;
+            ctx.cpu.check_guest_access(
+                buffer,
+                count,
+                if reading { Prot::WRITE } else { Prot::READ },
+            )?;
             if word(ctx, a + 8)? == 0 {
                 let (base, _, _, capacity) = pointers(ctx, a)?;
                 ctx.cpu
@@ -120,62 +139,31 @@ pub(super) fn read(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
         }
     }
     let mut copied = f.get(ctx, 0)?;
-    if !f.fresh && ctx.cpu.read_reg(ArmReg::R0)? == 0 {
+    if reading && !f.fresh && ctx.cpu.read_reg(ArmReg::R0)? == 0 {
         return f.finish(ctx, copied);
     }
     while copied < count {
         let (_, cur, end, _) = pointers(ctx, a)?;
         if end == cur {
             f.set(ctx, 0, copied)?;
-            return f.call_service(ctx, 1, REFILL, &[a, 0]);
+            return if reading {
+                f.call_service(ctx, 1, REFILL, &[a, 0])
+            } else {
+                f.call_service(ctx, 1, FLUSH, &[a])
+            };
         }
         let n = (end - cur).min(count - copied).min(65536);
-        let bytes = ctx.cpu.read_mem(cur, n)?;
-        ctx.cpu.write_mem(dst + copied, &bytes)?;
+        let (src, dst) = if reading {
+            (cur, buffer + copied)
+        } else {
+            (buffer + copied, cur)
+        };
+        let bytes = ctx.cpu.read_mem(src, n)?;
+        ctx.cpu.write_mem(dst, &bytes)?;
         put(ctx, a + CURRENT, cur + n)?;
         copied += n;
     }
-    f.finish(ctx, copied)
-}
-pub(super) fn write(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let f = Frame::enter(ctx)?;
-    let a = f.arg(ctx, 0)?;
-    let src = f.arg(ctx, 1)?;
-    let count = f.arg(ctx, 2)?;
-    if f.fresh {
-        let checked = (|| {
-            mutable_archive(ctx, a)?;
-            if loading(ctx, a)? {
-                return Err(fault(ctx, a, 4));
-            }
-            file(ctx, a)?;
-            ctx.cpu.check_guest_access(src, count, Prot::READ)?;
-            if word(ctx, a + 8)? == 0 {
-                let (base, _, _, capacity) = pointers(ctx, a)?;
-                ctx.cpu
-                    .check_guest_access(base, capacity, Prot::READ | Prot::WRITE)?;
-            }
-            Ok::<_, KernelError>(())
-        })();
-        if let Err(error) = checked {
-            f.finish(ctx, 0)?;
-            return Err(error);
-        }
-    }
-    let mut copied = f.get(ctx, 0)?;
-    while copied < count {
-        let (_, cur, end, _) = pointers(ctx, a)?;
-        if cur == end {
-            f.set(ctx, 0, copied)?;
-            return f.call_service(ctx, 1, FLUSH, &[a]);
-        }
-        let n = (end - cur).min(count - copied).min(65536);
-        let bytes = ctx.cpu.read_mem(src + copied, n)?;
-        ctx.cpu.write_mem(cur, &bytes)?;
-        put(ctx, a + CURRENT, cur + n)?;
-        copied += n;
-    }
-    f.finish(ctx, 0)
+    f.finish(ctx, if reading { copied } else { 0 })
 }
 pub(super) fn fill_buffer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let f = Frame::enter(ctx)?;

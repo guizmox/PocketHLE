@@ -278,18 +278,7 @@ pub(super) fn sh_load_dibitmap(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         }
     };
     let (width, height) = decoded.dimensions();
-    let handle = ctx.kernel.gdi.create_compatible_bitmap(width, height);
-    let Some(bitmap) = ctx.kernel.gdi.bitmap_mut(handle) else {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    for y in 0..height {
-        for x in 0..width {
-            let pixel = decoded.get_pixel(x, y).0;
-            let offset = ((y * width + x) * 2) as usize;
-            let rgb565 = pocket_kernel::framebuffer::pack_rgb565(pixel[0], pixel[1], pixel[2]);
-            bitmap.pixels[offset..offset + 2].copy_from_slice(&rgb565.to_le_bytes());
-        }
-    }
+    let handle = register_rgb_bitmap(ctx, width, height, decoded.pixels().map(|p| p.0));
     log::debug!("SHLoadDIBitmap({path:?}) -> 0x{handle:08x} ({width}x{height})");
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
@@ -699,4 +688,21 @@ mod zero_name_tests {
             120
         );
     }
+}
+
+/// Both RGB files and RGBA shell resources become opaque RGB565 bitmaps.
+pub(crate) fn register_rgb_bitmap(
+    ctx: &mut CallCtx<'_>,
+    width: u32,
+    height: u32,
+    pixels: impl Iterator<Item = [u8; 3]>,
+) -> u32 {
+    let handle = ctx.kernel.gdi.create_compatible_bitmap(width, height);
+    let Some(bitmap) = ctx.kernel.gdi.bitmap_mut(handle) else {
+        return 0;
+    };
+    for (dst, [r, g, b]) in bitmap.pixels.chunks_exact_mut(2).zip(pixels) {
+        dst.copy_from_slice(&pocket_kernel::framebuffer::pack_rgb565(r, g, b).to_le_bytes());
+    }
+    handle
 }

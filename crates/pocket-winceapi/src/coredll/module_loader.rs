@@ -654,16 +654,7 @@ pub(crate) fn attach_static_imports(
             return Ok(None);
         }
         let sequence = cleanup.iter().rev().copied().collect();
-        let frame = GuestCallFrame {
-            args: [
-                ctx.arg_u32(0)?,
-                ctx.arg_u32(1)?,
-                ctx.arg_u32(2)?,
-                ctx.arg_u32(3)?,
-            ],
-            lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-            sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        };
+        let frame = GuestCallFrame::capture(ctx.cpu)?;
         ctx.cpu.add_code_hook(STATIC_DLL_ATTACH_RETURN_VA)?;
         let pending = pocket_kernel::ModuleAttachFrame {
             detaching: false,
@@ -716,16 +707,7 @@ pub(super) fn begin_module_attach(
         .collect();
     let mut sequence = cleanup.clone();
     sequence.reverse();
-    let frame = GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-    };
+    let frame = GuestCallFrame::capture(ctx.cpu)?;
     advance_module_callback(
         ctx,
         pocket_kernel::ModuleAttachFrame {
@@ -815,16 +797,7 @@ pub(super) fn collect_runtime_modules(
 ) -> Result<DispatchOutcome, KernelError> {
     let cleanup = ctx.kernel.unreachable_runtime_modules();
     let sequence = cleanup.clone(); // pop visits reverse initialization order.
-    let frame = GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-    };
+    let frame = GuestCallFrame::capture(ctx.cpu)?;
     advance_module_callback(
         ctx,
         pocket_kernel::ModuleAttachFrame {

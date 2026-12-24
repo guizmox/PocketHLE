@@ -108,17 +108,10 @@ fn dispatch(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let thunk = ctx.thunk;
     match crate::import_name(thunk).as_ref() {
         "bind_query" => {
-            let iid = ctx.arg_u32(1)?;
-            let out = ctx.arg_u32(2)?;
-            if !com::access(ctx, out, 4, Prot::WRITE)? {
+            let Some((out, bytes)) = crate::native_com::query_arguments(ctx)? else {
                 return ret(INVALID);
-            }
-            ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
-            if !com::access(ctx, iid, 16, Prot::READ)? {
-                return ret(INVALID);
-            }
-            let bytes = ctx.cpu.read_mem(iid, 16)?;
-            let unknown = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+            };
+            let unknown = crate::native_com::IID_UNKNOWN;
             let mut bind = unknown;
             bind[0] = 0x0e;
             if bytes != unknown && bytes != bind {

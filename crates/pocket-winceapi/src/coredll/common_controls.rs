@@ -1190,16 +1190,7 @@ pub(super) fn dispatch(
         set_thread_error(ctx, 8);
         return Ok(done(0));
     }
-    let frame = GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-    };
+    let frame = crate::coredll::capture_callback_frame(ctx)?;
     let DispatchOutcome::ReturnedR0(scratch) = do_alloc(ctx, SCRATCH_BYTES)? else {
         unreachable!()
     };

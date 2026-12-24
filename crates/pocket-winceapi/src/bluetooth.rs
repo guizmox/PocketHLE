@@ -188,42 +188,17 @@ fn wait_event(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 pub(crate) fn read_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    finish_wait(ctx)?;
-    let h = ctx.arg_u32(0)?;
-    let ptr = ctx.arg_u32(1)?;
-    let len = ctx.arg_u32(2)?;
-    let done = ctx.arg_u32(3)?;
-    let Some(open) = ctx.kernel.vfs.bluetooth_open(h) else {
-        return failed(ctx, 6);
-    };
-    if ctx.arg_u32(4)? != 0 {
-        return failed(ctx, 50);
-    }
-    if open.access & 1 == 0 {
-        return failed(ctx, 5);
-    }
-    if (len != 0 && !output(ctx, ptr, len)) || (done != 0 && !output(ctx, done, 4)) {
-        return failed(ctx, 87);
-    }
-    if len > 1024 * 1024 {
-        return failed(ctx, 8);
-    }
-    let mut bytes = vec![0; len as usize];
-    match open.port.read(&mut bytes) {
-        Ok(n) => {
-            if n != 0 {
-                ctx.cpu.write_mem(ptr, &bytes[..n])?;
-            }
-            if done != 0 {
-                ctx.cpu.write_mem(done, &(n as u32).to_le_bytes())?;
-            }
-            Ok(DispatchOutcome::ReturnedR0(1))
-        }
-        Err(WOULD_BLOCK) => retry(ctx),
-        Err(e) => failed(ctx, e),
-    }
+    stream_io(ctx, Operation::Read)
 }
 pub(crate) fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    stream_io(ctx, Operation::Write)
+}
+enum Operation {
+    Read,
+    Write,
+}
+
+fn stream_io(ctx: &mut CallCtx<'_>, op: Operation) -> Result<DispatchOutcome, KernelError> {
     finish_wait(ctx)?;
     let h = ctx.arg_u32(0)?;
     let ptr = ctx.arg_u32(1)?;
@@ -235,16 +210,38 @@ pub(crate) fn write_file(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     if ctx.arg_u32(4)? != 0 {
         return failed(ctx, 50);
     }
-    if open.access & 2 == 0 {
+
+    let (access, permission) = match op {
+        Operation::Read => (1, Prot::WRITE),
+        Operation::Write => (2, Prot::READ),
+    };
+    if open.access & access == 0 {
         return failed(ctx, 5);
     }
-    if (len != 0 && (ptr == 0 || ctx.cpu.check_guest_access(ptr, len, Prot::READ).is_err()))
+    if (len != 0 && (ptr == 0 || ctx.cpu.check_guest_access(ptr, len, permission).is_err()))
         || (done != 0 && !output(ctx, done, 4))
     {
         return failed(ctx, 87);
     }
     if len > 1024 * 1024 {
         return failed(ctx, 8);
+    }
+
+    if matches!(op, Operation::Read) {
+        let mut bytes = vec![0; len as usize];
+        return match open.port.read(&mut bytes) {
+            Ok(n) => {
+                if n != 0 {
+                    ctx.cpu.write_mem(ptr, &bytes[..n])?;
+                }
+                if done != 0 {
+                    ctx.cpu.write_mem(done, &(n as u32).to_le_bytes())?;
+                }
+                Ok(DispatchOutcome::ReturnedR0(1))
+            }
+            Err(WOULD_BLOCK) => retry(ctx),
+            Err(e) => failed(ctx, e),
+        };
     }
     if len == 0 {
         if done != 0 {

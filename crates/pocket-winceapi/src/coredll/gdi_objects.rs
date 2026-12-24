@@ -445,20 +445,24 @@ pub(super) fn create_dib_section(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
     }
     // BITMAPINFOHEADER is 40 bytes.
     let hdr = ctx.cpu.read_mem(pbmi, 40)?;
-    let bi_size = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
-    if bi_size < 40 {
+    use super::gdi_dib_transfer::DibHeader;
+    let Some(DibHeader {
+        size: bi_size,
+        width: bi_width,
+        height: bi_height,
+        bpp: bi_bpp,
+        compression: bi_compression,
+        colors_used: bi_colors_used,
+        planes,
+    }) = DibHeader::parse(&hdr)
+    else {
         return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let bi_width = i32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
-    let bi_height = i32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
-    let bi_bpp = u16::from_le_bytes([hdr[14], hdr[15]]);
-    let bi_compression = u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
-    let bi_colors_used = u32::from_le_bytes([hdr[32], hdr[33], hdr[34], hdr[35]]);
+    };
     // Some CE callers report sizeof(header + fixed RGBQUAD[256]) even
     // for true-colour BI_RGB. Only accept that layout for one plane and
     // no colour table. Keep unknown header sizes and formats invalid.
     let packed_rgb = bi_size == 40 + 256 * 4
-        && hdr[12..14] == 1u16.to_le_bytes()
+        && planes == 1
         && matches!(bi_bpp, 16 | 24 | 32)
         && bi_compression == 0
         && bi_colors_used == 0;

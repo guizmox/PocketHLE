@@ -536,16 +536,7 @@ pub(super) fn paint(ctx: &mut CallCtx<'_>, hwnd: u32) -> Result<DispatchOutcome,
     };
     let position = (c.x, c.y, c.w, c.h);
     let (font, background, selected) = (c.font, c.list_background, c.list_selected);
-    let frame = GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-    };
+    let frame = crate::coredll::capture_callback_frame(ctx)?;
     let DispatchOutcome::ReturnedR0(scratch) = do_alloc(ctx, 60 + 2048)? else {
         return Ok(DispatchOutcome::ReturnedR0(0));
     };

@@ -12,16 +12,7 @@ fn frame(
     Ok(UpDownFrame {
         thread: ctx.kernel.current_thread,
         thunk: ctx.thunk.thunk_va,
-        frame: GuestCallFrame {
-            args: [
-                ctx.arg_u32(0)?,
-                ctx.arg_u32(1)?,
-                ctx.arg_u32(2)?,
-                ctx.arg_u32(3)?,
-            ],
-            sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-            lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-        },
+        frame: crate::coredll::capture_callback_frame(ctx)?,
         hwnd,
         scratch: 0,
         result,

@@ -584,12 +584,12 @@ fn run_game_to_completion(
         }
         let session_error = state
             .session_error
-            .diagnostic(hook.runtime_error.as_deref());
+            .diagnostic(hook.lifecycle.runtime_error.as_deref());
         let diagnostic = pocket_library::session_diagnostic::classify(
             state.stop.user_requested(),
-            hook.started,
+            hook.lifecycle.started,
             code,
-            hook.startup_exit,
+            hook.lifecycle.startup_exit,
             session_error.as_deref(),
             &summary,
             log,
@@ -598,32 +598,7 @@ fn run_game_to_completion(
     }
 }
 
-#[derive(Clone)]
-struct LaunchContext {
-    #[cfg(feature = "unicorn")]
-    config: pocket_library::LauncherConfig,
-    library_root: PathBuf,
-    entry: GameEntry,
-    card_root: PathBuf,
-}
-
-impl LaunchContext {
-    fn parent_game(&self) -> &GameEntry {
-        &self.entry
-    }
-
-    fn child_game(
-        &self,
-        request: &pocket_core::kernel::ProcessLaunch,
-    ) -> Result<GameEntry, String> {
-        pocket_session::launch::child::prepare_game(
-            self.parent_game(),
-            &self.library_root,
-            &self.card_root,
-            request,
-        )
-    }
-}
+type LaunchContext = pocket_session::launch::child::ChildContext<()>;
 
 fn run_process(
     library_root: &std::path::Path,
@@ -635,6 +610,21 @@ fn run_process(
     startup: Option<ProcessStartup>,
     hook: &mut SessionHook,
 ) -> (String, u32) {
+    run_request(
+        process::Request {
+            library_root,
+            game: entry,
+            card_root,
+            guest_path,
+            inherited_ram,
+            handle_context,
+            startup,
+        },
+        hook,
+    )
+}
+
+fn run_request(request: process::Request<'_>, hook: &mut SessionHook) -> (String, u32) {
     let bridge = hook.state.presentation.clone();
     let source = bridge.as_ref().and_then(|p| p.source());
     let enabled = bridge
@@ -643,19 +633,7 @@ fn run_process(
         .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let result = pocket_core::winceapi::gles::with_shared_context_source(source, || {
         pocket_core::winceapi::gles::with_shared_frame_export(enabled, || {
-            process::run(
-                &(),
-                process::Request {
-                    library_root,
-                    game: entry,
-                    card_root,
-                    guest_path,
-                    inherited_ram,
-                    handle_context,
-                    startup,
-                },
-                hook,
-            )
+            process::run(&(), request, hook)
         })
     });
     #[cfg(feature = "unicorn")]
@@ -670,22 +648,18 @@ impl process::Host for SessionHook {
     const UNICORN: bool = cfg!(feature = "unicorn");
 
     fn runtime(&mut self) -> process::Runtime<'_> {
-        process::Runtime {
-            environment: &mut self.ce_environment,
-            stop: &self.stop_all,
-            foreground: &self.foreground,
-            pid: &mut self.pid,
-            started: &mut self.started,
-            error: &mut self.runtime_error,
-            failure: &self.state.session_error,
-            exit: &mut self.startup_exit,
-            launched_child: &mut self.launched_child,
-            #[cfg(feature = "unicorn")]
-            synchronous_launch: Some(&mut self.snapshots.synchronous_launch),
-            #[cfg(not(feature = "unicorn"))]
-            synchronous_launch: None,
-            has_image: self.frames.has_image(),
-        }
+        #[cfg(feature = "unicorn")]
+        let sync = Some(&mut self.snapshots.synchronous_launch);
+        #[cfg(not(feature = "unicorn"))]
+        let sync = None;
+        self.lifecycle.bind(
+            &self.stop_all,
+            &self.foreground,
+            &mut self.pid,
+            &self.state.session_error,
+            sync,
+            self.frames.has_image(),
+        )
     }
 
     fn configure(
@@ -696,13 +670,13 @@ impl process::Host for SessionHook {
         _config: &pocket_library::LauncherConfig,
     ) {
         self.controls.configure(launch);
-        self.launch_context = Some(LaunchContext {
-            #[cfg(feature = "unicorn")]
-            config: _config.clone(),
-            entry: request.game.clone(),
-            library_root: request.library_root.to_path_buf(),
-            card_root: request.card_root.to_path_buf(),
-        });
+        self.launch_context = Some(LaunchContext::new(
+            (),
+            request.library_root,
+            request.game,
+            request.card_root,
+            _config,
+        ));
     }
 
     fn managed(&mut self, exe: &std::path::Path, launch: &NativeLaunch<'_>) -> (Self::Output, u32) {
@@ -805,11 +779,7 @@ fn run_compact_framework(
     launch: &NativeLaunch<'_>,
     hook: &mut SessionHook,
 ) -> (String, u32) {
-    #[cfg(feature = "unicorn")]
-    let restore = hook.snapshots.managed_restore.take();
-    #[cfg(not(feature = "unicorn"))]
-    let restore = None;
-    let options = launch.managed_options(restore);
+    let options = launch.managed_options_for_host(hook);
     hook.controls.set_size(options.size);
     let rx = hook.take_input_receiver();
     let stop_all = Arc::clone(&hook.stop_all);
@@ -867,8 +837,8 @@ fn run_compact_framework(
     }
     // Cold restore reuses the JNI session's original input channel.
     hook.input_rx = Arc::new(Mutex::new(rx));
-    hook.started = presented;
-    pocket_session::launch::managed_outcome(result, &mut hook.runtime_error)
+    hook.lifecycle.started = presented;
+    pocket_session::launch::managed_outcome(result, &mut hook.lifecycle.runtime_error)
 }
 
 pub(crate) fn push_frame(state: &Arc<SessionState>, frame: FrameSnapshot) {
@@ -909,16 +879,12 @@ struct SessionHook {
     pid: u32,
     children: Vec<ChildJob<(String, u32)>>,
     launch_context: Option<LaunchContext>,
-    ce_environment: Option<pocket_session::ce::Environment>,
     controls: SessionInput,
     frames: FrameHistory,
     input_disconnected: bool,
     last_shared: Option<bool>,
     scratch: Vec<u8>,
-    started: bool,
-    startup_exit: pocket_library::session_diagnostic::ExitPhase,
-    launched_child: bool,
-    runtime_error: Option<String>,
+    lifecycle: process::Lifecycle,
 }
 
 fn snapshot_failure(restore: bool, error: String) -> String {
@@ -936,12 +902,7 @@ impl pocket_session::launch::child::ChildHost for SessionHook {
         &self,
         request: &pocket_core::kernel::ProcessLaunch,
     ) -> Result<(LaunchContext, GameEntry), String> {
-        let context = self
-            .launch_context
-            .as_ref()
-            .ok_or("missing runner context")?;
-        let game = context.child_game(request)?;
-        Ok((context.clone(), game))
+        LaunchContext::prepare(self.launch_context.as_ref(), request)
     }
 
     fn new_child_hook(&self) -> Self {
@@ -953,16 +914,7 @@ impl pocket_session::launch::child::ChildHost for SessionHook {
         context: LaunchContext,
         child: pocket_session::launch::child::ChildProcess,
     ) -> (String, u32) {
-        run_process(
-            &context.library_root,
-            &child.game,
-            &context.card_root,
-            Some(&child.guest),
-            child.ram,
-            Some(child.handles),
-            child.startup,
-            self,
-        )
+        context.run(child, |request| run_request(request, self))
     }
 
     fn track_child(&mut self, job: ChildJob<(String, u32)>) {
@@ -992,7 +944,7 @@ impl SessionHook {
         };
         FramePoll {
             history: &mut self.frames,
-            runtime_error: &mut self.runtime_error,
+            runtime_error: &mut self.lifecycle.runtime_error,
             foreground: &self.foreground,
             pid: self.pid,
             stop_requested,
@@ -1096,7 +1048,7 @@ impl SessionHook {
         hook.input_rx = Arc::clone(&self.input_rx);
         hook.stop_all = Arc::clone(&self.stop_all);
         hook.foreground = Arc::clone(&self.foreground);
-        hook.ce_environment = self.ce_environment.clone();
+        hook.lifecycle = self.lifecycle.child();
         hook
     }
     fn take_input_receiver(&mut self) -> Receiver<InputCommand> {
@@ -1123,16 +1075,12 @@ impl SessionHook {
             pid: 1,
             children: Vec::new(),
             launch_context: None,
-            ce_environment: None,
             controls: SessionInput::default(),
             frames: FrameHistory::default(),
             input_disconnected: false,
             last_shared: None,
             scratch: Vec::new(),
-            started: false,
-            startup_exit: pocket_library::session_diagnostic::ExitPhase::Normal,
-            launched_child: false,
-            runtime_error: None,
+            lifecycle: process::Lifecycle::default(),
         }
     }
 }
@@ -1231,13 +1179,16 @@ impl FrameHook for SessionHook {
                 .input(&mut ce_input, &self.foreground)
                 .and_then(|_| environment.drain(self.pid, kernel, &self.foreground))
             {
-                return presentation::fail(kernel, &mut self.runtime_error, error.to_string());
+                return presentation::fail(
+                    kernel,
+                    &mut self.lifecycle.runtime_error,
+                    error.to_string(),
+                );
             }
         }
         #[cfg(feature = "unicorn")]
-        if self.foreground.load(Ordering::Acquire) == self.pid {
-            self.snapshots.request(self.pid, kernel);
-        }
+        self.snapshots
+            .request_if_foreground(self.pid, kernel, &self.foreground);
         stop_requested |= self.input_disconnected;
         if stop_requested {
             self.stop_all.store(true, Ordering::Release);
@@ -1254,30 +1205,28 @@ impl FrameHook for SessionHook {
             }
         }
         if let Some(environment) = &ce_environment {
-            let result = environment.publish(self.pid, kernel, &self.foreground, |frame| {
-                push_frame(
-                    &self.state,
-                    FrameSnapshot {
-                        presentation_stats: frame.stats,
-                        width: frame.logical[0],
-                        height: frame.logical[1],
-                        texture_width: frame.image[0],
-                        texture_height: frame.image[1],
-                        rgba: frame.rgba,
-                        rgb565: false,
-                        shared: None,
-                        backlight: 11, // Composed RGBA already includes device brightness.
-                    },
-                );
-                Ok(())
-            });
-            if let Err(error) = result {
-                return presentation::fail(kernel, &mut self.runtime_error, error.to_string());
-            }
-            return presentation::next_action(
+            return environment.present_frame(
+                self.pid,
                 kernel,
+                &self.foreground,
                 stop_requested,
-                self.foreground.load(Ordering::Acquire) == self.pid,
+                &mut self.lifecycle.runtime_error,
+                |frame| {
+                    push_frame(
+                        &self.state,
+                        FrameSnapshot {
+                            presentation_stats: frame.stats,
+                            width: frame.logical[0],
+                            height: frame.logical[1],
+                            texture_width: frame.image[0],
+                            texture_height: frame.image[1],
+                            rgba: frame.rgba,
+                            rgb565: false,
+                            shared: None,
+                            backlight: 11, // Composed RGBA already includes device brightness.
+                        },
+                    );
+                },
             );
         }
         self.publish_native(kernel, stop_requested)
@@ -1340,25 +1289,26 @@ mod child_card_tests {
         std::fs::write(flash2.join("worker.exe"), b"worker").unwrap();
         entry.settings.storage_card_dir = Some("cards/sd-card".into());
         assert_eq!(entry.gizmondo_storage_card_root(&root), card);
-        test(LaunchContext {
-            #[cfg(feature = "unicorn")]
-            config: Default::default(),
-            library_root: root.clone(),
-            entry,
-            card_root: card,
-        });
+        test(LaunchContext::new(
+            (),
+            &root,
+            &entry,
+            &card,
+            &Default::default(),
+        ));
         std::fs::remove_dir_all(root).unwrap();
     }
 
     include!("../../tests/child_card.rs");
     #[test]
     fn missing_explicit_card_reports_error_before_guest_execution() {
-        with_shell_and_card(|mut context| {
-            context.entry.settings.storage_card_dir = Some("cards/missing".into());
+        with_shell_and_card(|context| {
+            let mut entry = context.parent_game().clone();
+            entry.settings.storage_card_dir = Some("cards/missing".into());
             let (_, rx) = channel();
             let summary = run_game_to_completion(
                 &context.library_root,
-                &context.entry,
+                &entry,
                 &Arc::new(SessionState::new()),
                 rx,
             );

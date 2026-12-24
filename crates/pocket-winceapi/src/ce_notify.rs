@@ -271,16 +271,7 @@ pub(crate) fn begin_window_call(
     proc: u32,
     message: [u32; 4],
 ) -> Result<DispatchOutcome, KernelError> {
-    let frame = GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-    };
+    let frame = crate::coredll::capture_callback_frame(ctx)?;
     for (reg, value) in [ArmReg::R0, ArmReg::R1, ArmReg::R2, ArmReg::R3]
         .into_iter()
         .zip(message)

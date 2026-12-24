@@ -320,3 +320,155 @@ mod tests {
         assert_eq!(fs::read(root.join("AnyApp.pak")).unwrap(), b"existing");
     }
 }
+
+/// Library imports retain the manifest layout. A direct run also exposes
+/// flat aliases to guests that open data relative to the mounted root.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LegacyLayout {
+    Library,
+    DirectRun,
+}
+
+fn legacy_source<'a>(
+    files: &'a [CabFile],
+    source: &str,
+    layout: LegacyLayout,
+) -> Option<&'a CabFile> {
+    let id = source.rsplit('.').next()?;
+    let find = |trim: bool| {
+        files.iter().find(|file| {
+            let suffix = file.short_name.rsplit('.').next().unwrap_or_default();
+            if trim {
+                suffix
+                    .trim_start_matches('0')
+                    .eq_ignore_ascii_case(id.trim_start_matches('0'))
+            } else {
+                suffix.eq_ignore_ascii_case(id)
+            }
+        })
+    };
+    // Exact IDs always beat a zero-padded match, even later in the archive.
+    find(false).or_else(|| {
+        if layout == LegacyLayout::DirectRun {
+            find(true)
+        } else {
+            None
+        }
+    })
+}
+
+fn legacy_destination(
+    root: &Path,
+    dir: &str,
+    destination: &str,
+    layout: LegacyLayout,
+) -> Option<std::path::PathBuf> {
+    let relative = if destination
+        .get(..dir.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(dir))
+    {
+        &destination[dir.len()..]
+    } else {
+        destination
+    };
+    let expanded;
+    let relative = if layout == LegacyLayout::DirectRun {
+        expanded = relative.replace("%CE14%", "").replace("%CE8%", "");
+        expanded.as_str()
+    } else {
+        relative
+    };
+    let relative = relative.trim_start_matches(['\\', '/']);
+    if relative.is_empty() {
+        return None;
+    }
+    match layout {
+        LegacyLayout::DirectRun => (!relative.contains(".."))
+            .then(|| root.join(relative.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR))),
+        LegacyLayout::Library => relative
+            .split(['\\', '/'])
+            .filter(|p| !p.is_empty())
+            .try_fold(root.to_path_buf(), |path, part| {
+                (part != "..").then(|| path.join(part))
+            }),
+    }
+}
+
+pub fn install_legacy(
+    root: &Path,
+    files: &[CabFile],
+    header: Option<&pocket_cab::WinCeInstallHeader>,
+    layout: LegacyLayout,
+) -> Result<(), pocket_cab::CabError> {
+    let Some(header) = header else { return Ok(()) };
+    let dir = header.install_dir.as_deref().unwrap_or("");
+    for entry in &header.files {
+        let Some(src) = legacy_source(files, &entry.source, layout) else {
+            continue;
+        };
+        let Some(dest) = legacy_destination(root, dir, &entry.destination, layout) else {
+            continue;
+        };
+        if dest != src.extracted_path {
+            pocket_cab::copy_install_file(root, &src.extracted_path, &dest)?;
+        }
+        if layout == LegacyLayout::DirectRun {
+            if let Some(name) = dest.file_name() {
+                let alias = root.join(name);
+                if alias != dest && alias != src.extracted_path {
+                    pocket_cab::copy_install_file(root, &src.extracted_path, &alias)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod legacy_layout_tests {
+    use super::*;
+
+    #[test]
+    fn exact_source_beats_padded_fallback_only_direct_runs_accept() {
+        let file = |name: &str| CabFile {
+            short_name: name.into(),
+            extracted_path: name.into(),
+            size: 0,
+        };
+        let files = [file("a.1"), file("b.001")];
+        for layout in [LegacyLayout::DirectRun, LegacyLayout::Library] {
+            assert_eq!(
+                legacy_source(&files, "z.001", layout).unwrap().short_name,
+                "b.001"
+            );
+        }
+        assert_eq!(
+            legacy_source(&files, "z.01", LegacyLayout::DirectRun)
+                .unwrap()
+                .short_name,
+            "a.1"
+        );
+        assert!(legacy_source(&files, "z.01", LegacyLayout::Library).is_none());
+    }
+    #[test]
+    fn legacy_paths_keep_launcher_specific_aliases_and_parent_rules() {
+        let root = Path::new("root");
+        for layout in [LegacyLayout::Library, LegacyLayout::DirectRun] {
+            assert!(legacy_destination(root, "Game", r"GAME\..\bad", layout).is_none());
+            assert_eq!(
+                legacy_destination(root, "Game", r"game\bin/a", layout),
+                Some(root.join("bin").join("a"))
+            );
+        }
+        assert_eq!(
+            legacy_destination(root, "", r"%CE14%\a", LegacyLayout::DirectRun),
+            Some(root.join("a"))
+        );
+        assert_eq!(
+            legacy_destination(root, "", r"%CE14%\a", LegacyLayout::Library),
+            Some(root.join("%CE14%").join("a"))
+        );
+        assert!(legacy_destination(root, "", "a..b", LegacyLayout::DirectRun).is_none());
+        assert!(legacy_destination(root, "", "a..b", LegacyLayout::Library).is_some());
+    }
+}

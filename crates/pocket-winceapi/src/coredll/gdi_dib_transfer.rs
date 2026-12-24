@@ -5,6 +5,53 @@ use crate::{guest_memory::access, CallCtx};
 use pocket_cpu::Prot;
 use pocket_kernel::{gdi::Bitmap, DispatchOutcome, KernelError};
 
+// Only the common BITMAPINFOHEADER prefix belongs here. Section creation,
+// blitting and scan-line transfers accept different formats and header sizes.
+pub(super) struct DibHeader {
+    pub size: u32,
+    pub width: i32,
+    pub height: i32,
+    pub planes: u16,
+    pub bpp: u16,
+    pub compression: u32,
+    pub colors_used: u32,
+}
+impl DibHeader {
+    pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
+        let hdr = bytes.first_chunk::<40>()?;
+        let word = |i: usize| u32::from_le_bytes([hdr[i], hdr[i + 1], hdr[i + 2], hdr[i + 3]]);
+        let size = word(0);
+        if size < 40 {
+            return None;
+        }
+        Some(Self {
+            size,
+            width: word(4) as i32,
+            height: word(8) as i32,
+            planes: u16::from_le_bytes([hdr[12], hdr[13]]),
+            bpp: u16::from_le_bytes([hdr[14], hdr[15]]),
+            compression: word(16),
+            colors_used: word(32),
+        })
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    #[test]
+    fn extended_headers_keep_top_down_height_and_palette_length() {
+        let mut raw = [0u8; 40];
+        assert!(DibHeader::parse(&raw).is_none());
+        raw[0] = 108;
+        raw[8..12].copy_from_slice(&(-37i32).to_le_bytes());
+        raw[32..36].copy_from_slice(&256u32.to_le_bytes());
+        assert!(DibHeader::parse(&raw[..39]).is_none());
+        let h = DibHeader::parse(&raw).unwrap();
+        assert_eq!((h.size, h.height, h.colors_used), (108, -37, 256));
+    }
+}
+
 pub(super) fn set(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     transfer(ctx, true)
 }
@@ -49,21 +96,23 @@ fn transfer(ctx: &mut CallCtx<'_>, upload: bool) -> Result<DispatchOutcome, Kern
         return fail();
     }
     let mut hdr = ctx.cpu.read_mem(info, 40)?;
-    let word = |i: usize| u32::from_le_bytes(hdr[i..i + 4].try_into().unwrap());
-    if word(0) != 40 {
+    let Some(info_header) = DibHeader::parse(&hdr) else {
+        return fail();
+    };
+    if info_header.size != 40 {
         return fail();
     }
-    let mut bpp = u16::from_le_bytes([hdr[14], hdr[15]]);
+    let mut bpp = info_header.bpp;
     let query = !upload && bits == 0 && bpp == 0;
     let (bottom_up, compression) = if query {
         bpp = 16;
         (true, 0)
     } else {
-        let height = word(8) as i32;
-        if word(4) != w || height.unsigned_abs() != h || hdr[12..14] != [1, 0] {
+        let height = info_header.height;
+        if info_header.width != w as i32 || height.unsigned_abs() != h || info_header.planes != 1 {
             return fail();
         }
-        (height > 0, word(16))
+        (height > 0, info_header.compression)
     };
     let rgb555 = match (bpp, compression) {
         (16, 0) => true,

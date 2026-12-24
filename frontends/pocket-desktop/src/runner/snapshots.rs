@@ -1,6 +1,6 @@
 //! Desktop adapters for the shared session engine. No checkpoint codec lives here.
 use super::*;
-use pocket_session::snapshot::{self, Child, Host, ProcessSnapshots};
+use pocket_session::snapshot::{Child, Host, ProcessSnapshots};
 
 impl Host for RunHook {
     fn snapshots(&mut self) -> &mut ProcessSnapshots {
@@ -19,12 +19,7 @@ impl Host for RunHook {
     fn launch_context(&self) -> Option<pocket_session::LaunchContext> {
         self.launch_context
             .as_ref()
-            .map(|context| pocket_session::LaunchContext {
-                config: context.config.clone(),
-                library: context.library_root.clone(),
-                game: context.game.clone(),
-                card: context.card_root.clone(),
-            })
+            .map(LaunchContext::snapshot_context)
     }
     fn spawn(&mut self, child: Child) -> Result<(), String> {
         let runner = self
@@ -33,25 +28,10 @@ impl Host for RunHook {
             .ok_or("missing desktop launch context")?
             .runner
             .clone();
-        let mut hook = self.child_hook();
-        hook.snapshots.restore = child.snapshot;
-        hook.snapshots.restore_group = child.restore_group;
-        let startup = child
-            .command_line
-            .map(|command_line| ProcessStartup::new(child.table.clone(), command_line, None));
-        let job = snapshot::spawn_job(child.table, child.parent, self.control(), move || {
-            runner.run_process(
-                &child.context.library,
-                &child.game,
-                &child.context.card,
-                Some(&child.guest),
-                child.ram,
-                child.handles,
-                startup,
-                &mut hook,
-            )
-        })
-        .map_err(|error| error.to_string())?;
+        let hook = self.child_hook();
+        let job = child.spawn(hook, self.control(), move |request, hook| {
+            runner.run_request(request, hook)
+        })?;
         self.children.push(job);
         Ok(())
     }
@@ -62,7 +42,7 @@ impl Host for RunHook {
         self.reset_process();
     }
     fn fail(&mut self, error: String) {
-        self.runtime_error = Some(error.clone());
+        self.lifecycle.runtime_error = Some(error.clone());
         self.control().fail(error);
     }
 }

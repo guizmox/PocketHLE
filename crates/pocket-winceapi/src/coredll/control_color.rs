@@ -84,16 +84,7 @@ pub(super) fn paint(
     if proc == 0 {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let frame = GuestCallFrame {
-        args: [
-            ctx.arg_u32(0)?,
-            ctx.arg_u32(1)?,
-            ctx.arg_u32(2)?,
-            ctx.arg_u32(3)?,
-        ],
-        sp: ctx.cpu.read_reg(ArmReg::Sp)?,
-        lr: ctx.cpu.read_reg(ArmReg::Lr)?,
-    };
+    let frame = crate::coredll::capture_callback_frame(ctx)?;
     let dc = ctx.kernel.gdi.create_memory_dc();
     ctx.kernel.gdi.dc_mut(dc).unwrap().selected_font = font;
     ctx.kernel.gdi.control_color_frames.push(ControlColorFrame {

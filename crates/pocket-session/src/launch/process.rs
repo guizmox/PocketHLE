@@ -29,6 +29,78 @@ pub struct Request<'a> {
     pub startup: Option<ProcessStartup>,
 }
 
+/// Process-local state. Child processes inherit the CE environment only,
+/// never a parent's result, error or launch history.
+pub struct Lifecycle {
+    pub ce_environment: Option<Environment>,
+    pub started: bool,
+    pub startup_exit: ExitPhase,
+    pub runtime_error: Option<String>,
+    launched_child: bool,
+}
+impl Default for Lifecycle {
+    fn default() -> Self {
+        Self {
+            ce_environment: None,
+            started: false,
+            startup_exit: ExitPhase::Normal,
+            runtime_error: None,
+            launched_child: false,
+        }
+    }
+}
+impl Lifecycle {
+    pub fn child(&self) -> Self {
+        Self {
+            ce_environment: self.ce_environment.clone(),
+            ..Self::default()
+        }
+    }
+    pub fn bind<'a>(
+        &'a mut self,
+        stop: &'a AtomicBool,
+        foreground: &'a Arc<AtomicU32>,
+        pid: &'a mut u32,
+        failure: &'a SessionFailure,
+        synchronous_launch: Option<&'a mut bool>,
+        has_image: bool,
+    ) -> Runtime<'a> {
+        Runtime {
+            environment: &mut self.ce_environment,
+            stop,
+            foreground,
+            pid,
+            started: &mut self.started,
+            error: &mut self.runtime_error,
+            failure,
+            exit: &mut self.startup_exit,
+            launched_child: &mut self.launched_child,
+            synchronous_launch,
+            has_image,
+        }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    #[test]
+    fn child_starts_without_parent_diagnostics() {
+        let parent = Lifecycle {
+            started: true,
+            startup_exit: ExitPhase::BriefDisplay,
+            runtime_error: Some("parent".into()),
+            launched_child: true,
+            ..Lifecycle::default()
+        };
+        let child = parent.child();
+        assert!(!child.started && !child.launched_child);
+        assert!(child.runtime_error.is_none());
+        assert!(matches!(child.startup_exit, ExitPhase::Normal));
+        assert_eq!(parent.runtime_error.as_deref(), Some("parent"));
+    }
+}
+
 /// Borrow fields for one phase only. The emulator needs the whole hook during execution.
 pub struct Runtime<'a> {
     pub environment: &'a mut Option<Environment>,

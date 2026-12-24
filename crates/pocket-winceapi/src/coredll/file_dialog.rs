@@ -410,7 +410,7 @@ fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, Kernel
     let state = FileDialog {
         thread: ctx.kernel.current_thread,
         thunk: ctx.thunk.thunk_va,
-        frame: capture_modal_frame(ctx)?,
+        frame: capture_callback_frame(ctx)?,
         ofn,
         hwnd,
         previous_active: ctx.kernel.active_window,
@@ -563,13 +563,13 @@ fn finish(
 ) -> Result<DispatchOutcome, KernelError> {
     crate::shell_keyboard::sip_show(ctx, false);
     ctx.kernel.gdi.image_lists.remove(&state.image_list);
-    discard_window_metadata(ctx, &state.hwnd)?;
-    ctx.kernel.active_window = state.previous_active;
-    ctx.kernel.controls.focus = state.previous_focus;
-    restore_modal_frame(ctx, state.frame)?;
-    queue_visible_window_paints(ctx.kernel, state.previous_active);
-    repaint_controls(ctx);
-    ctx.kernel.framebuffer.mark_dirty();
+    finish_modal_window(
+        ctx,
+        state.hwnd,
+        state.previous_active,
+        state.previous_focus,
+        state.frame,
+    )?;
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError> {
@@ -596,11 +596,7 @@ fn run(ctx: &mut CallCtx<'_>, save: bool) -> Result<DispatchOutcome, KernelError
         let (_, msg, wp, lp) = ctx.kernel.posted_messages.remove(index).unwrap();
         control_message(ctx, state.edit, msg, wp, lp)?;
     }
-    while let Some(event) = take_pending_input(ctx) {
-        update_key_state(ctx, event);
-        if crate::shell_keyboard::input(ctx, event) {
-            continue;
-        }
+    while let Some(event) = next_modal_input(ctx) {
         if let InputEvent::PointerDown { x, y } = event {
             if i32::from(y) >= ctx.kernel.framebuffer.height as i32 - 26
                 && u32::from(x) >= ctx.kernel.framebuffer.width - 26

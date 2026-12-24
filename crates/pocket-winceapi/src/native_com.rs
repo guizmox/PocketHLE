@@ -17,6 +17,50 @@ const UNEXPECTED: u32 = 0x8000ffff;
 const CLASS: u32 = 0x80040154;
 pub(crate) const UNWIND: &str = "__PocketHLE_COM_ReleaseScopes";
 const FACTORY: [u8; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+pub(crate) const IID_UNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+
+// QueryInterface clears a writable output even when the IID is invalid.
+// Each object still owns its reference count and publication order.
+pub(crate) fn query_arguments(
+    ctx: &mut CallCtx<'_>,
+) -> Result<Option<(u32, Vec<u8>)>, KernelError> {
+    let iid = ctx.arg_u32(1)?;
+    let out = ctx.arg_u32(2)?;
+    if !access(ctx, out, 4, Prot::WRITE)? {
+        return Ok(None);
+    }
+    ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
+    if !access(ctx, iid, 16, Prot::READ)? {
+        return Ok(None);
+    }
+    Ok(Some((out, ctx.cpu.read_mem(iid, 16)?)))
+}
+
+// Guest-owned objects store [vtable, owner, interface index] at each head.
+// Validate the owner allocation before inspecting its type tag.
+pub(crate) fn interface_owner(
+    ctx: &mut CallCtx<'_>,
+    this: u32,
+    heads: &[u32],
+    bytes: u32,
+    magic: u32,
+) -> Result<Option<(u32, usize)>, KernelError> {
+    if !access(ctx, this, 12, Prot::READ)? {
+        return Ok(None);
+    }
+    let root = ctx.cpu.read_u32_le(this + 4)?;
+    let kind = ctx.cpu.read_u32_le(this + 8)? as usize;
+    if kind >= heads.len()
+        || root.checked_add(heads[kind]) != Some(this)
+        || ctx.kernel.heap.msize(root) != Some(bytes)
+        || !access(ctx, root, bytes, Prot::READ | Prot::WRITE)?
+        || ctx.cpu.read_u32_le(root)? != magic
+    {
+        return Ok(None);
+    }
+    Ok(Some((root, kind)))
+}
+
 fn ret(v: u32) -> Result<DispatchOutcome, KernelError> {
     Ok(DispatchOutcome::ReturnedR0(v))
 }

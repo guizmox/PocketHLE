@@ -49,6 +49,43 @@ pub trait Host {
     fn fail(&mut self, error: String);
 }
 
+impl Child {
+    /// Install restore data before moving the hook to its worker. Rebuild the
+    /// startup handshake only for children with a saved command line.
+    pub fn spawn<H, T>(
+        self,
+        mut hook: H,
+        control: Control,
+        run: impl FnOnce(crate::launch::process::Request<'_>, &mut H) -> (T, u32) + Send + 'static,
+    ) -> Result<pocket_core::child_jobs::ChildJob<(T, u32)>, String>
+    where
+        H: Host + Send + 'static,
+        T: Send + 'static,
+    {
+        let snapshots = hook.snapshots();
+        snapshots.restore = self.snapshot;
+        snapshots.restore_group = self.restore_group;
+        let startup = self
+            .command_line
+            .map(|line| crate::launch::ProcessStartup::new(self.table.clone(), line, None));
+        spawn_job(self.table, self.parent, control, move || {
+            run(
+                crate::launch::process::Request {
+                    library_root: &self.context.library,
+                    game: &self.game,
+                    card_root: &self.context.card,
+                    guest_path: Some(&self.guest),
+                    inherited_ram: self.ram,
+                    handle_context: self.handles,
+                    startup,
+                },
+                &mut hook,
+            )
+        })
+        .map_err(|error| error.to_string())
+    }
+}
+
 pub fn spawn_job<T: Send + 'static>(
     table: HandleTable,
     parent: u32,
