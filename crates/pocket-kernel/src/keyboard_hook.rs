@@ -58,12 +58,26 @@ impl DesktopInput {
     }
 
     pub fn register(&self, pid: u32) -> bool {
-        let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if queue.owner.is_some() {
-            return false;
+        self.claim(pid, None)
+    }
+
+    /// A fresh install is exclusive, even for the current PID. Only the
+    /// already bound view may renew its own slot without dropping queued keys.
+    fn claim(&self, pid: u32, previous: Option<&(u32, Self)>) -> bool {
+        let renew =
+            previous.is_some_and(|(old_pid, old)| *old_pid == pid && Arc::ptr_eq(&old.0, &self.0));
+        if let Some((old_pid, old)) = previous.filter(|_| !renew) {
+            // Release before locking the destination. Never hold two desktop locks.
+            old.remove(*old_pid);
         }
-        queue.owner = Some(pid);
-        true
+        let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match queue.owner {
+            Some(owner) => renew && owner == pid,
+            None => {
+                queue.owner = Some(pid);
+                true
+            }
+        }
     }
 
     pub fn remove(&self, pid: u32) {
@@ -124,7 +138,7 @@ impl DesktopInput {
 /// An in-flight callback can finish after the hook has been removed.
 impl crate::window_aux::WindowAux {
     pub fn bind_keyboard(&mut self, pid: u32, desktop: DesktopInput) {
-        if self.keyboard_hook.is_some() && !desktop.register(pid) {
+        if self.keyboard_hook.is_some() && !desktop.claim(pid, self.desktop_input.as_ref()) {
             self.keyboard_hook = None;
         }
         self.desktop_input = Some((pid, desktop));
@@ -223,4 +237,83 @@ fn desktop_hook_ownership_survives_competing_threads_and_releases_the_slot() {
     }
     assert!(a.take_keyboard_return(3, 77, 123).is_some());
     assert!(!a.keyboard_callback_active());
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+    use crate::window_aux::WindowAux;
+
+    const HOOK: Registration = Registration {
+        thread: 3,
+        callback: 0x1000,
+    };
+
+    fn installed(pid: u32, desktop: &DesktopInput) -> WindowAux {
+        let mut view = WindowAux::default();
+        view.bind_keyboard(pid, desktop.clone());
+        assert!(view.install_keyboard_hook(HOOK));
+        view
+    }
+
+    #[test]
+    fn rebinding_preserves_the_pending_key_and_exclusive_registration() {
+        let desktop = DesktopInput::default();
+        let mut view = installed(1, &desktop);
+        let reply = desktop
+            .request(65, true, Instant::now() + Duration::from_secs(10))
+            .unwrap();
+        view.bind_keyboard(1, desktop.clone());
+        assert!(!view.install_keyboard_hook(HOOK));
+        assert!(!desktop.register(1));
+        assert!(!desktop.register(2));
+        let (address, key) = view.take_keyboard_request(HOOK.thread).unwrap();
+        assert_eq!((address, key.vk), (HOOK.callback, 65));
+        key.result.send(true).unwrap();
+        assert_eq!(reply.try_recv(), Ok(true));
+        assert!(view.remove_keyboard_hook());
+        assert!(desktop.register(2));
+    }
+
+    #[test]
+    fn reacquires_a_released_lease_without_stealing_another_process_slot() {
+        let desktop = DesktopInput::default();
+        let mut view = installed(1, &desktop);
+        desktop.remove(1);
+        view.bind_keyboard(1, desktop.clone());
+        assert!(!desktop.register(2));
+        desktop.remove(1);
+        assert!(desktop.register(2));
+        view.bind_keyboard(1, desktop.clone());
+        assert!(!view.remove_keyboard_hook());
+        assert!(!desktop.register(1));
+    }
+
+    #[test]
+    fn changing_pid_or_desktop_releases_the_old_slot() {
+        let old = DesktopInput::default();
+        let new = DesktopInput::default();
+        let mut view = installed(1, &old);
+        view.bind_keyboard(2, old.clone());
+        let _reply = old.request(42, false, Instant::now()).unwrap();
+        assert!(old.take(1).is_none());
+        assert_eq!(view.take_keyboard_request(HOOK.thread).unwrap().1.vk, 42);
+        view.bind_keyboard(2, new.clone());
+        assert!(old.register(3));
+        assert!(!new.register(3));
+        assert!(view.remove_keyboard_hook());
+        assert!(new.register(3));
+    }
+
+    #[test]
+    fn occupied_destination_never_adopts_an_unrelated_hook_with_the_same_pid() {
+        let old = DesktopInput::default();
+        let busy = DesktopInput::default();
+        let mut view = installed(1, &old);
+        assert!(busy.register(1));
+        view.bind_keyboard(1, busy.clone());
+        assert!(!view.remove_keyboard_hook());
+        assert!(old.register(2));
+        assert!(!busy.register(2));
+    }
 }
