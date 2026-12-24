@@ -454,6 +454,13 @@ impl Texture {
             self.sampling_size().1,
             self.rgba_level(self.base_level).unwrap().into_owned(),
         )];
+        Self::complete_mip_chain(&mut levels);
+        levels
+    }
+
+    /// Append missing RGBA8 levels without replacing explicitly supplied images.
+    /// A one-pixel axis repeats its edge texel. Round once after all four samples.
+    pub(crate) fn complete_mip_chain(levels: &mut Vec<(u32, u32, Vec<u8>)>) {
         while levels.last().is_some_and(|(w, h, _)| *w > 1 || *h > 1) {
             let (w, h, src) = levels.last().unwrap();
             let (nw, nh) = ((*w / 2).max(1), (*h / 2).max(1));
@@ -475,7 +482,6 @@ impl Texture {
             }
             levels.push((nw, nh, dst));
         }
-        levels
     }
 
     pub fn set_level(&mut self, level: u32, width: u32, height: u32, rgba: Vec<u8>) {
@@ -2110,5 +2116,19 @@ mod dxt5_tests {
             compressed_image_size(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 8, 4),
             Some(32)
         );
+    }
+}
+
+#[cfg(test)]
+mod mip_chain_tests {
+    use super::Texture;
+    #[test]
+    fn generation_starts_at_last_explicit_level_and_rounds_once() {
+        let mut levels = vec![(2, 4, vec![255; 32]), (1, 2, vec![0, 1, 2, 3, 1, 2, 3, 4])];
+        Texture::complete_mip_chain(&mut levels);
+        assert_eq!(levels[2], (1, 1, vec![1, 2, 3, 4]));
+        Texture::complete_mip_chain(&mut levels);
+        assert_eq!(levels.len(), 3);
+        assert_eq!(levels[0].2, vec![255; 32]);
     }
 }

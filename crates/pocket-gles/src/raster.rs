@@ -19,6 +19,7 @@
 
 mod combine;
 pub(crate) mod smooth;
+pub(crate) mod topology;
 pub use combine::Combine;
 
 /// How many texture stages a draw can cascade through.
@@ -2960,41 +2961,7 @@ pub fn clip_user_primitives(
             out.extend([v[0], v[i], v[i + 1]]);
         }
     };
-    match mode {
-        GL_LINES => {
-            for v in vertices.chunks_exact(2) {
-                primitive(v.to_vec());
-            }
-        }
-        GL_LINE_STRIP | GL_LINE_LOOP => {
-            for v in vertices.windows(2) {
-                primitive(v.to_vec());
-            }
-            if mode == GL_LINE_LOOP && vertices.len() > 1 {
-                primitive(vec![*vertices.last().unwrap(), vertices[0]]);
-            }
-        }
-        GL_TRIANGLES => {
-            for v in vertices.chunks_exact(3) {
-                primitive(v.to_vec());
-            }
-        }
-        GL_TRIANGLE_STRIP => {
-            for i in 2..vertices.len() {
-                primitive(if i % 2 == 0 {
-                    vec![vertices[i - 2], vertices[i - 1], vertices[i]]
-                } else {
-                    vec![vertices[i - 1], vertices[i - 2], vertices[i]]
-                });
-            }
-        }
-        GL_TRIANGLE_FAN => {
-            for i in 2..vertices.len() {
-                primitive(vec![vertices[0], vertices[i - 1], vertices[i]]);
-            }
-        }
-        _ => {}
-    }
+    topology::visit(mode, vertices, |v| primitive(v.to_vec()));
     (
         if matches!(mode, GL_LINES | GL_LINE_STRIP | GL_LINE_LOOP) {
             GL_LINES

@@ -2,6 +2,8 @@
 
 mod arrays;
 mod builder;
+mod fields;
+pub(crate) mod numeric;
 pub(crate) use arrays::ArrayOperation;
 mod collections;
 mod exceptions;
@@ -293,6 +295,13 @@ pub struct Machine {
     locals: Vec<[Value; 256]>,
     arguments: Vec<Vec<Value>>,
     trace: bool,
+}
+
+struct PreparedCall {
+    target: u32,
+    operands: Vec<Value>,
+    object: Option<Value>,
+    requires_result: bool,
 }
 
 impl Machine {
@@ -755,6 +764,83 @@ impl Machine {
         }
         result
     }
+    // A value constructor completes on the stack without an invocation.
+    fn prepare_call<'image>(
+        &mut self,
+        environment: &mut impl Environment<'image>,
+        instruction: Instruction,
+        target: u32,
+        stack: &mut Vec<Value>,
+    ) -> Result<Option<PreparedCall>, Fault> {
+        let method = environment
+            .signature(target)
+            .ok_or(Fault::MissingMethod(target))?;
+        let constructor = matches!(instruction, Instruction::NewObject(_));
+        if constructor && (!method.instance || method.returns_value) {
+            return Err(Fault::InvalidSignature);
+        }
+        let count = method
+            .parameters
+            .checked_add(usize::from(method.instance && !constructor))
+            .ok_or(Fault::InvalidSignature)?;
+        let start = stack.len().checked_sub(count).ok_or(Fault::Stack)?;
+        let mut operands = stack.split_off(start);
+        if let Instruction::ConstrainedCall(ty, _) = instruction {
+            if !method.instance
+                || !operands
+                    .first()
+                    .and_then(|v| self.read_address(*v))
+                    .is_some_and(|value| environment.constrained_type(ty, target, value))
+            {
+                return Err(Fault::UnsupportedCall(target));
+            }
+        }
+        if constructor {
+            if let Some(value) = environment.construct_value(target, &operands) {
+                stack.push(value);
+                return Ok(None);
+            }
+        }
+        let object = if constructor {
+            let object = self.allocate(Object::Instance {
+                constructor: target,
+                fields: BTreeMap::new(),
+            })?;
+            operands.insert(0, object);
+            Some(object)
+        } else {
+            None
+        };
+        if matches!(
+            instruction,
+            Instruction::CallVirtual(_) | Instruction::ConstrainedCall(..)
+        ) && operands.first() == Some(&Value::Null)
+        {
+            return Err(Fault::Reference);
+        }
+        let target = if matches!(instruction, Instruction::CallVirtual(_)) && target >> 24 == 6 {
+            operands
+                .first()
+                .and_then(|v| self.constructor(*v))
+                .map_or(target, |ctor| environment.virtual_target(ctor, target))
+        } else {
+            target
+        };
+        let object = match object {
+            Some(Value::Reference(id))
+                if target >> 24 == 6 && environment.record_constructor(target) =>
+            {
+                Some(Value::Record(Some(id)))
+            }
+            other => other,
+        };
+        Ok(Some(PreparedCall {
+            target,
+            operands,
+            object,
+            requires_result: method.returns_value || constructor,
+        }))
+    }
     fn execute<'image>(
         &mut self,
         environment: &mut impl Environment<'image>,
@@ -868,78 +954,9 @@ impl Machine {
                             .ok_or(Fault::InvalidBranch)?;
                     }
                 }
-                Instruction::Compare(op) => {
-                    let right = stack.pop().ok_or(Fault::Stack)?;
-                    let left = stack.pop().ok_or(Fault::Stack)?;
-                    let float = |v| match v {
-                        Value::Float(bits) => Some(f64::from(f32::from_bits(bits))),
-                        Value::Double(bits) => Some(f64::from_bits(bits)),
-                        _ => None,
-                    };
-                    let result = match (left, right) {
-                        (Value::Long(a), Value::Long(b)) => match op {
-                            1 => a == b,
-                            2 => a > b,
-                            3 => (a as u64) > (b as u64),
-                            4 => a < b,
-                            _ => (a as u64) < (b as u64),
-                        },
-                        (Value::Int(a), Value::Int(b)) => match op {
-                            1 => a == b,
-                            2 => a > b,
-                            3 => (a as u32) > (b as u32),
-                            4 => a < b,
-                            _ => (a as u32) < (b as u32),
-                        },
-                        _ if float(left).zip(float(right)).is_some() => {
-                            let (a, b) = float(left).zip(float(right)).unwrap();
-                            match op {
-                                1 => a == b,
-                                2 => a > b,
-                                3 => a > b || a.is_nan() || b.is_nan(),
-                                4 => a < b,
-                                _ => a < b || a.is_nan() || b.is_nan(),
-                            }
-                        }
-                        _ if op == 1 => left == right,
-                        _ if op == 3 && right == Value::Null => left != Value::Null,
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(Value::Int(i32::from(result)));
-                }
+                Instruction::Compare(op) => numeric::compare(&mut stack, op)?,
                 Instruction::BranchCompare(delta, operation) => {
-                    let right = stack.pop().ok_or(Fault::Stack)?;
-                    let left = stack.pop().ok_or(Fault::Stack)?;
-                    let float = |value| match value {
-                        Value::Float(bits) => Some(f64::from(f32::from_bits(bits))),
-                        Value::Double(bits) => Some(f64::from_bits(bits)),
-                        _ => None,
-                    };
-                    let jump = match (left, right) {
-                        (Value::Int(a), Value::Int(b)) => {
-                            integer_branch(operation, i64::from(a), i64::from(b))?
-                        }
-                        (Value::Long(a), Value::Long(b)) => integer_branch(operation, a, b)?,
-                        _ => {
-                            let (left, right) =
-                                float(left).zip(float(right)).ok_or(Fault::Stack)?;
-                            let unordered = left.is_nan() || right.is_nan();
-                            match operation {
-                                0 => left == right,
-                                1 => left >= right,
-                                2 => left > right,
-                                3 => left <= right,
-                                4 => left < right,
-                                5 => left != right,
-                                6 => unordered || left >= right,
-                                7 => unordered || left > right,
-                                8 => unordered || left <= right,
-                                9 => unordered || left < right,
-                                _ => return Err(Fault::InvalidBranch),
-                            }
-                        }
-                    };
-                    if jump {
+                    if numeric::branch(&mut stack, operation)? {
                         offset = offset
                             .checked_add_signed(delta as isize)
                             .ok_or(Fault::InvalidBranch)?;
@@ -999,30 +1016,7 @@ impl Machine {
                         self.catch(environment, &clauses, instruction_offset, fault, &mut stack)?;
                 }
                 Instruction::FieldAddress(field) => {
-                    let field = environment.resolve_field(field);
-                    let address = match stack.pop() {
-                        Some(Value::Reference(id)) => {
-                            self.fields(Value::Reference(id))?
-                                .entry(field)
-                                .or_insert_with(|| environment.field_default(field));
-                            Value::FieldAddress(id, field)
-                        }
-                        Some(parent) => {
-                            let owner = records::Owner::from_address(parent)?;
-                            let record = self.read_address(parent).ok_or(Fault::Reference)?;
-                            if self.record_field(record, field).is_none() {
-                                let updated = self.with_field(
-                                    record,
-                                    field,
-                                    environment.field_default(field),
-                                )?;
-                                self.write_address(parent, updated)?;
-                            }
-                            Value::NestedField(owner, field)
-                        }
-                        _ => return Err(Fault::Reference),
-                    };
-                    stack.push(address);
+                    self.field_address(environment, &mut stack, field)?
                 }
                 Instruction::InitObject(ty) => {
                     let address = stack.pop().ok_or(Fault::Stack)?;
@@ -1087,73 +1081,7 @@ impl Machine {
                     };
                     stack.push(Value::Float(value));
                 }
-                Instruction::Arithmetic(operation) => {
-                    let right = stack.pop().ok_or(Fault::Stack)?;
-                    let left = stack.pop().ok_or(Fault::Stack)?;
-                    let result = match (left, right) {
-                        (Value::Long(l), Value::Long(r)) => Value::Long(match operation {
-                            0x58 => l.wrapping_add(r),
-                            0x59 => l.wrapping_sub(r),
-                            0x5a => l.wrapping_mul(r),
-                            _ => return Err(Fault::Stack),
-                        }),
-                        (Value::Int(l), Value::Int(r)) => Value::Int(match operation {
-                            0x62 => l.wrapping_shl(r as u32),
-                            0x63 => l.wrapping_shr(r as u32),
-                            0x64 => (l as u32).wrapping_shr(r as u32) as i32,
-                            0x58 => l.wrapping_add(r),
-                            0x59 => l.wrapping_sub(r),
-                            0x5a => l.wrapping_mul(r),
-                            0x5b => l.checked_div(r).ok_or(Fault::ManagedException)?,
-                            0x5c => (l as u32)
-                                .checked_div(r as u32)
-                                .ok_or(Fault::ManagedException)?
-                                as i32,
-                            0x5d => l.checked_rem(r).ok_or(Fault::ManagedException)?,
-                            0xd6 => l.checked_add(r).ok_or(Fault::ManagedException)?,
-                            0xd8 => l.checked_mul(r).ok_or(Fault::ManagedException)?,
-                            0xda => l.checked_sub(r).ok_or(Fault::ManagedException)?,
-                            0x5f => l & r,
-                            0x60 => l | r,
-                            0x61 => l ^ r,
-                            0x5e => (l as u32)
-                                .checked_rem(r as u32)
-                                .ok_or(Fault::ManagedException)?
-                                as i32,
-                            _ => return Err(Fault::Stack),
-                        }),
-                        (Value::Float(l), Value::Float(r)) => {
-                            let (l, r) = (f32::from_bits(l), f32::from_bits(r));
-                            Value::Float(
-                                match operation {
-                                    0x58 => l + r,
-                                    0x59 => l - r,
-                                    0x5a => l * r,
-                                    0x5b => l / r,
-                                    0x5d => l % r,
-                                    _ => return Err(Fault::Stack),
-                                }
-                                .to_bits(),
-                            )
-                        }
-                        (Value::Double(l), Value::Double(r)) => {
-                            let (l, r) = (f64::from_bits(l), f64::from_bits(r));
-                            Value::Double(
-                                match operation {
-                                    0x58 => l + r,
-                                    0x59 => l - r,
-                                    0x5a => l * r,
-                                    0x5b => l / r,
-                                    0x5d => l % r,
-                                    _ => return Err(Fault::Stack),
-                                }
-                                .to_bits(),
-                            )
-                        }
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(result);
-                }
+                Instruction::Arithmetic(operation) => numeric::arithmetic(&mut stack, operation)?,
                 Instruction::ConvertLong => {
                     let n = match stack.pop().ok_or(Fault::Stack)? {
                         Value::Int(x) => i64::from(x),
@@ -1165,33 +1093,7 @@ impl Machine {
                     stack.push(Value::Long(n))
                 }
                 Instruction::ConvertShort | Instruction::ConvertInt => {
-                    let value = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::Int(value) => value,
-                        Value::Long(value) => value as i32,
-                        Value::ArrayAddress(array, index) => {
-                            stack.push(Value::ArrayAddress(array, index));
-                            continue;
-                        }
-                        Value::Float(value) => f32::from_bits(value) as i32,
-                        Value::Double(value) => {
-                            // Use the signed minimum for unchecked overflow, including 2^31.
-                            // Rust's saturating cast would instead return i32::MAX.
-                            let n = f64::from_bits(value).trunc();
-                            if n >= 2147483648. || !n.is_finite() {
-                                i32::MIN
-                            } else {
-                                n as i32
-                            }
-                        }
-                        _ => return Err(Fault::Stack),
-                    };
-                    stack.push(Value::Int(
-                        if matches!(instruction, Instruction::ConvertShort) {
-                            value as i16 as i32
-                        } else {
-                            value
-                        },
-                    ));
+                    numeric::convert_integer(&mut stack, instruction)?
                 }
                 Instruction::LoadArgument(index) => {
                     stack.push(
@@ -1229,79 +1131,16 @@ impl Machine {
                         return Err(Fault::ManagedException);
                     }
                 }
-                Instruction::ConvertChecked(op) => {
-                    let value = match stack.pop().ok_or(Fault::Stack)? {
-                        Value::Long(value) if op == 0xd4 => value as f64,
-                        Value::Int(value) if op == 0x86 => f64::from(value as u32),
-                        Value::Int(value) => f64::from(value),
-                        Value::Float(bits) => f64::from(f32::from_bits(bits)).trunc(),
-                        Value::Double(bits) => f64::from_bits(bits).trunc(),
-                        _ => return Err(Fault::Stack),
-                    };
-                    let (min, max) = match op {
-                        0x86 | 0xb4 => (0.0, f64::from(u8::MAX)),
-                        0xb5 => (f64::from(i16::MIN), f64::from(i16::MAX)),
-                        0xb7 | 0xd4 => (f64::from(i32::MIN), f64::from(i32::MAX)),
-                        _ => return Err(Fault::Stack),
-                    };
-                    if !(min..=max).contains(&value) {
-                        return Err(Fault::ManagedException);
-                    }
-                    stack.push(Value::Int(value as i32));
-                }
+                Instruction::ConvertChecked(op) => numeric::convert_checked(&mut stack, op)?,
                 Instruction::BoxValue => {
                     stack.last().ok_or(Fault::Stack)?;
                 }
                 Instruction::LoadToken(operand) => stack.push(Value::MetadataToken(
                     environment.resolve_type(token, operand),
                 )),
-                Instruction::LoadField(field) => {
-                    let field = environment.resolve_field(field);
-                    let object = stack.pop().ok_or(Fault::Stack)?;
-                    let object = self.read_address(object).unwrap_or(object);
-                    let value = if field >> 24 == 4 && matches!(object, Value::Record(_)) {
-                        self.record_field(object, field)
-                            .unwrap_or_else(|| environment.field_default(field))
-                    } else if field >> 24 == 4 && matches!(object, Value::Reference(_)) {
-                        self.fields(object)?
-                            .get(&field)
-                            .copied()
-                            .unwrap_or_else(|| environment.field_default(field))
-                    } else {
-                        environment
-                            .value_field(field, object)
-                            .ok_or(Fault::Reference)?
-                    };
-                    stack.push(value);
-                }
+                Instruction::LoadField(field) => self.load_field(environment, &mut stack, field)?,
                 Instruction::StaticAddress(field) | Instruction::LoadStaticField(field) => {
-                    let field = environment.resolve_field(field);
-                    if !self.statics.contains_key(&field) {
-                        if let Some(initializer) = environment.static_initializer(field) {
-                            if self.initialized.insert(initializer) {
-                                match self.invoke(environment, initializer, &[], depth + 1) {
-                                    Err(Fault::Yield) => return Err(Fault::UnsupportedSuspension),
-                                    result => {
-                                        result?;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let value = match self.statics.get(&field) {
-                        Some(value) => *value,
-                        None if field >> 24 == 4 => environment.field_default(field),
-                        None => environment.static_field(field)?,
-                    };
-                    if matches!(instruction, Instruction::StaticAddress(_)) {
-                        if field >> 24 != 4 {
-                            return Err(Fault::Reference);
-                        }
-                        self.statics.entry(field).or_insert(value);
-                        stack.push(Value::StaticAddress(field));
-                    } else {
-                        stack.push(value);
-                    }
+                    self.load_static(environment, &mut stack, field, depth, instruction)?
                 }
                 Instruction::StoreStaticField(field) => {
                     let field = environment.resolve_field(field);
@@ -1309,27 +1148,7 @@ impl Machine {
                     self.statics.insert(field, value);
                 }
                 Instruction::StoreField(field) => {
-                    let field = environment.resolve_field(field);
-                    let value = stack.pop().ok_or(Fault::Stack)?;
-                    let object = stack.pop().ok_or(Fault::Stack)?;
-                    if field >> 24 == 4 && matches!(object, Value::Reference(_)) {
-                        self.fields(object)?.insert(field, value);
-                    } else {
-                        let mut current = self.read_address(object).ok_or(Fault::Reference)?;
-                        if let (Value::Null, Value::LocalAddress(owner, slot)) = (current, object) {
-                            if owner == frame {
-                                current = environment
-                                    .local_default(token, slot)
-                                    .ok_or(Fault::Reference)?;
-                            }
-                        }
-                        let updated = if field >> 24 == 4 && matches!(current, Value::Record(_)) {
-                            self.with_field(current, field, value)?
-                        } else {
-                            environment.store_value_field(self, field, current, value)?
-                        };
-                        self.write_address(object, updated)?;
-                    }
+                    self.store_field(environment, &mut stack, field, frame, token)?
                 }
                 Instruction::Duplicate => {
                     stack.push(*stack.last().ok_or(Fault::Stack)?);
@@ -1364,78 +1183,20 @@ impl Machine {
                 | Instruction::CallVirtual(target)
                 | Instruction::ConstrainedCall(_, target)
                 | Instruction::NewObject(target) => {
-                    let method = environment
-                        .signature(target)
-                        .ok_or(Fault::MissingMethod(target))?;
-                    let constructor = matches!(instruction, Instruction::NewObject(_));
-                    if constructor && (!method.instance || method.returns_value) {
-                        return Err(Fault::InvalidSignature);
-                    }
-                    let count = method
-                        .parameters
-                        .checked_add(usize::from(method.instance && !constructor))
-                        .ok_or(Fault::InvalidSignature)?;
-                    let start = stack.len().checked_sub(count).ok_or(Fault::Stack)?;
-                    let mut operands = stack.split_off(start);
-                    if let Instruction::ConstrainedCall(ty, _) = instruction {
-                        if !method.instance
-                            || !operands
-                                .first()
-                                .and_then(|v| self.read_address(*v))
-                                .is_some_and(|value| {
-                                    environment.constrained_type(ty, target, value)
-                                })
-                        {
-                            return Err(Fault::UnsupportedCall(target));
-                        }
-                    }
-                    if constructor {
-                        if let Some(value) = environment.construct_value(target, &operands) {
-                            stack.push(value);
-                            continue;
-                        }
-                    }
-                    let object = if constructor {
-                        let object = self.allocate(Object::Instance {
-                            constructor: target,
-                            fields: BTreeMap::new(),
-                        })?;
-                        operands.insert(0, object);
-                        Some(object)
-                    } else {
-                        None
-                    };
-                    if matches!(
-                        instruction,
-                        Instruction::CallVirtual(_) | Instruction::ConstrainedCall(..)
-                    ) && operands.first() == Some(&Value::Null)
-                    {
-                        return Err(Fault::Reference);
-                    }
-                    let target = if matches!(instruction, Instruction::CallVirtual(_))
-                        && target >> 24 == 6
-                    {
-                        operands
-                            .first()
-                            .and_then(|v| self.constructor(*v))
-                            .map_or(target, |ctor| environment.virtual_target(ctor, target))
-                    } else {
-                        target
-                    };
-                    let object = match object {
-                        Some(Value::Reference(id))
-                            if target >> 24 == 6 && environment.record_constructor(target) =>
-                        {
-                            Some(Value::Record(Some(id)))
-                        }
-                        other => other,
+                    let Some(PreparedCall {
+                        target,
+                        operands,
+                        object,
+                        requires_result,
+                    }) = self.prepare_call(environment, instruction, target, &mut stack)?
+                    else {
+                        continue;
                     };
                     match self.invoke(environment, target, &operands, depth + 1) {
                         Err(Fault::Yield) => {
                             if !self.pump.running
                                 || returns_value
-                                || method.returns_value
-                                || constructor
+                                || requires_result
                                 || finally_resume.is_some()
                                 || !clauses.is_empty()
                                 || depth != frame

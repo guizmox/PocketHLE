@@ -567,6 +567,30 @@ impl Forms {
         method: &str,
         args: &[Value],
     ) -> Option<Option<Value>> {
+        if let Some(value) = self.initialize_control(machine, kind, method, args) {
+            return Some(value);
+        }
+        if let Some(value) = self.control_status(method, args) {
+            return Some(value);
+        }
+        if let Some(value) = self.control_collection(kind, method, args) {
+            return Some(value);
+        }
+        if let Some(value) = self.control_appearance_and_events(method, args) {
+            return Some(value);
+        }
+        if let Some(value) = self.window_properties(method, args) {
+            return Some(value);
+        }
+        None
+    }
+    fn initialize_control(
+        &mut self,
+        machine: &Machine,
+        kind: &str,
+        method: &str,
+        args: &[Value],
+    ) -> Option<Option<Value>> {
         match (method, args) {
             (".ctor", [Value::Reference(id)]) => {
                 let is_form = kind == "Form";
@@ -641,6 +665,11 @@ impl Forms {
                 items.push(*value);
                 Some(Some(Value::Int(index)))
             }
+            _ => None,
+        }
+    }
+    fn control_status(&mut self, method: &str, args: &[Value]) -> Option<Option<Value>> {
+        match (method, args) {
             ("Close", [Value::Reference(id)]) if self.main_form == Some(*id) => {
                 self.close_requested = true;
                 Some(None)
@@ -701,6 +730,16 @@ impl Forms {
                 self.controls.get(id)?;
                 Some(Some(Value::Int(i32::try_from(id.checked_add(1)?).ok()?)))
             }
+            _ => None,
+        }
+    }
+    fn control_collection(
+        &mut self,
+        kind: &str,
+        method: &str,
+        args: &[Value],
+    ) -> Option<Option<Value>> {
+        match (method, args) {
             ("set_Menu", [Value::Reference(form), Value::Reference(menu)]) => {
                 self.controls
                     .get(menu)
@@ -778,6 +817,15 @@ impl Forms {
                 }
                 Some(None)
             }
+            _ => None,
+        }
+    }
+    fn control_appearance_and_events(
+        &mut self,
+        method: &str,
+        args: &[Value],
+    ) -> Option<Option<Value>> {
+        match (method, args) {
             ("set_AutoScaleDimensions", [Value::Reference(id), Value::SizeF(w, h)]) => {
                 self.controls.get_mut(id)?.scale_dimensions = (*w, *h);
                 Some(None)
@@ -840,6 +888,11 @@ impl Forms {
                 }
                 Some(None)
             }
+            _ => None,
+        }
+    }
+    fn window_properties(&mut self, method: &str, args: &[Value]) -> Option<Option<Value>> {
+        match (method, args) {
             (
                 "set_ControlBox" | "set_MinimizeBox" | "set_FormBorderStyle",
                 [Value::Reference(id), Value::Int(value)],
@@ -989,5 +1042,25 @@ mod size_tests {
                 Some(Some(Size(80, 40)))
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn property_dispatch_distinguishes_void_results_from_missing_calls() {
+        let mut forms = Forms::default();
+        let machine = Machine::new(1000);
+        let id = Value::Reference(1);
+        let mut call = |name: &str, args: &[Value]| forms.call(&machine, "Form", name, args);
+        assert_eq!(call("get_Width", &[id]), None);
+        assert_eq!(call(".ctor", &[id]), Some(None));
+        assert_eq!(call("set_Width", &[id, Value::Int(123)]), Some(None));
+        assert_eq!(call("set_Height", &[id, Value::Int(45)]), Some(None));
+        assert_eq!(call("set_Width", &[id, Value::Null]), None);
+        assert_eq!(call("get_Width", &[id]), Some(Some(Value::Int(123))));
+        assert_eq!(call("get_Height", &[id]), Some(Some(Value::Int(45))));
     }
 }

@@ -17,6 +17,53 @@ pub(super) struct TransferPass {
     image_size: i32,
 }
 
+impl Gl {
+    pub(super) unsafe fn begin_pixel_pass(
+        &self,
+        destination: u32,
+        width: u32,
+        height: u32,
+        program: u32,
+        texture: u32,
+    ) {
+        (self.BindFramebuffer)(0x8d40, destination);
+        (self.Viewport)(0, 0, width as i32, height as i32);
+        for cap in [
+            GL_BLEND,
+            GL_DEPTH_TEST,
+            GL_CULL_FACE,
+            GL_SCISSOR_TEST,
+            GL_POLYGON_OFFSET_FILL,
+            0x0bd0,
+        ] {
+            (self.Disable)(cap);
+        }
+        (self.ColorMask)(1, 1, 1, 1);
+        (self.UseProgram)(program);
+        (self.ActiveTexture)(GL_TEXTURE0);
+        (self.BindTexture)(GL_TEXTURE_2D, texture);
+    }
+    pub(super) unsafe fn bind_screen_quad(&self, buffer: u32) {
+        (self.BindBuffer)(0x8892, buffer);
+        for index in 0..8 {
+            (self.DisableVertexAttribArray)(index);
+        }
+        (self.EnableVertexAttribArray)(0);
+        (self.VertexAttribPointer)(0, 2, GL_FLOAT, 0, 8, std::ptr::null());
+    }
+}
+impl Renderer {
+    pub(super) unsafe fn restore_draw_bindings(&mut self) {
+        (self.gl.BindFramebuffer)(0x8d40, self.fbo);
+        (self.gl.Viewport)(0, 0, self.width as i32, self.height as i32);
+        (self.gl.UseProgram)(self.program);
+        (self.gl.BindBuffer)(0x8892, self.buffer);
+        (self.gl.BindBuffer)(0x8893, self.index_buffer);
+        self.pipeline = None;
+        self.attribute_layout = None;
+        self.stream_layout = None;
+    }
+}
 impl Renderer {
     pub(super) unsafe fn transfer_pixels(
         &mut self,
@@ -89,44 +136,18 @@ impl Renderer {
         let pass = &self.transfers[&key];
         let mut dither = 0;
         (self.gl.GetIntegerv)(0x0bd0, &mut dither);
-        (self.gl.BindFramebuffer)(0x8d40, destination);
-        (self.gl.Viewport)(0, 0, width as i32, height as i32);
-        for cap in [
-            GL_BLEND,
-            GL_DEPTH_TEST,
-            GL_CULL_FACE,
-            GL_SCISSOR_TEST,
-            GL_POLYGON_OFFSET_FILL,
-            0x0bd0,
-        ] {
-            (self.gl.Disable)(cap);
-        }
-        (self.gl.ColorMask)(1, 1, 1, 1);
-        (self.gl.UseProgram)(pass.program);
-        (self.gl.ActiveTexture)(GL_TEXTURE0);
-        (self.gl.BindTexture)(GL_TEXTURE_2D, texture);
+        self.gl
+            .begin_pixel_pass(destination, width, height, pass.program, texture);
         (self.gl.Uniform1i)(pass.source, 0);
         (self.gl.Uniform2f)(pass.output_size, width as f32, height as f32);
         (self.gl.Uniform2f)(pass.image_size, source_size.0 as f32, source_size.1 as f32);
-        (self.gl.BindBuffer)(0x8892, pass.buffer);
-        for index in 0..8 {
-            (self.gl.DisableVertexAttribArray)(index);
-        }
-        (self.gl.EnableVertexAttribArray)(0);
-        (self.gl.VertexAttribPointer)(0, 2, GL_FLOAT, 0, 8, std::ptr::null());
+        self.gl.bind_screen_quad(pass.buffer);
         (self.gl.DrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
         let result = self.check();
-        (self.gl.BindFramebuffer)(0x8d40, self.fbo);
-        (self.gl.Viewport)(0, 0, self.width as i32, self.height as i32);
-        (self.gl.UseProgram)(self.program);
-        (self.gl.BindBuffer)(0x8892, self.buffer);
-        (self.gl.BindBuffer)(0x8893, self.index_buffer);
+        self.restore_draw_bindings();
         if dither != 0 {
             (self.gl.Enable)(0x0bd0);
         }
-        self.pipeline = None;
-        self.attribute_layout = None;
-        self.stream_layout = None;
         result
     }
 

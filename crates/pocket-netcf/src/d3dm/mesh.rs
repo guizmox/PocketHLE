@@ -68,16 +68,14 @@ impl Graphics {
         if lock.target == Target::Attributes {
             return Err(Fault::UnsupportedD3dmState);
         }
-        let len = machine.bytes(array).ok_or(Fault::Reference)?.len();
-        let span = crate::binary::range(offset, count, len)?;
-        if span.len() > lock.capacity - lock.bytes.len() {
-            return Err(Fault::StreamIo);
-        }
-        // The stream copies packed data in bulk, without guest element dispatch.
-        machine.charge(span.len().div_ceil(4))?;
-        lock.bytes
-            .extend_from_slice(&machine.bytes(array).ok_or(Fault::Reference)?[span]);
-        Ok(())
+        super::append_stream(
+            machine,
+            array,
+            offset,
+            count,
+            &mut lock.bytes,
+            lock.capacity,
+        )
     }
 }
 

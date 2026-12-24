@@ -1102,15 +1102,10 @@ impl<'a> Assembly<'a> {
 
     pub(crate) fn generic_type(&self, token: u32, args: &[u8], method: bool) -> Option<u32> {
         let index = (token & 0xffffff) as usize;
-        if token >> 24 != 27 || !(1..=self.rows[27]).contains(&index) {
+        if token >> 24 != 27 {
             return None;
         }
-        let offset = self
-            .table_after_members(27)?
-            .checked_add((index - 1).checked_mul(self.blob_size)?)?;
-        let blob = read_index(self.tables, offset, self.blob_size)?;
-        let (length, signature) = compressed(self.blobs.get(blob..)?)?;
-        let [kind, 0] = signature.get(..length)? else {
+        let [kind, 0] = self.type_specification(index)? else {
             return None;
         };
         if *kind != if method { 0x1e } else { 0x13 } {
@@ -1136,15 +1131,10 @@ impl<'a> Assembly<'a> {
         let (row, width) = self.member_row(token)?;
         let parent = read_index(row, 0, width)?;
         let index = parent >> 3;
-        if parent & 7 != 4 || !(1..=self.rows[27]).contains(&index) {
+        if parent & 7 != 4 {
             return None;
         }
-        let offset = self
-            .table_after_members(27)?
-            .checked_add((index - 1).checked_mul(self.blob_size)?)?;
-        let blob = read_index(self.tables, offset, self.blob_size)?;
-        let (length, signature) = compressed(self.blobs.get(blob..)?)?;
-        let [0x15, 0x11 | 0x12, rest @ ..] = signature.get(..length)? else {
+        let [0x15, 0x11 | 0x12, rest @ ..] = self.type_specification(index)? else {
             return None;
         };
         let (_, rest) = compressed(rest)?;

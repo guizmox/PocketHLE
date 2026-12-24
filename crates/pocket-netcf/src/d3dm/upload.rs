@@ -188,17 +188,7 @@ impl Uploads {
         };
         let r = self.resources.get_mut(owner).ok_or(Fault::StreamIo)?;
         let lock = r.lock.as_mut().ok_or(Fault::StreamIo)?;
-        let span = crate::binary::range(
-            offset,
-            count,
-            machine.bytes(array).ok_or(Fault::Reference)?.len(),
-        )?;
-        if span.len() > lock.len - lock.bytes.len() {
-            return Err(Fault::StreamIo);
-        }
-        machine.charge(span.len().div_ceil(4))?;
-        lock.bytes
-            .extend_from_slice(&machine.bytes(array).ok_or(Fault::Reference)?[span]);
+        super::append_stream(machine, array, offset, count, &mut lock.bytes, lock.len)?;
         Ok(true)
     }
     fn lock(
@@ -229,6 +219,30 @@ impl Uploads {
 
 impl Display {
     pub(super) fn upload_call(
+        &mut self,
+        machine: &mut Machine,
+        member: Member,
+        args: &[Value],
+    ) -> Result<Option<Value>, Fault> {
+        match member {
+            Member::GetCurrentPalette
+            | Member::GetPalette
+            | Member::SetPalette
+            | Member::SetCurrentPalette => self.palette_call(machine, member, args),
+            Member::RawBuffer | Member::RawTexture => self.allocate_resource(member, args),
+            Member::TextureLOD
+            | Member::LevelCount
+            | Member::PreLoad
+            | Member::SetTextureLOD
+            | Member::RawSize => self.resource_property(member, args),
+            Member::VertexStreamLock | Member::TextureLock => {
+                self.lock_resource(machine, member, args)
+            }
+            Member::TextureUnlock | Member::Unlock => self.unlock_resource(machine, member, args),
+            _ => Err(Fault::UnsupportedD3dmState),
+        }
+    }
+    fn palette_call(
         &mut self,
         machine: &mut Machine,
         member: Member,
@@ -299,6 +313,19 @@ impl Display {
                     p.entries.insert(*i, colors);
                 }
             }
+            _ => return Err(Fault::UnsupportedD3dmState),
+        }
+        Ok(None)
+    }
+    fn allocate_resource(
+        &mut self,
+        member: Member,
+        args: &[Value],
+    ) -> Result<Option<Value>, Fault> {
+        use Value::{Int, Reference as Ref};
+        const INVALID: Fault = Fault::InvalidD3dmCall;
+        let uploads = &mut self.uploads;
+        match (member, args) {
             (
                 Member::RawBuffer,
                 [Ref(id), Ref(device), Int(n), Int(0), Int(format), Int(pool @ (0 | 1))],
@@ -360,6 +387,19 @@ impl Display {
                     }
                 }
             }
+            _ => return Err(Fault::UnsupportedD3dmState),
+        }
+        Ok(None)
+    }
+    fn resource_property(
+        &mut self,
+        member: Member,
+        args: &[Value],
+    ) -> Result<Option<Value>, Fault> {
+        use Value::{Int, Reference as Ref};
+        const INVALID: Fault = Fault::InvalidD3dmCall;
+        let uploads = &mut self.uploads;
+        match (member, args) {
             (Member::TextureLOD | Member::LevelCount | Member::PreLoad, [Ref(id)])
             | (Member::SetTextureLOD, [Ref(id), Int(_)]) => {
                 let desc = uploads
@@ -413,6 +453,20 @@ impl Display {
                     .ok_or(INVALID)?;
                 return Ok(Some(Int(r.size as i32)));
             }
+            _ => return Err(Fault::UnsupportedD3dmState),
+        }
+        Ok(None)
+    }
+    fn lock_resource(
+        &mut self,
+        machine: &mut Machine,
+        member: Member,
+        args: &[Value],
+    ) -> Result<Option<Value>, Fault> {
+        use Value::{Int, Reference as Ref};
+        const INVALID: Fault = Fault::InvalidD3dmCall;
+        let uploads = &mut self.uploads;
+        match (member, args) {
             (Member::VertexStreamLock, [Ref(id), Int(0), Int(n), Int(0)]) => {
                 let r = uploads.resources.get(id).ok_or(INVALID)?;
                 if !matches!(r.target, Target::Vertex { .. }) || (*n != 0 && *n as usize != r.size)
@@ -441,6 +495,19 @@ impl Display {
                     .lock(machine, *id, level, info.len as usize)
                     .map(Some);
             }
+            _ => return Err(Fault::UnsupportedD3dmState),
+        }
+    }
+    fn unlock_resource(
+        &mut self,
+        machine: &mut Machine,
+        member: Member,
+        args: &[Value],
+    ) -> Result<Option<Value>, Fault> {
+        use Value::{Int, Reference as Ref};
+        const INVALID: Fault = Fault::InvalidD3dmCall;
+        let uploads = &mut self.uploads;
+        match (member, args) {
             (Member::TextureUnlock, [Ref(id), Int(_)]) | (Member::Unlock, [Ref(id)]) => {
                 let r = uploads.resources.get_mut(id).ok_or(INVALID)?;
                 let desc = r.target.description();

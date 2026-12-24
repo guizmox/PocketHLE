@@ -501,6 +501,23 @@ The [guest input contract](FRONTENDS.md#guest-input-delivery) covers held-key
 repeat, input ordering and the distinction between messages and key-state queries.
 
 
+### NetCF calls and graphics submission
+
+- Keep the order of services in `pocket-netcf/src/runtime/dispatch.rs`.
+  Only a miss advances to the next service. A handled void call ends lookup,
+  and a fault must reach the VM unchanged.
+- Resolve Direct3D Mobile overloads by complete CLI signature after selecting
+  the owner. Preserve the capability fallback for single-argument calls.
+  Mesh and texture streams must validate the range and lock capacity before
+  charging the VM or writing bytes.
+- Keep IL comparisons and branches consistent for signed, unsigned and
+  unordered operands. Test null references separately from numeric values.
+- Share primitive ordering through `pocket-gles/src/raster/topology.rs`.
+  Verify strip winding, loop closure and incomplete primitives across paths.
+  Screen transfers must restore the caller's state before the next draw.
+- Check both ordinary and ignored graphics tests on a host with EGL.
+  Record the backend used, especially when testing on a software renderer.
+
 ### WinCE dispatch and shared behavior
 
 - Keep GLES2 context activation and uniform remapping in `gles2/renderer.rs`.

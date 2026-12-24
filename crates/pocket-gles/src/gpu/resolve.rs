@@ -151,22 +151,8 @@ impl Renderer {
                     self.logical_resolve = Some(self.create_logical_resolve(width, height)?);
                 }
                 let r = self.logical_resolve.as_mut().unwrap();
-                (self.gl.BindFramebuffer)(0x8d40, r.fbo);
-                (self.gl.Viewport)(0, 0, width as i32, height as i32);
-                for cap in [
-                    GL_BLEND,
-                    GL_DEPTH_TEST,
-                    GL_CULL_FACE,
-                    GL_SCISSOR_TEST,
-                    GL_POLYGON_OFFSET_FILL,
-                    0x0bd0,
-                ] {
-                    (self.gl.Disable)(cap);
-                }
-                (self.gl.ColorMask)(1, 1, 1, 1);
-                (self.gl.UseProgram)(r.program);
-                (self.gl.ActiveTexture)(GL_TEXTURE0);
-                (self.gl.BindTexture)(GL_TEXTURE_2D, self.color);
+                self.gl
+                    .begin_pixel_pass(r.fbo, width, height, r.program, self.color);
                 (self.gl.Uniform1i)(r.source_location, 0);
                 (self.gl.Uniform1f)(r.flip_location, if read_pixels { 1. } else { 0. });
                 (self.gl.Uniform1f)(r.quantize_location, if self.rgb565 { 1. } else { 0. });
@@ -179,12 +165,7 @@ impl Renderer {
                     1. / self.width as f32,
                     1. / self.height as f32,
                 );
-                (self.gl.BindBuffer)(0x8892, r.buffer);
-                for index in 0..8 {
-                    (self.gl.DisableVertexAttribArray)(index);
-                }
-                (self.gl.EnableVertexAttribArray)(0);
-                (self.gl.VertexAttribPointer)(0, 2, GL_FLOAT, 0, 8, std::ptr::null());
+                self.gl.bind_screen_quad(r.buffer);
                 let error = (self.gl.GetError)();
                 if error != 0 {
                     return Err(format!("logical resolve setup: 0x{error:04x}"));
@@ -208,20 +189,13 @@ impl Renderer {
             })();
         // Next guest draw must rebuild state and attribute pointers. Program
         // identities/uniform caches remain untouched by this separate program.
-        (self.gl.BindFramebuffer)(0x8d40, self.fbo);
-        (self.gl.Viewport)(0, 0, self.width as i32, self.height as i32);
-        (self.gl.UseProgram)(self.program);
-        (self.gl.BindBuffer)(0x8892, self.buffer);
-        (self.gl.BindBuffer)(0x8893, self.index_buffer);
+        self.restore_draw_bindings();
         (self.gl.ActiveTexture)(GL_TEXTURE0);
         if dither != 0 {
             (self.gl.Enable)(0x0bd0);
         } else {
             (self.gl.Disable)(0x0bd0);
         }
-        self.pipeline = None;
-        self.attribute_layout = None;
-        self.stream_layout = None;
         match result {
             Ok(()) => true,
             Err(error) => {
