@@ -29,6 +29,16 @@ class FrontendParity(unittest.TestCase):
     desktop = read(ROOT / "frontends/pocket-desktop/src/app.rs")
     game = read(APP / "GameSettingsActivity.kt")
 
+    def test_platform_settings(self):
+        root = ET.parse(ANDROID / "res/xml/preferences_global.xml").getroot()
+        title = "{http://schemas.android.com/apk/res/android}title"
+        platforms = next(node for node in root if node.get(title) == "Platforms")
+        labels = [node.get(title) for node in platforms.findall("PreferenceScreen")]
+        self.assertEqual(labels, ["PocketPC", "Gizmondo"])
+        self.assertTrue(set(labels).isdisjoint(node.get(title) for node in root))
+        tabs = self.desktop.split('ui.heading("Platforms")', 1)[1].split("] {", 1)[0]
+        self.assertEqual(labels, strings(tabs))
+
     def test_application_menu(self):
         labels = self.desktop.split("const GAME_MENU_LABELS:", 1)[1].split("];", 1)[0]
         resources = ET.parse(ANDROID / "res/values/strings.xml")

@@ -392,7 +392,7 @@ Install the [browser files](#windows-files-to-copy) first. On launch,
 PocketHLE-Reborn reads missing browser settings from the registry file.
 
 Start the profile from the library so PocketHLE-Reborn can reserve the ROM address
-ranges before launching GTShell. Enable **GPRS/data** in **Gizmondo Options**
+ranges before launching GTShell. Enable **GPRS/data** in **Settings → Platforms → Gizmondo**
 and use **SIM Emulation** if there is no host modem. Enter the MyGiz
 origin in **Server origin**. Opening **GPS & Web Services** requests
 `/terminal.jsp`.
@@ -450,7 +450,7 @@ dialog. Enter up to 14 characters, including an optional leading `+`.
 The default is `+12025550101`. PocketHLE-Reborn keeps the simulated IMSI in the
 profile settings, with a default of `001010000000001`.
 
-To use a real SIM, enable **Telephony (PAL1)** in **Gizmondo Options** and turn
+To use a real SIM, enable **Telephony (PAL1)** in **Settings → Platforms → Gizmondo** and turn
 off **SIM Emulation** in the launch dialog. Turning on PAL1 makes host radio
 the default for profiles without a saved choice. Host radio uses the profile's
 virtual IMEI. GTShell leaves the host SIM's IMSI and phone number blank.
@@ -510,7 +510,7 @@ be reused.
 
 ### Telephony (PAL1)
 
-Enable **Settings → Gizmondo options → Telephony (PAL1)** to use physical
+Enable **Settings → Platforms → Gizmondo → Telephony (PAL1)** to use physical
 telephony. **SIM Emulation** takes precedence for the selected GTShell
 profile when enabled in its launch options. With both off, GTShell starts
 in **Flight Mode**. A reported missing SIM in host mode can produce the

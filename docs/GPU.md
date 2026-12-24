@@ -402,6 +402,11 @@ ownership. Pending deletions are saved in GDI field version 2.
 
 ### Shell popup composition
 
+On Pocket PC, `SHCreateMenuBar` treats the background color and the software
+input panel (SIP) button independently. `SHCMBF_COLORBK` reads `clrBk` only
+from the 36-byte structure. `SHCMBF_HIDESIPBUTTON` hides the keyboard button.
+`SHFullScreen` uses its own flags to control button visibility.
+
 Popups and the SIP use a temporary CPU copy. Closing a menu reveals the
 unchanged guest image. `presentation_menu_handle` suspends shared handoff
 on both frontends. Owner-drawn menus borrow item data and use bounded

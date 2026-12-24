@@ -11,8 +11,7 @@ pub enum Action {
     Game,
     Input,
     ActSync,
-    PocketPc,
-    Gizmondo,
+    Platforms,
     Upscale,
     Filter,
     Shaders,
@@ -57,8 +56,7 @@ fn button(ui: &mut Ui, action: Action, state: &State<'_>, width: f32) -> bool {
         Game => "Game options".into(),
         Input => "Input".into(),
         ActSync => "ActSync (F4)".into(),
-        PocketPc => "PocketPC".into(),
-        Gizmondo => "Gizmondo".into(),
+        Platforms => "Platforms".into(),
         Upscale => "Upscale ×2".into(),
         Shaders => "Shaders (F3)".into(),
         Filter => format!("Scaling Filter (F9)\n{}", state.filter),
@@ -168,12 +166,6 @@ fn group(
             ui.horizontal(|ui| {
                 let width = span / row.len() as f32 - GAP;
                 for action in row {
-                    // Share the first row's width without wrapping the filter onto a third line.
-                    let width = match action {
-                        Action::Filter => width + 22.0,
-                        Action::Shaders => width - 22.0,
-                        _ => width,
-                    };
                     if button(ui, *action, state, width) {
                         *selected = Some(*action);
                     }
@@ -227,7 +219,7 @@ pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
                 group(
                     ui,
                     "SETTINGS",
-                    &[&[Emulator, Game, Input], &[ActSync, PocketPc, Gizmondo]],
+                    &[&[Emulator, Game], &[Input, Platforms]],
                     98.0,
                     state,
                     &mut action,
@@ -238,9 +230,9 @@ pub fn show(ui: &mut Ui, state: &State<'_>) -> Output {
                     "FEATURES",
                     &[
                         &[Upscale, Filter, Rotation, Shaders],
-                        &[Fullscreen, Screenshot, Recording],
+                        &[Fullscreen, Screenshot, Recording, ActSync],
                     ],
-                    99.0,
+                    123.0,
                     state,
                     &mut action,
                 );
@@ -375,9 +367,7 @@ mod tests {
             "Emulator",
             "Game options",
             "Input",
-            "ActSync (F4)",
-            "PocketPC",
-            "Gizmondo",
+            "Platforms",
             "Upscale ×2",
             "Scaling Filter (F9)\nReconstruction",
             "Rotation: 270° (F7)",
@@ -385,6 +375,7 @@ mod tests {
             "Fullscreen (F12)",
             "Screenshot (F10)",
             "Record video (F11)",
+            "ActSync (F4)",
             "About",
         ];
         let rects: Vec<_> = labels
@@ -439,7 +430,11 @@ mod tests {
             ("Scaling Filter (F9)\nReconstruction", Action::Filter),
             ("Save Snapshot (F5)", Action::SaveSnapshot),
             ("Restore Snapshot (F6)", Action::RestoreSnapshot),
+            ("Platforms", Action::Platforms),
             ("Shaders (F3)", Action::Shaders),
+            ("ActSync (F4)", Action::ActSync),
+            ("Screenshot (F10)", Action::Screenshot),
+            ("Record video (F11)", Action::Recording),
             ("About", Action::About),
         ] {
             let rect = text_rect(&output.shapes, label);
@@ -532,15 +527,28 @@ mod tests {
         assert!(focused
             .rect
             .contains(text_rect(&output.shapes, "Backup").center()));
-        nav.press("DPadRight");
-        let (output, _, _) = frame(&ctx, &mut nav, &state, 1280.0, vec![]);
-        nav.release("DPadRight");
-        let focused = ctx
-            .read_response(ctx.memory(|m| m.focused()).unwrap())
-            .unwrap();
-        assert!(focused
-            .rect
-            .contains(text_rect(&output.shapes, "Restore").center()));
+        for label in [
+            "Restore",
+            "Input",
+            "Platforms",
+            "Fullscreen (F12)",
+            "Screenshot (F10)",
+            "Record video (F11)",
+            "ActSync (F4)",
+        ] {
+            nav.press("DPadRight");
+            let (output, _, _) = frame(&ctx, &mut nav, &state, 1280.0, vec![]);
+            nav.release("DPadRight");
+            let focused = ctx
+                .read_response(ctx.memory(|m| m.focused()).unwrap())
+                .unwrap();
+            assert!(
+                focused
+                    .rect
+                    .contains(text_rect(&output.shapes, label).center()),
+                "{label}"
+            );
+        }
         nav.press("LeftThumb");
         frame(&ctx, &mut nav, &state, 1280.0, vec![]);
         assert_eq!(ctx.memory(|m| m.focused()), Some(page));

@@ -15,22 +15,13 @@ pub(crate) fn source_menu(k: &pocket_kernel::KernelState, hwnd: u32, display: u3
         .unwrap_or(display)
 }
 
-/// `SHCreateMenuBar(SHMENUBARINFO *pmb)`.
-///
-/// The PPC2002 struct is 36 bytes:
-///
-/// ```text
-///   +0x00 cbSize        (36)
-///   +0x04 hwndParent
-///   +0x08 dwFlags
-///   +0x0c nToolBarId
-///   +0x10 hInstRes
-///   +0x14 nBmpId
-///   +0x18 cBmpImages
-///   +0x1c hwndMB        <- out
-///   +0x20 clrBk
-/// ```
-///
+// SHMENUBARINFO.dwFlags (shellsdk.h). SHFullScreen uses different bits.
+const SHCMBF_EMPTYBAR: u32 = 0x01;
+const SHCMBF_HIDDEN: u32 = 0x02;
+const SHCMBF_HIDESIPBUTTON: u32 = 0x04;
+const SHCMBF_COLORBK: u32 = 0x08;
+const SHCMBF_HMENU: u32 = 0x10;
+
 fn resource(
     ctx: &mut CallCtx<'_>,
     module: u32,
@@ -92,7 +83,7 @@ fn prepare(
     id: u32,
     module: u32,
 ) -> Result<Option<Prepared>, KernelError> {
-    if flags & 1 != 0 {
+    if flags & SHCMBF_EMPTYBAR != 0 {
         let display = menu_api::alloc(ctx.kernel, Vec::new());
         return Ok((display != 0).then_some(Prepared {
             display,
@@ -101,7 +92,7 @@ fn prepare(
             owns_display: true,
         }));
     }
-    if flags & 16 != 0 {
+    if flags & SHCMBF_HMENU != 0 {
         if ctx.kernel.menu_items.contains_key(&id) {
             return Ok(Some(Prepared {
                 display: id,
@@ -198,6 +189,22 @@ fn prepare(
         owns_display: true,
     }))
 }
+
+/// `SHCreateMenuBar(SHMENUBARINFO *pmb)`.
+///
+/// The 32-byte layout omits the final color field:
+///
+/// ```text
+///   +0x00 cbSize        (32 or 36)
+///   +0x04 hwndParent
+///   +0x08 dwFlags
+///   +0x0c nToolBarId
+///   +0x10 hInstRes
+///   +0x14 nBmpId
+///   +0x18 cBmpImages
+///   +0x1c hwndMB        <- out
+///   +0x20 clrBk
+/// ```
 pub(crate) fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let pointer = ctx.arg_u32(0)?;
     if ctx
@@ -240,7 +247,7 @@ pub(crate) fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     else {
         return zero(ctx);
     };
-    let color = if flags & 4 != 0 && size == 36 {
+    let color = if flags & SHCMBF_COLORBK != 0 && size == 36 {
         ctx.cpu.read_u32_le(pointer + 32)?
     } else {
         0xc0c0c0
@@ -269,7 +276,7 @@ pub(crate) fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         .window_threads
         .insert(hwnd, ctx.kernel.current_thread);
     // Shell-owned popup: its screen strip lies outside the application's client area.
-    let visible = flags & 2 == 0;
+    let visible = flags & SHCMBF_HIDDEN == 0;
     ctx.kernel
         .window_styles
         .insert(hwnd, (0x80000000 | if visible { 0x10000000 } else { 0 }, 0));
@@ -293,7 +300,7 @@ pub(crate) fn create(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         pocket_kernel::shell_menu::Bar {
             owner: parent,
             menu,
-            sip: flags & 8 == 0 && !ctx.kernel.gdi.shell_menus.sip_button_hidden,
+            sip: flags & SHCMBF_HIDESIPBUTTON == 0 && !ctx.kernel.gdi.shell_menus.sip_button_hidden,
             background,
             bounds: None,
             close_button: false,
@@ -334,6 +341,44 @@ mod tests {
         }
         data
     }
+    #[test]
+    fn menu_bar_color_and_sip_button_have_independent_flags() {
+        // Raw SHMENUBARINFO values pin the guest ABI independently of our constants.
+        for (size, flags, hidden, sip, background) in [
+            (36, 0x18, false, true, 0xf800),
+            (36, 0x14, false, false, 0xc618),
+            (36, 0x1c, false, false, 0xf800),
+            (32, 0x18, false, true, 0xc618),
+            (36, 0x18, true, false, 0xf800),
+        ] {
+            let (mut cpu, mut k, mut d) = setup();
+            k.window_classes.insert(7, "Frame".into());
+            k.gdi.shell_menus.sip_button_hidden = hidden;
+            let menu = super::menu_api::alloc(&mut k, Vec::new());
+            info(&mut cpu, flags, menu);
+            cpu.write_mem(0x2000, &u32::to_le_bytes(size)).unwrap();
+            cpu.write_mem(0x2020, &0xffu32.to_le_bytes()).unwrap();
+            assert_eq!(
+                call(
+                    &mut cpu,
+                    &mut k,
+                    &mut d,
+                    "aygshell.dll",
+                    "SHCreateMenuBar",
+                    &[0x2000]
+                ),
+                DispatchOutcome::ReturnedR0(1)
+            );
+            let hwnd = cpu.read_u32_le(0x201c).unwrap();
+            let bar = &k.gdi.shell_menus.bars[&hwnd];
+            assert_eq!(
+                (bar.sip, bar.background),
+                (sip, background),
+                "size={size} flags={flags:#x} hidden={hidden}"
+            );
+        }
+    }
+
     #[test]
     fn empty_bars_have_independent_menus_and_release_only_their_own_handles() {
         let (mut cpu, mut k, mut d) = setup();

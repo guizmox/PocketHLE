@@ -15,4 +15,8 @@
  <PreferenceScreen android:key="display_options" android:title="Display and controls">
   <SeekBarPreference android:key="controls_opacity" android:title="Control opacity" android:max="100" app:min="10" app:showSeekBarValue="true"/>
  </PreferenceScreen>
+ <PreferenceScreen android:key="platforms" android:title="Platforms">
+  <PreferenceScreen android:key="pocketpc_options" android:title="PocketPC"/>
+  <PreferenceScreen android:key="gizmondo_options" android:title="Gizmondo"/>
+ </PreferenceScreen>
 </PreferenceScreen>

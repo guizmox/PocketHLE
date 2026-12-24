@@ -4,7 +4,8 @@ This is the reference for settings exposed by the Desktop and Android interfaces
 It covers emulator defaults and settings for individual PocketPC, Gizmondo and
 Windows CE entries.
 For one game, open its menu and choose **Settings**. For defaults, choose
-[Emulator](#emulator-options), [PocketPC](#global-pocketpc-options) or
+[Emulator](#emulator-options) or open **Platforms** and select
+[PocketPC](#global-pocketpc-options) or
 [Gizmondo](#global-gizmondo-options). To change a GTShell profile's SIM,
 server or SD card, [open that profile](GIZMONDO.md#gtshell-launch-options).
 For controls, see [Frontend workflows](FRONTENDS.md#factory-input-profiles).
@@ -16,11 +17,14 @@ of the host platform. Platform-specific headings apply to every row below them.
 
 ## Where to change settings
 
-On Desktop, open **Emulator**, **PocketPC**, **Gizmondo**, **Keyboard** or
-**Controller** in the Settings toolbar group. Open a game's menu and choose
-**Settings** for its overrides. **Save** commits a settings draft; **Cancel**
-discards it. On Android, use the library's settings pages or the game's
-**Settings** menu; accepted changes are saved immediately.
+On Desktop, **Settings** groups **Emulator**, **Game options**, **Input** and
+**Platforms**. Under **Input**, select **Keyboard** or **Controller**.
+Under **Platforms**, switch between **PocketPC** and **Gizmondo**. **Save**
+applies changes to both tabs and **Cancel** discards the draft.
+
+On Android, open **Settings → Platforms** from the library and choose the
+device. Use the game's **Settings** menu for overrides. Android saves accepted
+changes immediately.
 
 Unless stated otherwise, relaunch the game to apply changes. Global defaults
 apply to both platforms' games where relevant. An explicit per-game override
@@ -323,7 +327,7 @@ the inspector rejects the entire import. Restore some original PNGs and retry.
 
 ## Global PocketPC options
 
-These are defaults for PocketPC/Windows Mobile games, not Gizmondo settings.
+Open **Settings → Platforms → PocketPC** for PocketPC and Windows Mobile defaults.
 Android groups the layout choice under **Touch controls**.
 
 | Option | Choices and behavior |
@@ -338,7 +342,7 @@ or relative stick aiming.
 
 ## Global Gizmondo options
 
-Open **Settings → Gizmondo options** on Desktop or Android. These settings apply
+Open **Settings → Platforms → Gizmondo** on Desktop or Android. These settings apply
 to Gizmondo entries, including imported GTShell profiles.
 
 | Option | Behavior |
@@ -493,7 +497,7 @@ Gizmondo uses the GoForce 4500 driver profile and its RGB565 EGL catalogue.
 There is no per-game GPU-profile selector or EGL surface-format override. Global
 GPU rendering and GLES internal-resolution choices still apply. Gizmondo has no
 PocketPC Control mode, phone-key swap or per-game PocketPC identity section.
-Use **Gizmondo Options** to configure hardware. PocketHLE-Reborn preserves the stored
+Use **Settings → Platforms → Gizmondo** to configure hardware. PocketHLE-Reborn preserves the stored
 console identity automatically.
 
 ## Other launcher and in-game actions

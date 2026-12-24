@@ -35,7 +35,7 @@ Uninstalling the image removes them. If only the host library is lost,
 **Enable ActSync** reuses the image’s recognized `PocketHLE` partnership.
 It cannot recover records that existed only on the host. Other PCs keep their slots.
 
-- **Desktop** — Open **ActSync (F4)** in the toolbar.
+- **Desktop** — Open **Features → ActSync (F4)**.
 - **Android** — Tap **Menu → ActSync** or hold **Menu**. In controller
   fullscreen, press Back first. Other titles have no ActSync entry.
 
@@ -118,7 +118,8 @@ South to activate it, and **L3** to switch between the toolbar and page.
 
 Features provides **Upscale ×2**, **Scaling Filter**, **Rotation**,
 [**Shaders (F3)**](OPTIONS.md#shaders), **Fullscreen**,
-**Screenshot** and **Record video**. Click **Shaders** to open the library.
+**Screenshot**, **Record video** and [**ActSync (F4)**](#local-actsync).
+Click **Shaders** to open the library.
 Press **F3** to toggle the current display shader. See [display actions and settings](OPTIONS.md#other-launcher-and-in-game-actions)
 for window sizing, and [Scaling Filter](OPTIONS.md#presentation-filter) for the selection
 saved to each entry. Fullscreen gameplay hides the host toolbar.

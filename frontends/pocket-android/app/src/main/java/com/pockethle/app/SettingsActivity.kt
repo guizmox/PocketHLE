@@ -49,14 +49,8 @@ class SettingsActivity : HostKeyActivity() {
                 startActivity(android.content.Intent(requireContext(), ShadersActivity::class.java))
                 true
             }
-            val giz = androidx.preference.PreferenceScreen(requireContext(), null).apply {
-                key = "gizmondo_options"; title = "Gizmondo options"
-            }
-            preferenceScreen.addPreference(giz)
-            val ppc = androidx.preference.PreferenceScreen(requireContext(), null).apply {
-                key = "pocketpc_options"; title = "PocketPC options"
-            }
-            preferenceScreen.addPreference(ppc)
+            val ppc = findPreference<androidx.preference.PreferenceScreen>("pocketpc_options")!!
+            val giz = findPreference<androidx.preference.PreferenceScreen>("gizmondo_options")!!
             fun identityField(screen: androidx.preference.PreferenceScreen, name: String, label: String) {
                 screen.addPreference(androidx.preference.EditTextPreference(requireContext()).apply {
                     key = name; title = label; isPersistent = false

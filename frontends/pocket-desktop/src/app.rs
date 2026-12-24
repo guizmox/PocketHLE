@@ -822,6 +822,12 @@ enum Screen {
     Run,
 }
 
+impl Screen {
+    fn is_platform(self) -> bool {
+        matches!(self, Self::PocketPcOptions | Self::GizmondoOptions)
+    }
+}
+
 /// Where a held guest button came from.
 ///
 /// The on-screen pad and the physical keyboard can hold the same VK at
@@ -1986,8 +1992,7 @@ impl PocketLauncher {
             Screen::Settings => Some(Action::Emulator),
             Screen::Shaders => Some(Action::Shaders),
             Screen::GameSettings => Some(Action::Game),
-            Screen::PocketPcOptions => Some(Action::PocketPc),
-            Screen::GizmondoOptions => Some(Action::Gizmondo),
+            Screen::PocketPcOptions | Screen::GizmondoOptions => Some(Action::Platforms),
             Screen::About => Some(Action::About),
             Screen::InputSettings => Some(Action::Input),
             Screen::ActSync => Some(Action::ActSync),
@@ -2081,13 +2086,19 @@ impl PocketLauncher {
                 self.release_all_keys();
                 self.screen = Screen::ActSync;
             }
-            Action::Emulator | Action::Input | Action::PocketPc | Action::Gizmondo => {
+            Action::Platforms if self.screen.is_platform() => {}
+            Action::Emulator | Action::Input | Action::Platforms => {
                 self.release_all_keys();
                 self.config_draft = Some(self.settings_draft());
                 self.screen = match action {
                     Action::Emulator => Screen::Settings,
-                    Action::PocketPc => Screen::PocketPcOptions,
-                    Action::Gizmondo => Screen::GizmondoOptions,
+                    Action::Platforms => {
+                        if self.library_tab == crate::deck_navigation::LibraryTab::Gizmondo {
+                            Screen::GizmondoOptions
+                        } else {
+                            Screen::PocketPcOptions
+                        }
+                    }
                     _ => {
                         self.bindings_visual.clear_live();
                         Screen::InputSettings
@@ -3533,8 +3544,6 @@ impl PocketLauncher {
         };
         let mut save_clicked = false;
         let mut cancel_clicked = false;
-        let gizmondo = self.screen == Screen::GizmondoOptions;
-        let pocketpc = self.screen == Screen::PocketPcOptions;
         let input = self.screen == Screen::InputSettings;
         if input {
             ui.horizontal(|ui| {
@@ -3554,7 +3563,19 @@ impl PocketLauncher {
                     }
                 });
             });
+        } else if self.screen.is_platform() {
+            ui.horizontal(|ui| {
+                ui.heading("Platforms");
+                for (page, label) in [
+                    (Screen::PocketPcOptions, "PocketPC"),
+                    (Screen::GizmondoOptions, "Gizmondo"),
+                ] {
+                    crate::controller_ui::selectable_value(ui, &mut self.screen, page, label);
+                }
+            });
         }
+        let gizmondo = self.screen == Screen::GizmondoOptions;
+        let pocketpc = self.screen == Screen::PocketPcOptions;
         let scroll_id = if input {
             if self.input_controller {
                 "controller_scroll"
@@ -3569,8 +3590,8 @@ impl PocketLauncher {
             "emulator_options_scroll"
         };
         ScrollArea::vertical().id_source(scroll_id).auto_shrink([false,false]).show(ui,|ui| {
-        if !input {
-            ui.heading(if gizmondo { "Gizmondo options" } else if pocketpc { "PocketPC options" } else { "Emulator Options" });
+        if self.screen == Screen::Settings {
+            ui.heading("Emulator Options");
         }
         if input { self.ui_keybindings(ui, &mut draft);save_clicked |= self.bindings_visual.take_quick_save(); } else {
         if gizmondo {
@@ -3755,7 +3776,7 @@ impl PocketLauncher {
         ui.add_space(12.0);
         }
 
-        if Self::SHOW_GLOBAL_DEVICE_IDENTITY && (gizmondo || pocketpc) {
+        if Self::SHOW_GLOBAL_DEVICE_IDENTITY && self.screen.is_platform() {
         ui.separator();
         ui.label("Device identity");
         ui.label(if gizmondo { "Used instead of the WinCE identity for Gizmondo titles." } else { "Used by WinCE applications outside the Gizmondo profile." });
@@ -3786,7 +3807,7 @@ impl PocketLauncher {
         });
         crate::controller_ui::scroll_focus(ui);
         });
-        if save_clicked && Self::SHOW_GLOBAL_DEVICE_IDENTITY && (gizmondo || pocketpc) {
+        if save_clicked && Self::SHOW_GLOBAL_DEVICE_IDENTITY && self.screen.is_platform() {
             if draft
                 .preset_text(gizmondo)
                 .map(|s| s.is_empty())
@@ -8974,8 +8995,7 @@ impl eframe::App for PocketLauncher {
                 | Screen::PocketPcOptions
                 | Screen::InputSettings => {
                     let page = match self.screen {
-                        Screen::GizmondoOptions => "gizmondo_options",
-                        Screen::PocketPcOptions => "pocketpc_options",
+                        Screen::GizmondoOptions | Screen::PocketPcOptions => "platforms",
                         Screen::InputSettings => "input_settings",
                         _ => "emulator_settings",
                     };
