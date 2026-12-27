@@ -66,9 +66,9 @@ class InputSettingsActivity : HostKeyActivity() {
         super.onPause()
     }
 
-    override fun onWindowFocusChanged(focused: Boolean) {
-        super.onWindowFocusChanged(focused)
-        if (!focused) {
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
             if (assignmentDialog == null) shortcuts.clear()
             liveInput.clear()
             refreshLive()
@@ -161,10 +161,15 @@ class InputSettingsActivity : HostKeyActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val recognized = recordKey(event)
-        if (controllerEvent(event) && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER)
+        if (controllerEvent(event)) {
+            if (event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (event.action == KeyEvent.ACTION_DOWN) navigateMenu(event.keyCode)
+                return true
+            }
             return super.dispatchKeyEvent(event)
+        }
         if (handleHostKeyEvent(event)) return true
-        if (event.keyCode == KeyEvent.KEYCODE_BACK && !controllerEvent(event))
+        if (event.keyCode == KeyEvent.KEYCODE_BACK)
             return super.dispatchKeyEvent(event)
         return if (recognized) true else super.dispatchKeyEvent(event)
     }
@@ -228,15 +233,24 @@ class InputSettingsActivity : HostKeyActivity() {
         return strongest
     }
 
+    // Traverse every control, including the horizontal profile and input tabs.
+    private fun navigateMenu(key: Int) {
+        if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (currentFocus is android.widget.SeekBar) sendKey(key) { super.dispatchKeyEvent(it) }
+            return
+        }
+        val direction = if (key == KeyEvent.KEYCODE_DPAD_UP) View.FOCUS_BACKWARD else View.FOCUS_FORWARD
+        val current = currentFocus
+        val next = current?.focusSearch(direction) ?: window.decorView.getFocusables(direction).firstOrNull()
+        next?.requestFocusFromTouch()
+    }
+
     private val directions = ControllerDirections()
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) {
             recordMotion(event)
-            return directions.dispatch(event) { direction ->
-                super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, direction))
-                super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, direction))
-            }
+            return directions.dispatch(event, ::navigateMenu)
         }
         return super.dispatchGenericMotionEvent(event)
     }
@@ -771,7 +785,7 @@ class InputSettingsActivity : HostKeyActivity() {
                             return
                         }
                         "Escape",
-                        "East" -> {
+                        "North" -> {
                             dismiss()
                             return
                         }
@@ -808,7 +822,7 @@ class InputSettingsActivity : HostKeyActivity() {
                             )
                             content.addView(
                                 text(
-                                    ControllerLabels.text("Up / Down to choose · Enter / {South} to apply · Escape / {East} to cancel")
+                                    ControllerLabels.text("Up / Down to choose · Enter / {South} to apply · Escape / {North} to cancel")
                                 )
                             )
                             if (long)

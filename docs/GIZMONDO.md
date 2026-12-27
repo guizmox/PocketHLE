@@ -663,7 +663,7 @@ not receive these overrides.
 | Manual coordinates | Enter latitude −90..90 and longitude −180..180. Coordinates and the chosen mode are remembered. |
 | Fill GPS | Android only: fills the draft coordinates from the device location. Does not enable Fake GPS automatically. |
 | Colors multiplayer server | Uses the remembered server address; blank restores the default replacement server. |
-| Unlock Turf Wars + Tag Editor | Explicitly unlocks these features while preserving missions, money and other save data. Does not run automatically. On Steam Deck, X invokes this action. |
+| Unlock Turf Wars + Tag Editor | Explicitly unlocks these features while preserving missions, money and other save data. Does not run automatically. |
 
 **Start** saves the choices and launches; **Cancel** discards draft changes.
 Simulated GPS does not require host location access. For real GPS, leave Fake GPS

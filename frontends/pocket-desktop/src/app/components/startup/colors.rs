@@ -9,19 +9,6 @@ enum Command {
     Unlock,
 }
 
-fn shortcut(inputs: &mut ColorsInputs<'_>, cancel: bool) -> Option<Command> {
-    let unlock = inputs.actions.drain(..).any(|action| action == "West");
-    if inputs.busy {
-        None
-    } else if cancel {
-        Some(Command::Cancel)
-    } else if unlock && !inputs.running {
-        Some(Command::Unlock)
-    } else {
-        None
-    }
-}
-
 fn gps_options(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
     crate::controller_ui::checkbox(ui, &mut draft.gps_fixed_enabled, "Fake GPS")
         .on_hover_text("Use a simulated position instead of host location.");
@@ -80,11 +67,12 @@ fn gps_options(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
 
 fn show(
     ctx: &egui::Context,
-    mut inputs: ColorsInputs<'_>,
+    inputs: ColorsInputs,
     languages: &[ColorsLanguage],
     draft: &mut LauncherConfig,
 ) -> Option<Command> {
-    let mut command = shortcut(&mut inputs, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+    let mut command = (!inputs.busy && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+        .then_some(Command::Cancel);
     egui::Window::new("Colors startup")
         .collapsible(false)
         .resizable(false)
@@ -168,14 +156,14 @@ impl StartupPrompts {
     pub(in crate::app) fn ui_colors_startup(
         &mut self,
         ctx: &egui::Context,
-        inputs: ColorsInputs<'_>,
+        inputs: ColorsInputs,
         library: &mut Library,
     ) -> ColorsAction {
         if let Some((title, message)) = self.colors_notice.clone() {
             let mut close = ctx.input(|input| {
                 input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Escape)
             });
-            inputs.actions.clear();
+
             egui::Window::new(title)
                 .collapsible(false)
                 .resizable(false)
@@ -236,23 +224,5 @@ mod tests {
             Some("https://server.example")
         );
         assert!(endpoint("server.example/path").is_none());
-    }
-    #[test]
-    fn controller_drains_an_action_batch_without_replaying_it() {
-        let mut actions = vec!["West".into(), "West".into()];
-        let mut inputs = ColorsInputs {
-            actions: &mut actions,
-            busy: false,
-            running: false,
-        };
-        assert_eq!(shortcut(&mut inputs, false), Some(Command::Unlock));
-        assert!(inputs.actions.is_empty());
-        inputs.running = true;
-        inputs.actions.push("West".into());
-        assert_eq!(shortcut(&mut inputs, false), None);
-        inputs.busy = true;
-        inputs.actions.push("West".into());
-        assert_eq!(shortcut(&mut inputs, false), None);
-        assert!(inputs.actions.is_empty());
     }
 }

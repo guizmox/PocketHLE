@@ -36,3 +36,38 @@ internal class ControllerDirections {
         return true
     }
 }
+
+/** A pad can report one squeeze through both a button and an axis. */
+internal class ToolbarTriggers {
+    private val keys = mutableSetOf<Pair<Int, Boolean>>()
+    private val axes = mutableSetOf<Pair<Int, Boolean>>()
+
+    private fun update(source: MutableSet<Pair<Int, Boolean>>, device: Int, right: Boolean,
+                       pressed: Boolean, step: (Boolean) -> Unit) {
+        val key = device to right
+        val wasDown = key in keys || key in axes
+        if (!pressed) source.remove(key)
+        else if (source.add(key) && !wasDown) step(right)
+    }
+
+    fun key(event: KeyEvent, step: (Boolean) -> Unit) {
+        if (event.repeatCount != 0) return
+        update(keys, event.deviceId, event.keyCode == KeyEvent.KEYCODE_BUTTON_R2,
+            event.action == KeyEvent.ACTION_DOWN, step)
+    }
+
+    fun motion(event: MotionEvent, step: (Boolean) -> Unit) {
+        if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return
+        fun axis(id: Int, fallback: Int, right: Boolean) {
+            val value = maxOf(event.getAxisValue(id), event.getAxisValue(fallback))
+            if (value >= 0.6f || value <= 0.3f) update(axes, event.deviceId, right, value >= 0.6f, step)
+        }
+        axis(MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE, false)
+        axis(MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS, true)
+    }
+
+    fun clear() {
+        keys.clear()
+        axes.clear()
+    }
+}

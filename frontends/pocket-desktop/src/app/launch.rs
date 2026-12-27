@@ -66,7 +66,6 @@ impl PocketLauncher {
 
     pub(super) fn ui_colors_startup(&mut self, ctx: &egui::Context) {
         let inputs = ColorsInputs {
-            actions: &mut self.deck_library_actions,
             running: self.running_game.is_some(),
             busy: self.library_busy,
         };

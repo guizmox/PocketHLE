@@ -91,7 +91,7 @@ impl Viewer {
             self.fullscreen = true;
         }
     }
-    /// B/Escape first leave fullscreen; in windowed mode they close playback.
+    /// The top button or Escape will first leave fullscreen; in windowed mode they close playback.
     pub fn show(&mut self, ctx: &egui::Context, actions: &[String]) -> bool {
         if actions.iter().any(|a| a == "North") || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.fullscreen {

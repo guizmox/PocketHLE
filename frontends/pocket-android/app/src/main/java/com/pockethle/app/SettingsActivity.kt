@@ -355,7 +355,7 @@ class SettingsActivity : HostKeyActivity() {
                     val response = result.getOrNull()
                     if (isAdded) {
                         val ok = response?.optBoolean("ok") == true
-                        AlertDialog.Builder(requireContext())
+                        AlertDialog.Builder(requireContext()).setOnKeyListener(DialogMenuKeys())
                             .setTitle(if (ok) "CAB cleanup complete" else "CAB cleanup failed")
                             .setMessage(
                                 response?.optString(if (ok) "message" else "error")

@@ -7,7 +7,7 @@ pub(super) fn field(ui: &mut Ui, query: &mut String) -> bool {
     if !active {
         ui.memory_mut(|m| m.surrender_focus(id));
     }
-    let mut changed = false;
+    let mut changed = crate::controller_ui::apply_keyboard_edit(ui, id, query);
     if active && ui.input(|i| i.focused) {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             changed = !query.is_empty();

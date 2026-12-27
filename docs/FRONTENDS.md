@@ -113,8 +113,8 @@ Unsupported items may stay local. Each unencrypted library holds up to
 
 The toolbar groups **Game library**, **Settings**, **Features**, **Snapshot** and
 **About**. Small windows scroll horizontally. **ZL/ZR** (L2/R2) step through
-enabled toolbar buttons. **L/R** (L1/R1) change library tabs. **L3** switches
-between the toolbar and the page.
+enabled toolbar buttons. **North** returns to the page. **L/R** (L1/R1)
+change library tabs. **West** opens search on the games page.
 
 Use the D-pad or left stick to navigate. In settings, up/down moves between
 controls and left/right adjusts sliders. **South** (bottom) activates the
@@ -422,6 +422,14 @@ an OS-delivered input. Android has no standard adapter for it. Android prompts
 use input metadata or positional names. See [Desktop prompts](#desktop-button-toolbar)
 for SDL3 labels.
 
+## Android controller navigation
+
+In PocketHLE menus, the bottom button activates and the top button goes back.
+In the library, use L/R for tabs, ZL/ZR for toolbar actions, the right button
+for game options and the left button for search. Android controls system file
+pickers and the on-screen keyboard. In Input, up/down moves between controls
+and left/right adjusts the selected slider.
+
 ## Visual input editor — desktop and Android
 
 Open **Input** and select **Keyboard** or **Controller**. Choose the PocketPC or Gizmondo device
@@ -438,7 +446,7 @@ To change an assignment:
 
 During controller capture, the next button is the input to assign.
 Once the command list opens, use up/down to browse and Enter/South to accept.
-Cancel with Escape or North on Desktop, or East or Back on Android.
+Use North to cancel, Escape on Desktop or system Back on Android.
 **Back to overview** leaves the draft unsaved. Reset restores that input device's
 factory bindings for both profiles; it still requires Save. Android loads bindings
 at game launch, so restart a running game after saving.
@@ -509,7 +517,8 @@ with a live overlay and these controls below the image:
 | Control | Controller shortcut | Effect |
 | --- | --- | --- |
 | Grid-size selector | L1 + R1 | Cycle grid sizes |
-| Configure Grid / Resume Game | L2 + R2 | Enter or leave editing |
+| Configure Grid | L2 + R2 | Enter editing |
+| Resume Game | North | Save and return to play |
 | Clear selected assignment | L3 + R3 | Remove the selected cell's binding |
 | Clear Grid | — | Remove all bindings, retaining dimensions |
 
@@ -772,9 +781,9 @@ Detector Veles's emulated compass derives from tilt, not magnetic north.
 ## Desktop capture gallery
 
 The **Recordings** tab contains screenshots and videos. South opens. West requests
-deletion through a confirmation initially selecting Cancel. Directions choose,
+deletion through a confirmation initially selecting Cancel. Up/down chooses,
 South accepts and North cancels. East shares where supported. In the viewer,
-North leaves fullscreen or closes playback.
+North leaves fullscreen or closes playback. Move up from the first row to refresh the gallery.
 
 ## Desktop recording under encoder load
 

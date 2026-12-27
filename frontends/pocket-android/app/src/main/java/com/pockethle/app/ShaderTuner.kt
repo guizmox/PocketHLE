@@ -59,6 +59,7 @@ internal class ShaderTuner(
     private val buttons = LinearLayout(context).apply { gravity = Gravity.CENTER }
     private val left = ScrollView(context)
     private val right = ScrollView(context)
+    private val menuButtons = MenuButtons()
     private val directions = ControllerDirections()
     private val navigation = mutableListOf<View>()
 
@@ -100,15 +101,19 @@ internal class ShaderTuner(
     fun motion(event: MotionEvent) = directions.dispatch(event, ::move)
 
     fun controllerKey(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            move(event.keyCode)
-        } else if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER -> findFocus()?.performClick()
-                KeyEvent.KEYCODE_BUTTON_B -> cancel()
-            }
-        }
+        if (menuButtons.handle(event) { code ->
+                when (code) {
+                    KeyEvent.KEYCODE_BUTTON_A -> findFocus()?.performClick()
+                    KeyEvent.KEYCODE_BUTTON_Y -> cancel()
+                }
+            }) return true
+        if (event.action == KeyEvent.ACTION_DOWN) move(event.keyCode)
         return true
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) menuButtons.clear()
     }
 
     private fun move(key: Int) {

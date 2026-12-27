@@ -62,7 +62,7 @@ object GameInformation {
             })
             content.addView(details)
         }
-        AlertDialog.Builder(context).setTitle(title)
+        AlertDialog.Builder(context).setOnKeyListener(DialogMenuKeys()).setTitle(title)
             .setView(ScrollView(context).apply { addView(content) })
             .setPositiveButton(android.R.string.ok, null).show()
     }

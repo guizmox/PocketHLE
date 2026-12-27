@@ -108,11 +108,28 @@ abstract class HostKeyActivity : AppCompatActivity() {
         }
     }
 
+    private val menuButtons = MenuButtons()
+
+    protected open fun menuAction(code: Int) {
+        when (code) {
+            KeyEvent.KEYCODE_BUTTON_A -> sendKey(KeyEvent.KEYCODE_DPAD_CENTER) { super.dispatchKeyEvent(it) }
+            KeyEvent.KEYCODE_BUTTON_Y -> onBackPressedDispatcher.onBackPressed()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) menuButtons.clear()
+    }
+
     override fun onPause() {
+        menuButtons.clear()
         hostController.clear()
         super.onPause()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        if (handleHostKeyEvent(event)) true else super.dispatchKeyEvent(event)
+        handleHostKeyEvent(event) ||
+            menuButtons.handle(event, ::menuAction) ||
+            super.dispatchKeyEvent(event)
 }

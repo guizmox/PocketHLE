@@ -98,7 +98,7 @@ impl Prompts {
         };
         // Refresh while the prompt is visible so a terminated guest takes it down.
         ctx.request_repaint_after(Duration::from_millis(100));
-        crate::controller_ui::claim_modal_input(ctx);
+        crate::toolbar_ui::show_hint(ctx, "↑↓: choose   {South}: select   {North}: cancel");
         egui::CentralPanel::default().show(ctx, |_| {});
         let mut cancel = ctx.input(|input| input.key_pressed(egui::Key::Escape));
         let mut send = false;
@@ -115,9 +115,12 @@ impl Prompts {
                         ui.add(egui::Label::new(prompt.message.text.as_str()).wrap(true));
                     });
                 ui.label("Your carrier may charge for sending this SMS.");
-                ui.horizontal(|ui| {
-                    cancel |= ui.button("Cancel").clicked();
-                    send = ui.button("Send SMS").clicked();
+                // Cancel is the initial focus. Sending always requires a separate selection.
+                crate::controller_ui::page_scope(ui, "sms_consent", |ui| {
+                    ui.horizontal(|ui| {
+                        cancel |= crate::controller_ui::button(ui, "Cancel").clicked();
+                        send = crate::controller_ui::button(ui, "Send SMS").clicked();
+                    });
                 });
             });
         if cancel || send {
@@ -144,5 +147,35 @@ impl Prompts {
             ctx.request_repaint();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn first_controller_confirmation_cancels_without_transport() {
+        let prompts = Prompts::default();
+        let mut op = prompts
+            .submit(
+                Message::new("1".into(), "test".into()).unwrap(),
+                Box::new(|_, _| panic!("unexpected transport")),
+            )
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut nav = crate::controller_ui::Navigation::default();
+        for control in ["", "", "South"] {
+            if !control.is_empty() {
+                nav.press(control);
+            }
+            let mut raw = egui::RawInput::default();
+            nav.prepare_input(&ctx, &mut raw, true);
+            let _ = ctx.run(raw, |ctx| {
+                crate::controller_ui::begin_frame(ctx);
+                assert!(prompts.show(ctx));
+                nav.show(ctx);
+            });
+        }
+        assert!(matches!(op.poll(), Some(Outcome::Cancelled)));
     }
 }

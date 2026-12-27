@@ -352,7 +352,9 @@ impl PocketLauncher {
             }
         } else if down {
             if control == "North" {
-                self.toggle_live_grid();
+                if !self.controller_ui.back(ctx) {
+                    self.toggle_live_grid();
+                }
             } else if matches!(control, "Start" | "Select" | "Mode" | "Misc1") {
                 if let Some(e) = self.stylus.editor_mut() {
                     e.message = "Reserved PocketHLE-Reborn input.".into();
@@ -459,7 +461,9 @@ impl PocketLauncher {
                     self.grid.mark_dirty();
                 }
             } else if index >= 2 {
-                self.toggle_live_grid();
+                if !self.stylus.editing() {
+                    self.toggle_live_grid();
+                }
             } else {
                 let grid = &self.running_stylus_grid;
                 let size = (grid.columns.max(grid.rows), grid.columns.min(grid.rows));

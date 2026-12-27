@@ -31,8 +31,7 @@ internal class LiveTouchGrid(
     private var waiting = false
     private var dirty = false
     private var portrait = grid.columns < grid.rows
-    private var navigationDirection = 0
-    private var nextNavigation = 0L
+    private val directions = ControllerDirections()
     private var gameDisplayRect = DisplayRect(0, 0, 0, 0)
     private var sizes = StylusGridConfig.sizes
     private val held = BooleanArray(6)
@@ -107,7 +106,7 @@ internal class LiveTouchGrid(
         column.addView(controls)
         column.addView(TextView(context).apply {
             gravity = android.view.Gravity.CENTER
-            text = "L1 + R1  Grid size  ·  L2 + R2  Edit  ·  L3 + R3  Clear selected"
+            text = "L1 + R1  Grid size  ·  L2 + R2  Edit  ·  Top button  Resume  ·  L3 + R3  Clear selected"
         })
         column.addView(status)
         toggle.text = "Configure Grid"
@@ -217,7 +216,7 @@ internal class LiveTouchGrid(
                 resize(next)
                 sizePicker.setSelection(next)
             }
-            2, 3 -> toggleEditing()
+            2, 3 -> if (!editing) toggleEditing()
             4, 5 -> if (editing) {
                 waiting = false
                 grid.bindings.removeAll { it.cell == selected }
@@ -290,7 +289,7 @@ internal class LiveTouchGrid(
         } else {
             when (name) {
                 "South", "Enter" -> waitForInput()
-                "East" -> toggleEditing()
+                "North" -> toggleEditing()
                 "DPadLeft", "ArrowLeft", "Left" -> moveSelection(-1, 0)
                 "DPadRight", "ArrowRight", "Right" -> moveSelection(1, 0)
                 "DPadUp", "ArrowUp", "Up" -> moveSelection(0, -1)
@@ -334,27 +333,14 @@ internal class LiveTouchGrid(
                 ?.let { assign(GridInput("controller", it.first)) }
         }
         if (editing && !wasWaiting && before) {
-            val x = event.getAxisValue(MotionEvent.AXIS_HAT_X).takeIf { kotlin.math.abs(it) > .5f }
-                ?: event.getAxisValue(MotionEvent.AXIS_X)
-            val y = event.getAxisValue(MotionEvent.AXIS_HAT_Y).takeIf { kotlin.math.abs(it) > .5f }
-                ?: event.getAxisValue(MotionEvent.AXIS_Y)
-            val direction = when {
-                x < -.5f -> 1
-                x > .5f -> 2
-                y < -.5f -> 3
-                y > .5f -> 4
-                else -> 0
-            }
-            if (direction != 0 && (direction != navigationDirection || event.eventTime >= nextNavigation)) {
-                when (direction) {
-                    1 -> moveSelection(-1, 0)
-                    2 -> moveSelection(1, 0)
-                    3 -> moveSelection(0, -1)
-                    4 -> moveSelection(0, 1)
+            directions.dispatch(event) { key ->
+                when (key) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> moveSelection(-1, 0)
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> moveSelection(1, 0)
+                    KeyEvent.KEYCODE_DPAD_UP -> moveSelection(0, -1)
+                    KeyEvent.KEYCODE_DPAD_DOWN -> moveSelection(0, 1)
                 }
-                nextNavigation = event.eventTime + 180
             }
-            navigationDirection = direction
         }
         return before || editing
     }

@@ -11,22 +11,42 @@ impl PocketLauncher {
             "D-pad / left stick ↑↓: navigate   {South}: select   {North}: back"
         } else if let Some(dialog) = &self.file_dialog {
             dialog.controller_hint()
-        } else if self.remove_game.is_some()
-            || self.release_prompt_ready()
-            || self.imports.demo().is_some()
-        {
+        } else if self.imports.demo().is_some() {
+            "{South}: separate games   {North}: keep launcher"
+        } else if self.remove_game.is_some() || self.release_prompt_ready() {
             "{South}: confirm   {North}: cancel"
-        } else if self.startup.colors_open() {
-            "D-pad / left stick: navigate   {South}: select   {North}: back   {West}: unlock"
-        } else if self.screen == Screen::Run && self.shader_library.tuner.is_some() {
+        } else if self.library_busy && self.imports.pending().is_none() && !self.dialog_open() {
+            return None;
+        } else if self.imports.setup_active() {
+            "↑↓: navigate   {South}: select   {North}: keep current settings"
+        } else if self.shader_library.inspector.recording_menu_open() {
+            "↑↓: choose   {South}: select   {North}: resume game"
+        } else if self.screen == Screen::Run
+            && toolbar_focused(ctx)
+            && self.shader_library.tuner.is_some()
+        {
+            "{South}: open   {North}: return to sliders   Left/right trigger: toolbar"
+        } else if self.screen == Screen::Run
+            && self.shader_library.tuner.is_some()
+            && self.file_dialog.is_none()
+        {
             "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: select   {North}: cancel"
         } else if self.dialog_open()
             || self.library_busy
-            || self.imports.setup_active()
             || self.rename_draft.is_some()
             || self.information_game.is_some()
         {
             "D-pad / left stick: navigate   {South}: select   {North}: back"
+        } else if self.screen == Screen::Run && self.grid.live() && self.stylus.editing() {
+            if self
+                .stylus
+                .editor()
+                .is_some_and(|editor| editor.waiting.is_some())
+            {
+                "Press an input to assign it   Escape: cancel"
+            } else {
+                "↑↓: navigate   {South}: select   {North}: resume   L1 + R1: grid size   L3 + R3: clear selection"
+            }
         } else if self.screen == Screen::Run {
             return None;
         } else if self.screen == Screen::InputSettings && self.bindings_visual.quick_active() {
@@ -38,18 +58,26 @@ impl PocketLauncher {
             self.recordings_gallery.controller_hint()
         } else if toolbar_focused(ctx) {
             if self.screen == Screen::Library {
-                "D-pad / left stick: navigate   {South}: open   {North}: back   Shoulders: tabs   Left/right trigger: toolbar   L3: switch section"
+                "{South}: open   {North}: return to content   Shoulders: tabs   Left/right trigger: toolbar"
             } else {
-                "D-pad / left stick: navigate   {South}: open   {North}: back   Left/right trigger: toolbar   L3: switch section"
+                "{South}: open   {North}: return to content   Left/right trigger: toolbar"
             }
         } else if self.screen == Screen::Library {
             if self.library_tab == LibraryTab::Recordings {
                 self.recordings_gallery.controller_hint()
+            } else if self.selected_game.is_none() {
+                if self.library_query.is_empty() {
+                    "{South}: import   {West}: search   Shoulders: tabs   Left/right trigger: toolbar"
+                } else {
+                    "{North}: clear search   {West}: search   Shoulders: tabs   Left/right trigger: toolbar"
+                }
+            } else if !self.library_query.is_empty() {
+                "D-pad / left stick: navigate   {South}: play   {East}: game options   {West}: search   {North}: clear search   Shoulders: tabs   Left/right trigger: toolbar"
             } else {
-                "D-pad / left stick: navigate   {South}: play   {East}: game options   {North}: back   Shoulders: tabs   Left/right trigger: toolbar   L3: switch section"
+                "D-pad / left stick: navigate   {South}: play   {East}: game options   {West}: search   {North}: back   Shoulders: tabs   Left/right trigger: toolbar"
             }
         } else if self.screen == Screen::InputSettings && self.input_controller {
-            "D-pad / left stick: navigate   {South}: select   {North}: back   L3 + R3: assign   Left/right trigger: toolbar   L3: switch section"
+            "D-pad / left stick: navigate   {South}: select   {North}: back   L3 + R3: assign   Left/right trigger: toolbar"
         } else {
             crate::toolbar_ui::NAV_HINT
         };
@@ -111,7 +139,7 @@ impl PocketLauncher {
                 self.screen = Screen::Shaders;
                 return;
             }
-            if console_only {
+            if console_only && self.shader_library.tuner.is_none() {
                 self.ui_game_only(ui, true);
                 return;
             }
@@ -214,7 +242,11 @@ impl PocketLauncher {
         {
             self.game_menu_parent = None;
         }
-        if self.screen != Screen::Run || self.shader_library.tuner.is_some() {
+        if self.screen != Screen::Run
+            || self.shader_library.tuner.is_some()
+            || self.shader_library.inspector.recording_menu_open()
+            || (self.grid.live() && self.stylus.editing())
+        {
             self.controller_ui.show(ctx);
         }
     }

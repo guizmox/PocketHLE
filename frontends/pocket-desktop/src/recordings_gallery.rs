@@ -33,6 +33,7 @@ pub struct Gallery {
     player: Option<capture_viewer::Viewer>,
     refreshed: Option<Instant>,
     selected: usize,
+    refresh_selected: bool,
     columns: usize,
     scroll: bool,
     error: Option<String>,
@@ -147,11 +148,13 @@ impl Gallery {
         if self.player.is_some() {
             "←→: seek   {South}: toggle fullscreen   {North}: back"
         } else if self.delete.is_some() {
-            "↑↓ / ←→: choose   {South}: confirm   {North}: cancel"
+            "↑↓: choose   {South}: confirm   {North}: cancel"
+        } else if self.refresh_selected || self.entries.is_empty() {
+            "{South}: refresh   ↓: captures   Shoulders: tabs   Left/right trigger: toolbar"
         } else if self.share.available() {
-            "D-pad / left stick: navigate   {South}: open   {North}: back   {East}: share   {West}: delete   Shoulders: tabs   Left/right trigger: toolbar   L3: switch section"
+            "D-pad / left stick: navigate   {South}: open   {North}: back   {East}: share   {West}: delete   Shoulders: tabs   Left/right trigger: toolbar"
         } else {
-            "D-pad / left stick: navigate   {South}: open   {North}: back   {West}: delete   Shoulders: tabs   Left/right trigger: toolbar   L3: switch section"
+            "D-pad / left stick: navigate   {South}: open   {North}: back   {West}: delete   Shoulders: tabs   Left/right trigger: toolbar"
         }
     }
 
@@ -199,7 +202,7 @@ impl Gallery {
                 ui.label("Permanently delete this file?");
                 ui.label(crate::controller_labels::text(
                     ctx,
-                    "Left / right: choose · {South}: confirm · {North}: cancel",
+                    "Up / down: choose · {South}: confirm · {North}: cancel",
                 ));
                 ui.horizontal(|ui| {
                     cancel = ui
@@ -225,12 +228,8 @@ impl Gallery {
             for action in std::mem::take(&mut actions) {
                 match action.as_str() {
                     "North" => self.delete = None,
-                    "DPadLeft" | "LeftStickLeft" | "DPadUp" | "LeftStickUp" => {
-                        self.delete_confirm = false
-                    }
-                    "DPadRight" | "LeftStickRight" | "DPadDown" | "LeftStickDown" => {
-                        self.delete_confirm = true
-                    }
+                    "DPadUp" | "LeftStickUp" => self.delete_confirm = false,
+                    "DPadDown" | "LeftStickDown" => self.delete_confirm = true,
                     "South" => {
                         if self.delete_confirm {
                             self.delete_capture();
@@ -283,11 +282,32 @@ impl Gallery {
                 Err(error) => self.error = Some(error),
             }
         }
+        if ui.input(|i| i.pointer.any_pressed()) {
+            self.refresh_selected = false;
+        }
         let mut force = false;
+        actions.retain(|control| {
+            match control.as_str() {
+                "DPadUp" | "LeftStickUp" if self.selected < self.columns => {
+                    self.refresh_selected = true
+                }
+                "DPadDown" | "LeftStickDown" if self.refresh_selected => {
+                    self.refresh_selected = false
+                }
+                "South" if self.refresh_selected || self.entries.is_empty() => force = true,
+                _ => return !self.refresh_selected,
+            }
+            false
+        });
         ui.horizontal(|ui| {
             ui.heading("Recordings");
             ui.label(format!("{} captures", self.entries.len()));
-            force = ui.button("Refresh").clicked();
+            force |= ui
+                .add(
+                    egui::Button::new("Refresh")
+                        .selected(self.refresh_selected || self.entries.is_empty()),
+                )
+                .clicked();
             if self.pending.is_some() {
                 ui.spinner();
             }
@@ -362,8 +382,12 @@ impl Gallery {
                                 8.,
                                 egui::Color32::from_rgb(28, 29, 32),
                                 egui::Stroke::new(
-                                    if index == self.selected { 2. } else { 1. },
-                                    if index == self.selected {
+                                    if index == self.selected && !self.refresh_selected {
+                                        2.
+                                    } else {
+                                        1.
+                                    },
+                                    if index == self.selected && !self.refresh_selected {
                                         egui::Color32::LIGHT_BLUE
                                     } else {
                                         egui::Color32::GRAY
@@ -522,7 +546,7 @@ mod tests {
         );
         assert!(capture.exists());
         draw(&mut gallery, &["West"]);
-        draw(&mut gallery, &["DPadRight", "DPadRight", "South"]);
+        draw(&mut gallery, &["DPadDown", "DPadDown", "South"]);
         assert!(!capture.exists());
         assert!(gallery.entries.is_empty());
         assert!(gallery.delete.is_none());

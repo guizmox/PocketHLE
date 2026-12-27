@@ -186,7 +186,7 @@ fn separator(ui: &mut Ui) {
 }
 
 pub const NAV_HINT: &str =
-    "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: open / select   {North}: back   Left/right trigger: toolbar   L3: switch section";
+    "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: open / select   {North}: back   Left/right trigger: toolbar";
 
 pub fn show_hint(ctx: &egui::Context, hint: &str) {
     // A bottom panel otherwise starts with the previous frame's height and
@@ -542,7 +542,7 @@ mod tests {
                 .shapes
                 .iter()
                 .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text().ends_with("L3: switch section") => {
+                    egui::Shape::Text(t) if t.galley.text().ends_with("trigger: toolbar") => {
                         Some((s.clip_rect, t))
                     }
                     _ => None,
@@ -595,58 +595,6 @@ mod tests {
     }
 
     #[test]
-    fn controller_moves_between_real_rows_and_l3_returns_to_page() {
-        let ctx = egui::Context::default();
-        let mut nav = Navigation::default();
-        let state = state();
-        let (_, _, page) = frame(&ctx, &mut nav, &state, 1280.0, vec![]);
-        ctx.memory_mut(|m| m.request_focus(page));
-        frame(&ctx, &mut nav, &state, 1280.0, vec![]);
-        nav.press("LeftThumb");
-        let (output, _, _) = frame(&ctx, &mut nav, &state, 1280.0, vec![]);
-        let focused = ctx
-            .read_response(ctx.memory(|m| m.focused()).unwrap())
-            .unwrap();
-        assert!(focused
-            .rect
-            .contains(text_rect(&output.shapes, "Library (F8)").center()));
-        nav.press("DPadDown");
-        let (output, _, _) = frame(&ctx, &mut nav, &state, 1280.0, vec![]);
-        nav.release("DPadDown");
-        let focused = ctx
-            .read_response(ctx.memory(|m| m.focused()).unwrap())
-            .unwrap();
-        assert!(focused
-            .rect
-            .contains(text_rect(&output.shapes, "Backup").center()));
-        for label in [
-            "Restore",
-            "Input",
-            "Platforms",
-            "Fullscreen (F12)",
-            "Screenshot (F10)",
-            "Record video (F11)",
-            "ActSync (F4)",
-        ] {
-            nav.press("DPadRight");
-            let (output, _, _) = frame(&ctx, &mut nav, &state, 1280.0, vec![]);
-            nav.release("DPadRight");
-            let focused = ctx
-                .read_response(ctx.memory(|m| m.focused()).unwrap())
-                .unwrap();
-            assert!(
-                focused
-                    .rect
-                    .contains(text_rect(&output.shapes, label).center()),
-                "{label}"
-            );
-        }
-        nav.press("LeftThumb");
-        frame(&ctx, &mut nav, &state, 1280.0, vec![]);
-        assert_eq!(ctx.memory(|m| m.focused()), Some(page));
-    }
-
-    #[test]
     fn narrow_windows_keep_the_toolbar_bounded_and_reveal_controller_focus() {
         for width in [360.0, 800.0, 1280.0] {
             let ctx = egui::Context::default();
@@ -658,14 +606,9 @@ mod tests {
                 "toolbar grew beyond two rows"
             );
             ctx.memory_mut(|m| m.request_focus(page));
-            nav.press("LeftThumb");
+            nav.press("LeftTrigger2");
             frame(&ctx, &mut nav, &state, width, vec![]);
-            for _ in 0..8 {
-                nav.press("DPadRight");
-                frame(&ctx, &mut nav, &state, width, vec![]);
-                nav.release("DPadRight");
-            }
-            for _ in 0..12 {
+            for _ in 0..36 {
                 frame(&ctx, &mut nav, &state, width, vec![]);
             }
             let (output, _, _) = frame(&ctx, &mut nav, &state, width, vec![]);

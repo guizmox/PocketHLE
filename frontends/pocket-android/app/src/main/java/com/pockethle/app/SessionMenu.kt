@@ -17,7 +17,7 @@ internal fun showSessionMenu(
 ) {
     val session = currentSession()
     val actions = SessionAction.entries.filter { supportsActSync || it != SessionAction.ACT_SYNC }
-    AlertDialog.Builder(activity)
+    AlertDialog.Builder(activity).setOnKeyListener(DialogMenuKeys())
         .setTitle(R.string.app_name)
         .setItems(actions.map { it.label }.toTypedArray()) { _, index ->
             if (currentSession() != session || activity.isFinishing || activity.isDestroyed) return@setItems

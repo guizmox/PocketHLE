@@ -58,17 +58,18 @@ list, browse with up/down, then press A to accept or Y to cancel.
 
 - **L1/R1** cycle through Gizmondo, PocketPC, Windows CE and Recordings.
 - **L2/R2** move to the previous or next enabled toolbar button.
-- **L3** switches between the toolbar and the page.
+- **Y** returns from the toolbar to the page. **X** opens game search.
 - On a game card, **A** launches and **B** opens the game menu. Y returns
   from a submenu. Removal requires A/Enter to confirm or Y/Escape to cancel.
-- In the file browser, **L1** goes up one folder, **R1** or **L3** changes
+- In the file browser, **L1** goes up one folder, **R1** changes
   zones, **X** jumps to files and **B** refreshes.
 - A on a text field opens the virtual keyboard. **B** switches symbols,
   Shift changes case, Apply accepts and Y cancels.
 
 In [Colors startup](GIZMONDO.md#colors), select **Start** and press A to launch.
-X invokes the explicit unlock action. In PocketPC and Gizmondo sessions, Menu
+In PocketPC and Gizmondo sessions, Menu
 cycles the [running application's filter](OPTIONS.md#presentation-filter).
+During [texture capture](OPTIONS.md#capture-a-route), Menu opens the capture actions instead.
 
 The runtime Deck profile uses config-steamdeck.json; standard desktop uses config.json.
 The game catalogue and per-game data remain shared within the same library root. Old Deck factory-binding
@@ -106,7 +107,7 @@ and F12 remains available for fullscreen in the binding editor.
 A long Menu press toggles recording; release is not required to keep recording.
 The flashing REC indicator is local UI, applied after game capture. In Recordings,
 A opens a capture and X requests deletion. The confirmation defaults to Cancel.
-Choose with the D-pad, confirm with A or cancel with Y. B shares where supported.
+Choose with up/down, confirm with A or cancel with Y. B shares where supported.
 In the viewer, A toggles fullscreen, left/right seeks and Y leaves fullscreen
 or closes playback.
 

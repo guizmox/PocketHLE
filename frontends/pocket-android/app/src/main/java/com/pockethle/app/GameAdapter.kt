@@ -80,7 +80,12 @@ class GameAdapter(
             moreBtn.setOnClickListener { anchor -> showOverflowMenu(anchor, entry) }
         }
 
-        private fun showOverflowMenu(anchor: View, entry: GameEntry) {
+        fun controllerOptions() {
+            val position = bindingAdapterPosition
+            if (position != RecyclerView.NO_POSITION) showOverflowMenu(moreBtn, items[position], true)
+        }
+
+        private fun showOverflowMenu(anchor: View, entry: GameEntry, controller: Boolean = false) {
             val popup = PopupMenu(anchor.context, anchor)
             popup.menu.add(0, 4, 0, R.string.action_information)
             popup.menu.add(0, 2, 1, R.string.action_play)
@@ -105,7 +110,7 @@ class GameAdapter(
                         val context = itemView.context
                         val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Application ID", entry.id))
-                        androidx.appcompat.app.AlertDialog.Builder(context)
+                        androidx.appcompat.app.AlertDialog.Builder(context).setOnKeyListener(DialogMenuKeys())
                             .setTitle("Application ID")
                             .setMessage("${entry.id}\n\nCopied to clipboard.")
                             .setPositiveButton(android.R.string.ok, null).show()
@@ -113,7 +118,15 @@ class GameAdapter(
                 }
                 true
             }
-            popup.show()
+            if (controller) {
+                // Use the same actions, with a window that receives the controller back button.
+                val menu = popup.menu
+                val labels = Array(menu.size()) { menu.getItem(it).title }
+                androidx.appcompat.app.AlertDialog.Builder(anchor.context).setOnKeyListener(DialogMenuKeys())
+                    .setTitle(entry.displayName)
+                    .setItems(labels) { _, i -> menu.performIdentifierAction(menu.getItem(i).itemId, 0) }
+                    .show()
+            } else popup.show()
         }
     }
 }

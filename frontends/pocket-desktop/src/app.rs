@@ -397,6 +397,7 @@ pub struct PocketLauncher {
     /// to the running emulator. Mirrors `frame_rx`.
     input_tx: Option<Sender<InputCommand>>,
     system_media: SystemMediaView,
+    sms_open: bool,
     media_keys_down: [bool; 2],
     /// Which guest buttons are held right now, and by which input
     /// source, so we can fire the matching `WM_KEYUP` on release.
@@ -1008,6 +1009,7 @@ impl PocketLauncher {
             frame_rx: None,
             input_tx: None,
             system_media: SystemMediaView::default(),
+            sms_open: false,
             media_keys_down: [false; 2],
             held: HeldButtons::default(),
             gamepad_rx: crate::gamepad::start(
@@ -1710,6 +1712,18 @@ impl PocketLauncher {
         let total = games.len();
         ui.horizontal(|ui| {
             ui.heading("Library");
+            if self
+                .deck_library_actions
+                .iter()
+                .any(|action| action == "West")
+            {
+                self.deck_library_actions.clear();
+                self.deck_nav_repeat = None;
+                self.controller_ui.open_keyboard(
+                    ui.make_persistent_id("library_search"),
+                    self.library_query.clone(),
+                );
+            }
             if library_search::field(ui, &mut self.library_query) {
                 self.selected_game = None;
                 self.deck_scroll_selection = true;
@@ -1730,6 +1744,8 @@ impl PocketLauncher {
             ui.memory_mut(|m| m.close_popup());
         }
         if games.is_empty() {
+            let import = self.deck_library_actions.iter().any(|a| a == "South")
+                && self.library_query.is_empty();
             self.deck_library_actions.clear();
             self.selected_game = None;
             ui.add_space(80.0);
@@ -1748,6 +1764,7 @@ impl PocketLauncher {
                 ui.label("Use Import to add an application to this platform.");
                 ui.add_space(20.0);
                 if crate::controller_ui::button(ui, "Import .CAB / .ZIP / .RAR / .VHD...").clicked()
+                    || import
                 {
                     self.spawn_import_dialog();
                 }
@@ -1776,7 +1793,7 @@ impl PocketLauncher {
                 if let Some((_, selection)) = self.game_menu.as_mut() {
                     match control.as_str() {
                         "South" => self.game_menu_activate = true,
-                        "North" | "East" => {
+                        "North" => {
                             self.game_menu = None;
                             ui.memory_mut(|m| m.close_popup());
                             self.deck_nav_repeat = None;
@@ -1878,7 +1895,11 @@ impl PocketLauncher {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .fixed_size(content_size)
             .collapsible(false)
-            .show(ctx, |ui| self.ui_game_details(ui, &game));
+            .show(ctx, |ui| {
+                crate::controller_ui::page_scope(ui, "game_details", |ui| {
+                    self.ui_game_details(ui, &game)
+                })
+            });
         if !open || self.screen != Screen::Library {
             self.information_game = None;
         }
@@ -1900,12 +1921,12 @@ impl PocketLauncher {
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_sized(
-                            [110.0, 34.0],
-                            egui::Button::new(RichText::new("▶  PLAY").strong()),
-                        )
-                        .clicked()
+                    if crate::controller_ui::sized_button(
+                        ui,
+                        egui::vec2(110.0, 34.0),
+                        RichText::new("▶  PLAY").strong(),
+                    )
+                    .clicked()
                     {
                         self.spawn_run(game);
                     }
@@ -2463,7 +2484,7 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
             egui::Window::new("Configure Grid").open(&mut open).collapsible(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ui.ctx(), |ui| {
                     crate::controller_ui::page_scope(ui, "grid_launch", |ui| {
-                        ui.label("L1 + R1 cycles grid sizes. L2 + R2 toggles editing. L3 + R3 clears the selected assignment. You can also use the controls below the game screen.");
+                        ui.label("L1 + R1 cycles grid sizes. L2 + R2 opens the grid editor. The top button resumes play. L3 + R3 clears the selected assignment. You can also use the controls below the game screen.");
                         if crate::controller_ui::button(ui, "Start the game and configure the touch grid").clicked() {
                             start = true;
                         }
@@ -3522,7 +3543,7 @@ impl eframe::App for PocketLauncher {
             crate::host_shortcuts::normalize_number_row(raw);
         }
         if self.screen == Screen::Run {
-            let active = self.media_active();
+            let active = !self.dialog_open() && self.media_active();
             raw.events.retain(|event| {
                 let egui::Event::Key { key, pressed, .. } = event else {
                     return true;
@@ -3572,8 +3593,18 @@ impl eframe::App for PocketLauncher {
             self.recordings_gallery.close_player();
         }
         self.drain_events(ctx);
-        if self.screen == Screen::Run && self.runner.sms_prompts.show(ctx) {
+        let was_open = self.sms_open;
+        self.sms_open = self.screen == Screen::Run && self.runner.sms_prompts.show(ctx);
+        if self.sms_open {
+            if !was_open {
+                self.controller_ui.back(ctx);
+            }
+            self.update_gamepad_input(ctx);
+            self.controller_ui.show(ctx);
             return;
+        }
+        if was_open {
+            self.controller_ui.stop_repeat();
         }
         self.poll_reconstruction(ctx);
         self.ui_controller_hint(ctx);

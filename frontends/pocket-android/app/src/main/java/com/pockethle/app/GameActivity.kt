@@ -538,7 +538,7 @@ class GameActivity : AppCompatActivity() {
             if (!dependencyDialogVisible) {
                 NativeBridge.nativePollDependencyNotice(session)?.let { message ->
                     dependencyDialogVisible = true
-                    androidx.appcompat.app.AlertDialog.Builder(this@GameActivity)
+                    androidx.appcompat.app.AlertDialog.Builder(this@GameActivity).setOnKeyListener(DialogMenuKeys())
                         .setTitle("PocketPC dependency").setMessage(message)
                         .setPositiveButton(android.R.string.ok, null)
                         .setOnDismissListener { dependencyDialogVisible = false }.show()
@@ -1423,12 +1423,19 @@ class GameActivity : AppCompatActivity() {
         }
         val sources = if (directKeyboard) event.source else event.device?.sources ?: event.source
         val isController = sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
-        if ((isController || event.isFromSource(InputDevice.SOURCE_DPAD)) && ::controllerFullscreenHost.isInitialized) {
+        if (::controllerFullscreenHost.isInitialized) {
             controllerFullscreenHost.tuner?.let { tuner ->
-                if (event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER ||
-                    (KeyEvent.isGamepadButton(event.keyCode) && event.keyCode != KeyEvent.KEYCODE_BUTTON_START &&
-                        event.keyCode != KeyEvent.KEYCODE_BUTTON_SELECT)) {
-                    return tuner.controllerKey(event)
+                if (event.keyCode != KeyEvent.KEYCODE_BUTTON_START && event.keyCode != KeyEvent.KEYCODE_BUTTON_SELECT) {
+                    if (KeyEvent.isGamepadButton(event.keyCode) ||
+                        (event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER &&
+                            (isController || event.isFromSource(InputDevice.SOURCE_DPAD)))) {
+                        return tuner.controllerKey(event)
+                    }
+                    if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) tuner.cancel()
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
                 }
             }
         }

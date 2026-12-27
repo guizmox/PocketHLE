@@ -220,7 +220,9 @@ impl PocketLauncher {
             }
         }
         if self.screen != Screen::Library
-            || !ctx.input(|i| i.viewport().focused.unwrap_or(true))
+            || ctx.input(|i| {
+                i.pointer.any_pressed() || i.any_touches() || !i.viewport().focused.unwrap_or(true)
+            })
             || self.startup.colors_open()
             || self.startup.shell_open()
             || self.library_busy

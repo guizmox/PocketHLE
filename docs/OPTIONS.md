@@ -170,11 +170,10 @@ still overlap the image. When there is only a toolbar, scroll it horizontally.
 On Desktop and Android, each column spaces its sliders evenly and scrolls
 when needed. Use the D-pad or left stick. Up/down moves through the toolbar,
 then the left and right columns. Left/right adjusts the selected slider.
-The bottom button activates a control. Cancel with the top button on Desktop
-or the right button on Android.
+The bottom button activates a control. The top button cancels tuning.
 
-On Desktop, the main toolbar remains available. Use **F12** to leave
-game-only fullscreen and see the controls. Changing the filter or rotation
+On Desktop, the tuning controls stay visible in fullscreen. Use **F12** to
+show the main toolbar. Changing the filter or rotation
 keeps tuning active. Switching pages discards unsaved changes.
 
 - **Original** bypasses the display shader and keeps the filter and active pack.
@@ -282,7 +281,9 @@ Both platforms use exported packs with PNGs. Editing requires Desktop.
 The default **500 ms** scan keeps thumbnails. To retain originals, choose
 **5 s**, **15 s**, **30 s**, **60 s** or **Manual**, then **Capture textures**.
 GLES 2.0 requires capture enabled before launch. Play normally, including
-in fullscreen. **Save**, the timer or a capture limit returns you to the
+in fullscreen. Tap **Menu/Start** to focus the capture actions. Use up/down
+to choose, the bottom button to confirm or the top button to resume play
+without stopping capture. **Save**, the timer or a capture limit returns you to the
 inspector. **Cancel** or leaving gameplay discards the new recording.
 
 Capture retains up to 2,048 material signatures and 64 MiB of source data.

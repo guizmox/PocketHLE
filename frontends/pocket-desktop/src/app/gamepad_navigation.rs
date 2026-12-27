@@ -21,19 +21,14 @@ impl PocketLauncher {
             }
             if self.screen == Screen::Library
                 && self.library_tab == crate::deck_navigation::LibraryTab::Recordings
-                && (self.recordings_gallery.modal_open()
-                    || (control == "West" && !crate::controller_ui::toolbar_focused(ctx)))
+                && self.recordings_gallery.modal_open()
             {
                 self.deck_library_actions.push(control.to_owned());
                 ctx.request_repaint();
                 return true;
             }
-            if control == "LeftThumb" {
-                self.deck_library_actions.clear();
-                self.deck_nav_repeat = None;
-                self.controller_ui.press(control);
-                ctx.request_repaint();
-                return true;
+            if control == "North" && crate::controller_ui::toolbar_focused(ctx) {
+                return self.controller_ui.back(ctx);
             }
             let catalogue = self.screen == Screen::Library
                 && self.information_game.is_none()
@@ -46,6 +41,15 @@ impl PocketLauncher {
             }
             if control == "North" {
                 self.controller_ui.stop_repeat();
+                if catalogue
+                    && self.library_tab != crate::deck_navigation::LibraryTab::Recordings
+                    && !self.library_query.is_empty()
+                {
+                    self.library_query.clear();
+                    self.deck_scroll_selection = true;
+                    ctx.request_repaint();
+                    return true;
+                }
                 return false;
             }
             if !catalogue
@@ -162,7 +166,7 @@ impl PocketLauncher {
                     self.deck_library_actions.clear();
                     self.deck_nav_repeat = None;
                 }
-                "South" | "East" => self.deck_library_actions.push(control.to_owned()),
+                "South" | "East" | "West" => self.deck_library_actions.push(control.to_owned()),
                 direction if crate::deck_navigation::is_direction(direction) => {
                     self.deck_library_actions.push(control.to_owned());
                     self.deck_nav_repeat = Some((

@@ -9,6 +9,7 @@ import android.text.util.Linkify
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
+import android.view.MotionEvent
 import android.view.View
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
@@ -232,7 +233,7 @@ class MainActivity : HostKeyActivity() {
     }
     private val restoreBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            AlertDialog.Builder(this).setTitle("Restore library backup")
+            AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Restore library backup")
                 .setItems(arrayOf("Merge (no overwrite)", "Merge (overwrite)", "Replace — remove existing files", "Cancel")) { _, mode ->
                     if (mode < 3) runLibraryBackup("Validating and restoring backup…") {
                         LibraryBackup.restore(this@MainActivity, rootDir, uri, mode)
@@ -262,10 +263,10 @@ class MainActivity : HostKeyActivity() {
             } finally { setLibraryBusy(null) }
             result.onSuccess {
                 refreshLibrary()
-                AlertDialog.Builder(this@MainActivity).setTitle("PocketHLE-Reborn backup").setMessage(it)
+                AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys()).setTitle("PocketHLE-Reborn backup").setMessage(it)
                     .setPositiveButton(android.R.string.ok, null).show()
             }.onFailure {
-                AlertDialog.Builder(this@MainActivity).setTitle("Backup/restore failed").setMessage(it.message ?: "Unknown error")
+                AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys()).setTitle("Backup/restore failed").setMessage(it.message ?: "Unknown error")
                     .setPositiveButton(android.R.string.ok, null).show()
             }
         }
@@ -350,7 +351,7 @@ class MainActivity : HostKeyActivity() {
             val body = response.getOrNull()
             val entries = body?.optJSONArray("executables")
             if (entries == null || entries.length() == 0) {
-                AlertDialog.Builder(this@MainActivity)
+                AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys())
                     .setTitle("Switch Launch Executable")
                     .setMessage(body?.optString("error", "No launchable executables found.")
                         ?: response.exceptionOrNull()?.localizedMessage
@@ -376,7 +377,7 @@ class MainActivity : HostKeyActivity() {
                                 showNextImportOptions()
                             }
                         }.onFailure { error ->
-                            AlertDialog.Builder(this@MainActivity)
+                            AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys())
                                 .setTitle("Could not switch executable")
                                 .setMessage(error.localizedMessage)
                                 .setPositiveButton(android.R.string.ok, null)
@@ -440,6 +441,69 @@ class MainActivity : HostKeyActivity() {
 
     // A hardware keyboard can start a search without tapping the toolbar.
     // Once focused, SearchView handles editing and the IME itself.
+    private val triggers = ToolbarTriggers()
+
+    private fun toolbarActions(): List<View> {
+        val toolbar = findViewById<Toolbar>(R.id.toolbar)
+        return (toolbar.getFocusables(View.FOCUS_FORWARD) + findViewById<View>(R.id.fab_import))
+            .filter { it.isShown && it.isEnabled && it.isClickable && it.isFocusable }
+    }
+
+    private fun stepToolbar(forward: Boolean) {
+        if (libraryBusy || firstImportActive) return
+        val items = toolbarActions()
+        if (items.isEmpty()) return
+        val current = items.indexOf(currentFocus)
+        val index = if (forward) (current + 1) % items.size else if (current <= 0) items.lastIndex else current - 1
+        items[index].requestFocusFromTouch()
+    }
+
+    override fun menuAction(code: Int) {
+        val inToolbar = currentFocus in toolbarActions()
+        when {
+            code == KeyEvent.KEYCODE_BUTTON_Y && searchItem?.isActionViewExpanded == true ->
+                searchItem?.collapseActionView()
+            code == KeyEvent.KEYCODE_BUTTON_Y && inToolbar -> recycler.requestFocusFromTouch()
+            code == KeyEvent.KEYCODE_BUTTON_B && !inToolbar -> {
+                val child = recycler.focusedChild ?: return
+                (recycler.getChildViewHolder(child) as? GameAdapter.ViewHolder)?.controllerOptions()
+            }
+            code == KeyEvent.KEYCODE_BUTTON_X && !inToolbar && !libraryBusy && !firstImportActive -> {
+                searchItem?.expandActionView()
+                searchItem?.actionView?.requestFocus()
+            }
+            else -> super.menuAction(code)
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1 -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !libraryBusy && !firstImportActive) {
+                    val tabs = findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs)
+                    val delta = if (event.keyCode == KeyEvent.KEYCODE_BUTTON_R1) 1 else -1
+                    if (tabs.tabCount > 0) tabs.getTabAt((tabs.selectedTabPosition + delta + tabs.tabCount) % tabs.tabCount)?.select()
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2 -> {
+                triggers.key(event, ::stepToolbar)
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        triggers.motion(event, ::stepToolbar)
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) triggers.clear()
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val item = searchItem
         val search = item?.actionView as? SearchView
@@ -469,7 +533,7 @@ class MainActivity : HostKeyActivity() {
                 true
             }
             R.id.action_about -> {
-                AlertDialog.Builder(this)
+                AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys())
                     .setTitle(R.string.about_title)
                     .setMessage(NativeBridge.banner())
                     .setPositiveButton(android.R.string.ok, null)
@@ -521,7 +585,7 @@ class MainActivity : HostKeyActivity() {
     private fun editGameName(id: String, detectedName: String, title: String, afterClose: ((String) -> Unit)? = null) {
         var savedName = detectedName
         val input = android.widget.EditText(this).apply { setText(detectedName); selectAll(); isSingleLine = true }
-        val dialog = AlertDialog.Builder(this).setTitle(title).setView(input)
+        val dialog = AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle(title).setView(input)
             .setNegativeButton(android.R.string.cancel,null).setPositiveButton("Save",null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -588,7 +652,7 @@ class MainActivity : HostKeyActivity() {
     private fun setLibraryBusy(message: String?) {
         libraryBusy = message != null
         busyDialog?.dismiss()
-        busyDialog = if (message == null) null else AlertDialog.Builder(this)
+        busyDialog = if (message == null) null else AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys())
             .setTitle("Please wait")
             .setMessage(message)
             .setCancelable(false)
@@ -618,7 +682,7 @@ class MainActivity : HostKeyActivity() {
 
     private fun showImportError(message:String) {
         if(isFinishing || isDestroyed)return
-        AlertDialog.Builder(this).setTitle("Import failed")
+        AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Import failed")
             .setMessage(message).setPositiveButton(android.R.string.ok,null).show()
     }
 
@@ -721,7 +785,7 @@ class MainActivity : HostKeyActivity() {
             val c = cabinets.getJSONObject(it)
             "${c.getString("name")} — ${c.getString("architecture") }"
         }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Choose installer cabinet")
+        AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Choose installer cabinet")
             .setCancelable(false)
             .setItems(labels) { _, which ->
                 setLibraryBusy("Preparing selected cabinet…")
@@ -849,7 +913,7 @@ class MainActivity : HostKeyActivity() {
         val message = "Already installed:\n" + names.joinToString("\n") +
             "\n\nReplace their files and keep saves, names and settings?" +
             if (newCount > 0) "\nAdditional applications to import: $newCount." else ""
-        AlertDialog.Builder(this).setTitle("Update existing applications?")
+        AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Update existing applications?")
             .setMessage(message).setCancelable(false)
             .setNegativeButton("Cancel import") { _, _ ->
                 NativeBridge.cancelPreparedImport(rootDir, token)
@@ -1071,7 +1135,7 @@ class MainActivity : HostKeyActivity() {
                 }.onFailure { error ->
                     confirm.isEnabled = true
                     more.isEnabled = true
-                    AlertDialog.Builder(this@MainActivity)
+                    AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys())
                         .setTitle("Could not save compatibility settings")
                         .setMessage(error.localizedMessage)
                         .setPositiveButton(android.R.string.ok, null)
@@ -1143,7 +1207,7 @@ class MainActivity : HostKeyActivity() {
             val id = obj.getString("id")
             val imported = listOf(obj)
             if (!updated && NativeBridge.isDemoCard(rootDir, id)) {
-                AlertDialog.Builder(this).setTitle("Import demo card")
+                AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Import demo card")
                     .setMessage("Keep the original launcher or create a separate directory and library entry for each game?")
                     .setCancelable(false)
                     .setNegativeButton("Keep launcher") { _, _ -> confirmImportedNames(imported) { enqueueImportOptions(imported) } }
@@ -1193,7 +1257,7 @@ class MainActivity : HostKeyActivity() {
     }
 
     private fun confirmRemove(entry: GameEntry) {
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys())
             .setTitle(R.string.remove_title)
             .setMessage(getString(R.string.remove_message, entry.displayName))
             .setPositiveButton(R.string.remove) { _, _ ->
@@ -1422,11 +1486,11 @@ class MainActivity : HostKeyActivity() {
                         val message = if (result.optBoolean("ok")) {
                             result.optString("message")
                         } else result.optString("error", "Could not unlock Colors menus")
-                        AlertDialog.Builder(this@MainActivity).setTitle("Unlock Turf Wars + Tag Editor")
+                        AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys()).setTitle("Unlock Turf Wars + Tag Editor")
                             .setMessage(message).setPositiveButton(android.R.string.ok, null).show()
                     }
                 } catch (error: Exception) {
-                    if (dialog.isShowing) AlertDialog.Builder(this@MainActivity).setTitle("Unlock Turf Wars + Tag Editor")
+                    if (dialog.isShowing) AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys()).setTitle("Unlock Turf Wars + Tag Editor")
                         .setMessage(error.message ?: "Could not unlock Colors menus")
                         .setPositiveButton(android.R.string.ok, null).show()
                 } finally {
@@ -1440,7 +1504,7 @@ class MainActivity : HostKeyActivity() {
                 }
             }
         }
-        dialog = AlertDialog.Builder(this)
+        dialog = AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys())
             .setTitle("Colors startup")
             .setView(android.widget.ScrollView(this).apply { addView(content) })
             .setPositiveButton("Start", null)

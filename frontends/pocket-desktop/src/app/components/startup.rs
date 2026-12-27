@@ -16,8 +16,7 @@ pub(in crate::app) enum ColorsAction {
     Unlock(Box<GameEntry>),
     SaveFailed(String),
 }
-pub(in crate::app) struct ColorsInputs<'a> {
-    pub(in crate::app) actions: &'a mut Vec<String>,
+pub(in crate::app) struct ColorsInputs {
     pub(in crate::app) running: bool,
     pub(in crate::app) busy: bool,
 }

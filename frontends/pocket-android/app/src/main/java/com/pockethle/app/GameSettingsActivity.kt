@@ -103,7 +103,7 @@ class GameSettingsActivity : HostKeyActivity() {
                         if (current.controlsMode() == "grid") {
                             val dialog = AddDataDialog(requireContext()) { false }
                             dialog.setTitle("Configure Grid")
-                            dialog.setMessage("L1 + R1 cycles grid sizes. L2 + R2 toggles editing. L3 + R3 clears the selected assignment. You can also use the controls below the game screen.")
+                            dialog.setMessage("L1 + R1 cycles grid sizes. L2 + R2 opens the grid editor. The top button resumes play. L3 + R3 clears the selected assignment. You can also use the controls below the game screen.")
                             dialog.setButton(android.content.DialogInterface.BUTTON_POSITIVE, "Start the game and configure the touch grid") { _, _ ->
                                 startActivity(android.content.Intent(requireContext(), GameActivity::class.java)
                                     .putExtra(GameActivity.EXTRA_GAME_ID, gameId)

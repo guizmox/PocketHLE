@@ -148,10 +148,11 @@ internal class StylusControlsDialog(
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         ControllerLabels.observe(event)
         val down = event.action == KeyEvent.ACTION_DOWN
-        if (event.keyCode in listOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B)) {
+        if (event.keyCode in listOf(KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_Y)) {
             if (down && event.repeatCount == 0) dismiss()
             return true
         }
+        if (viewGrid && event.keyCode == KeyEvent.KEYCODE_BUTTON_B) return true
         if (viewGrid) return super.dispatchKeyEvent(event)
         val sources = event.device?.sources ?: event.source
         val controller = sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||

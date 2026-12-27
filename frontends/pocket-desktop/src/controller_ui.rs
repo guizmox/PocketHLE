@@ -20,10 +20,8 @@ struct Widgets {
     page_collecting: bool,
     page_seen: bool,
     toolbar_items: Vec<Id>,
-    toolbar_rects: HashMap<Id, egui::Rect>,
     toolbar_collecting: bool,
     toolbar_seen: bool,
-    last_toolbar: Option<Id>,
     last_page: Option<Id>,
     reveal_focus: Option<Id>,
     modal_input: bool,
@@ -44,66 +42,12 @@ fn widgets(ctx: &egui::Context) -> Widgets {
     ctx.data_mut(|d| d.get_temp::<Widgets>(state_id()).unwrap_or_default())
 }
 fn edit_widgets(ctx: &egui::Context, edit: impl FnOnce(&mut Widgets)) {
-    ctx.data_mut(|d| {
-        let mut state = d.get_temp::<Widgets>(state_id()).unwrap_or_default();
-        edit(&mut state);
-        d.insert_temp(state_id(), state);
-    });
+    ctx.data_mut(|d| edit(d.get_temp_mut_or_default::<Widgets>(state_id())));
 }
 
 fn request_focus(ctx: &egui::Context, target: Id) {
     ctx.memory_mut(|m| m.request_focus(target));
     edit_widgets(ctx, |w| w.reveal_focus = Some(target));
-}
-
-/// Spatial navigation keeps two-row toolbar controls distinct from page order.
-fn toolbar_neighbor(focused: Option<Id>, control: &str, state: &Widgets) -> Option<Id> {
-    let (horizontal, sign) = match control {
-        "DPadLeft" | "LeftStickLeft" => (true, -1.0),
-        "DPadRight" | "LeftStickRight" => (true, 1.0),
-        "DPadUp" | "LeftStickUp" => (false, -1.0),
-        "DPadDown" | "LeftStickDown" => (false, 1.0),
-        _ => return None,
-    };
-    let Some(origin) = focused
-        .and_then(|id| state.toolbar_rects.get(&id))
-        .map(|rect| rect.center())
-    else {
-        return state.toolbar_items.first().copied();
-    };
-    let coordinates = |point: egui::Pos2| {
-        if horizontal {
-            (point.x, point.y)
-        } else {
-            (point.y, point.x)
-        }
-    };
-    let (along, across) = coordinates(origin);
-    let candidates: Vec<_> = state
-        .toolbar_items
-        .iter()
-        .filter(|id| Some(**id) != focused)
-        .filter_map(|id| {
-            state
-                .toolbar_rects
-                .get(id)
-                .map(|rect| (*id, coordinates(rect.center())))
-        })
-        .collect();
-    candidates
-        .iter()
-        .filter(|(_, (a, _))| (*a - along) * sign > 1.0)
-        .min_by(|(_, (a, b)), (_, (c, d))| {
-            ((a - along).abs() + (b - across).abs() * 3.0)
-                .total_cmp(&((c - along).abs() + (d - across).abs() * 3.0))
-        })
-        .or_else(|| {
-            candidates.iter().min_by(|(_, (a, b)), (_, (c, d))| {
-                ((b - across).abs() * 4.0 + a * sign)
-                    .total_cmp(&((d - across).abs() * 4.0 + c * sign))
-            })
-        })
-        .map(|(id, _)| *id)
 }
 
 #[derive(Default)]
@@ -180,47 +124,34 @@ impl Navigation {
             edit_widgets(ctx, |w| w.popup = None);
             return true;
         }
+        let state = widgets(ctx);
+        if toolbar_focused(ctx) {
+            if let Some(target) = state
+                .last_page
+                .filter(|id| state.page_items.contains(id))
+                .or_else(|| state.page_items.first().copied())
+            {
+                request_focus(ctx, target);
+            } else if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            return true;
+        }
         false
     }
-    fn switch_section(&mut self, ctx: &egui::Context) -> bool {
-        if self.keyboard.is_some() {
-            return false;
-        }
-        let state = widgets(ctx);
-        let focused = ctx.memory(|m| m.focused());
-        // A menu belongs to its owner in the toolbar/page behind it.
-        let owner = state
-            .popup
-            .as_ref()
-            .filter(|_| ctx.memory(|m| m.any_popup_open()))
-            .map(|p| p.owner)
-            .or(focused);
-        let Some(target) = crate::deck_navigation::section_target(
-            owner,
-            &state.toolbar_items,
-            &state.page_items,
-            state.last_toolbar,
-            state.last_page,
-        ) else {
-            return false;
-        };
-        edit_widgets(ctx, |w| {
-            if owner.is_some_and(|id| w.toolbar_items.contains(&id)) {
-                w.last_toolbar = owner;
-            }
-            if owner.is_some_and(|id| w.page_items.contains(&id)) {
-                w.last_page = owner;
-            }
-            w.popup = None;
+    pub fn open_keyboard(&mut self, field: Id, value: String) {
+        self.stop_repeat();
+        self.keyboard = Some(Keyboard {
+            field,
+            value,
+            index: 0,
+            upper: false,
+            symbols: false,
         });
-        ctx.memory_mut(|m| m.close_popup());
-        request_focus(ctx, target);
-        self.held = None;
-        self.used = true;
-        true
     }
     pub fn prepare_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, enabled: bool) {
-        if widgets(ctx).modal_input {
+        let owner = widgets(ctx);
+        if owner.modal_input {
             self.stop_repeat();
             self.keyboard = None;
             return;
@@ -232,6 +163,19 @@ impl Navigation {
                 self.keyboard = None;
             }
             return;
+        }
+        // A new pointer gesture takes ownership before synthesizing a repeat.
+        if (!owner.navigation_focus && self.pending.is_empty())
+            || raw.events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::PointerButton { pressed: true, .. }
+                        | Event::Touch { .. }
+                        | Event::MouseWheel { .. }
+                )
+            })
+        {
+            self.held = None;
         }
         if let Some((control, next)) = &mut self.held {
             if Instant::now() >= *next {
@@ -246,10 +190,6 @@ impl Navigation {
         for control in std::mem::take(&mut self.pending) {
             if self.keyboard.is_some() {
                 self.keyboard_control(&control, ctx);
-                continue;
-            }
-            if control == "LeftThumb" {
-                self.switch_section(ctx);
                 continue;
             }
             let w = widgets(ctx);
@@ -293,23 +233,19 @@ impl Navigation {
             }
             if !ctx.memory(|m| m.any_popup_open()) {
                 let in_toolbar = focused.is_some_and(|id| w.toolbar_items.contains(&id));
-                let items = if in_toolbar {
-                    &w.toolbar_items
-                } else {
-                    &w.page_items
-                };
-                let next = if in_toolbar {
-                    toolbar_neighbor(focused, &control, &w)
-                } else {
-                    crate::deck_navigation::menu_index(
-                        focused
-                            .and_then(|id| items.iter().position(|item| *item == id))
-                            .unwrap_or(0),
-                        &control,
-                        items.len(),
-                    )
-                    .map(|index| items[index])
-                };
+                if in_toolbar && crate::deck_navigation::is_direction(&control) {
+                    self.held = None;
+                    continue;
+                }
+                let items = &w.page_items;
+                let next = crate::deck_navigation::menu_index(
+                    focused
+                        .and_then(|id| items.iter().position(|item| *item == id))
+                        .unwrap_or(0),
+                    &control,
+                    items.len(),
+                )
+                .map(|index| items[index]);
                 if let Some(next) = next {
                     request_focus(ctx, next);
                     continue;
@@ -322,13 +258,7 @@ impl Navigation {
                     if let Some((field, value)) =
                         focused.and_then(|id| w.text.get(&id).cloned().map(|v| (id, v)))
                     {
-                        self.keyboard = Some(Keyboard {
-                            field,
-                            value,
-                            index: 0,
-                            upper: false,
-                            symbols: false,
-                        });
+                        self.open_keyboard(field, value);
                     } else {
                         key(raw, Key::Enter, false);
                     }
@@ -397,11 +327,9 @@ impl Navigation {
             }
             if !w.toolbar_seen {
                 w.toolbar_items.clear();
-                w.toolbar_rects.clear();
-                w.last_toolbar = None;
             }
         });
-        if self.used && self.keyboard.is_none() {
+        if self.used && self.keyboard.is_none() && widgets(ctx).navigation_focus {
             if let Some(response) = ctx
                 .memory(|m| m.focused())
                 .filter(|id| {
@@ -538,19 +466,21 @@ fn key(raw: &mut egui::RawInput, key: Key, shift: bool) {
     });
 }
 
-pub fn text_edit(ui: &mut Ui, value: &mut String, hint: &str) -> Response {
-    // Determine the widget ID before drawing so a committed keyboard edit is observed by callers.
-    let id = ui.next_auto_id();
+pub fn apply_keyboard_edit(ui: &Ui, id: Id, value: &mut String) -> bool {
     let committed = ui.ctx().data_mut(|d| {
-        let mut w = d.get_temp::<Widgets>(state_id()).unwrap_or_default();
-        let v = w.committed.remove(&id);
-        d.insert_temp(state_id(), w);
-        v
+        d.get_temp_mut_or_default::<Widgets>(state_id())
+            .committed
+            .remove(&id)
     });
     let changed = committed.is_some();
     if let Some(text) = committed {
         *value = text;
     }
+    changed
+}
+pub fn text_edit(ui: &mut Ui, value: &mut String, hint: &str) -> Response {
+    let id = ui.next_auto_id();
+    let changed = apply_keyboard_edit(ui, id, value);
     let mut response = ui.add(egui::TextEdit::singleline(value).id(id).hint_text(hint));
     if changed {
         response.mark_changed();
@@ -712,16 +642,9 @@ pub fn toolbar_scope<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
         w.toolbar_seen = true;
         w.toolbar_collecting = true;
         w.toolbar_items.clear();
-        w.toolbar_rects.clear();
     });
     let result = contents(ui);
-    let focused = ui.memory(|m| m.focused());
-    edit_widgets(ui.ctx(), |w| {
-        w.toolbar_collecting = false;
-        if focused.is_some_and(|id| w.toolbar_items.contains(&id)) {
-            w.last_toolbar = focused;
-        }
-    });
+    edit_widgets(ui.ctx(), |w| w.toolbar_collecting = false);
     result
 }
 /// Used only by launcher event routing, never by emulated game input.
@@ -792,7 +715,6 @@ fn register_page_widget(ui: &Ui, response: &Response) {
                 && !w.toolbar_items.contains(&response.id)
             {
                 w.toolbar_items.push(response.id);
-                w.toolbar_rects.insert(response.id, response.rect);
             }
             if w.page_collecting && w.collecting.is_none() && !w.page_items.contains(&response.id) {
                 w.page_items.push(response.id);
@@ -1100,81 +1022,47 @@ mod tests {
     }
 
     #[test]
-    fn l3_switches_sections_restores_focus_and_keeps_toolbar_navigation_separate() {
+    fn only_triggers_enter_the_toolbar_and_back_restores_the_page() {
         let ctx = egui::Context::default();
         let mut nav = Navigation::default();
         let mut ids = ([Id::NULL; 2], [Id::NULL; 2]);
-        frame(&ctx, &mut nav, |ui| {
-            ids = sections(ui);
-        });
-        ctx.memory_mut(|m| m.request_focus(ids.1[1]));
-        frame(&ctx, &mut nav, |ui| {
-            sections(ui);
-        });
-        nav.press("LeftThumb");
-        frame(&ctx, &mut nav, |ui| {
-            sections(ui);
-        });
-        assert_eq!(ctx.memory(|m| m.focused()), Some(ids.0[0]));
-        nav.press("DPadRight");
-        frame(&ctx, &mut nav, |ui| {
-            sections(ui);
-        });
-        assert_eq!(ctx.memory(|m| m.focused()), Some(ids.0[1]));
-        nav.release("DPadRight");
-        nav.press("LeftThumb");
-        frame(&ctx, &mut nav, |ui| {
-            sections(ui);
-        });
+        frame(&ctx, &mut nav, |ui| ids = sections(ui));
+        for (control, id) in [
+            ("DPadDown", ids.1[1]),
+            ("LeftThumb", ids.1[1]),
+            ("RightTrigger2", ids.0[0]),
+            ("DPadRight", ids.0[0]),
+            ("LeftThumb", ids.0[0]),
+            ("RightTrigger2", ids.0[1]),
+        ] {
+            nav.press(control);
+            nav.release(control);
+            frame(&ctx, &mut nav, |ui| {
+                sections(ui);
+            });
+            assert_eq!(ctx.memory(|m| m.focused()), Some(id), "{control}");
+        }
+        assert!(nav.back(&ctx));
         assert_eq!(ctx.memory(|m| m.focused()), Some(ids.1[1]));
-        nav.press("LeftThumb");
-        frame(&ctx, &mut nav, |ui| {
-            sections(ui);
-        });
-        assert_eq!(ctx.memory(|m| m.focused()), Some(ids.0[1]));
     }
+
     #[test]
-    fn section_switch_closes_popup_and_uses_its_owner_section() {
+    fn pointer_stops_direction_repeat_before_focus_changes() {
         let ctx = egui::Context::default();
         let mut nav = Navigation::default();
-        let mut ids = ([Id::NULL; 2], [Id::NULL; 2]);
-        frame(&ctx, &mut nav, |ui| {
-            ids = sections(ui);
+        nav.press("DPadDown");
+        nav.prepare_input(&ctx, &mut egui::RawInput::default(), true);
+        nav.held.as_mut().unwrap().1 = Instant::now();
+        let mut raw = egui::RawInput::default();
+        raw.events.push(Event::PointerButton {
+            pos: egui::Pos2::ZERO,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
         });
-        let popup = Id::new("section_popup");
-        let item = Id::new("popup_item");
-        ctx.memory_mut(|m| {
-            m.open_popup(popup);
-            m.request_focus(item);
-        });
-        edit_widgets(&ctx, |w| {
-            w.popup = Some(Popup {
-                owner: ids.0[1],
-                items: vec![item],
-            })
-        });
-        assert!(nav.switch_section(&ctx));
-        assert!(!ctx.memory(|m| m.any_popup_open()));
-        assert_eq!(ctx.memory(|m| m.focused()), Some(ids.1[0]));
-    }
-    #[test]
-    fn virtual_keyboard_blocks_section_switch() {
-        let ctx = egui::Context::default();
-        let mut nav = Navigation::default();
-        frame(&ctx, &mut nav, |ui| {
-            sections(ui);
-        });
-        let focused = ctx.memory(|m| m.focused()).unwrap();
-        nav.keyboard = Some(Keyboard {
-            field: focused,
-            value: String::new(),
-            index: 0,
-            upper: false,
-            symbols: false,
-        });
-        assert!(!nav.switch_section(&ctx));
-        assert!(nav.keyboard_open());
-        assert_eq!(ctx.memory(|m| m.focused()), Some(focused));
+        nav.prepare_input(&ctx, &mut raw, true);
+        assert!(nav.held.is_none());
+        assert_eq!(raw.events.len(), 1);
     }
 
     #[test]

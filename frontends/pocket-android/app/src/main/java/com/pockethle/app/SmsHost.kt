@@ -107,7 +107,7 @@ object SmsHost {
             }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (100 * density).toInt()))
             addView(TextView(activity).apply { setText(R.string.sms_carrier_charge) })
         }
-        request.dialog = AlertDialog.Builder(activity)
+        request.dialog = AlertDialog.Builder(activity).setOnKeyListener(DialogMenuKeys())
             .setTitle(R.string.sms_confirm_title)
             .setView(contents)
             .setNegativeButton(android.R.string.cancel) { _, _ -> finish(request, CANCELLED) }

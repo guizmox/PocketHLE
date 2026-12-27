@@ -758,11 +758,6 @@ impl Editor {
         control: &str,
         down: bool,
     ) -> bool {
-        let thumb = controller && control == "LeftThumb";
-        let switch = thumb
-            && !down
-            && self.live_controls.contains(&(device, control.into()))
-            && !self.thumb_chord_latched.contains(&device);
         self.live_input(device, control, down);
         if controller {
             self.controller_shortcut(device);
@@ -774,11 +769,7 @@ impl Editor {
             }
             return true;
         }
-        // Defer L3 until release to distinguish it from L3 + R3.
-        if switch {
-            nav.press(control);
-        }
-        thumb
+        controller && control == "LeftThumb"
     }
 
     /// Both click buttons must be held on the same selected controller.

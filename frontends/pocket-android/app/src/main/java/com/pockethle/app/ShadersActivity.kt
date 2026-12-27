@@ -81,7 +81,7 @@ class ShadersActivity : HostKeyActivity() {
                         if (input.name.endsWith(".glslp", true)) {
                             val paths = LibretroPreset.parse(input.bytes).passes.map { it.source }.distinct()
                             if (sourceUris.size < paths.size) {
-                                AlertDialog.Builder(requireContext())
+                                AlertDialog.Builder(requireContext()).setOnKeyListener(DialogMenuKeys())
                                     .setTitle("Shader source ${sourceUris.size + 1} of ${paths.size}")
                                     .setMessage("Choose ${paths[sourceUris.size]} from the extracted pack.")
                                     .setNegativeButton("Cancel", null)
@@ -113,7 +113,7 @@ class ShadersActivity : HostKeyActivity() {
                     throw e
                 } catch (e: Exception) {
                     sourceUris.clear()
-                    if (isAdded) AlertDialog.Builder(requireContext())
+                    if (isAdded) AlertDialog.Builder(requireContext()).setOnKeyListener(DialogMenuKeys())
                         .setTitle("Shader import failed")
                         .setMessage(e.message ?: "Check the selected files and try again.")
                         .setPositiveButton(android.R.string.ok, null).show()
@@ -159,7 +159,7 @@ class ShadersActivity : HostKeyActivity() {
                         summary = if (ExternalShader.isPack(file.name)) "Graphics pack · Export or remove…" else "Shader · Export or remove…"
                         isPersistent = false
                         setOnPreferenceClickListener {
-                            AlertDialog.Builder(requireContext())
+                            AlertDialog.Builder(requireContext()).setOnKeyListener(DialogMenuKeys())
                                 .setTitle(file.name)
                                 .setMessage("Export a ZIP or remove this copy for all games. Original files are kept.")
                                 .setNegativeButton("Cancel", null)
@@ -293,7 +293,7 @@ class ShadersActivity : HostKeyActivity() {
                 hint = "Name without extension"
                 setSingleLine()
             }
-            AlertDialog.Builder(requireContext())
+            AlertDialog.Builder(requireContext()).setOnKeyListener(DialogMenuKeys())
                 .setTitle(if (complete) "Export complete pack" else "Save as preset")
                 .setView(input)
                 .setNegativeButton("Cancel", null)

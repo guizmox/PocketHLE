@@ -54,7 +54,7 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
         if (session == 0L || currentSession() != session || activity.isDestroyed) return
         val folder = File("/", path)
         val prompt = if (saveAs == null) "Choose a file" else "Save $saveAs here"
-        val dialog = AlertDialog.Builder(activity)
+        val dialog = AlertDialog.Builder(activity).setOnKeyListener(DialogMenuKeys())
             .setTitle("Device · $prompt")
             .setMessage("${folder.path}\nReading folder…")
             .setNegativeButton("Cancel", null)
@@ -68,7 +68,7 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
             if (!dialog.isShowing || currentSession() != session || activity.isDestroyed) return
             dialog.dismiss()
             val items = rows.filter { (_, dir) -> dir || saveAs == null }
-            val builder = AlertDialog.Builder(activity)
+            val builder = AlertDialog.Builder(activity).setOnKeyListener(DialogMenuKeys())
                 .setTitle("Device · $prompt\n${folder.path}")
                 .setNegativeButton("Cancel", null)
                 .setItems(items.map { (name, dir) -> if (dir) "$name/" else name }.toTypedArray()) { _, index ->
@@ -212,7 +212,7 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
             "eml" to "Single message",
             "mail" to "All messages in a folder"
         )
-        picker = AlertDialog.Builder(activity)
+        picker = AlertDialog.Builder(activity).setOnKeyListener(DialogMenuKeys())
             .setTitle("Export library")
             .setItems(formats.map { (ext, label) -> "$label (.$ext)" }.toTypedArray()) { _, index ->
                 if (active()) saveDocument(target, "library.${formats[index].first}")
@@ -221,7 +221,7 @@ internal fun showActiveSync(activity: GameActivity, currentSession: () -> Long) 
             .show()
     }
     val sync = button("Sync now") { update("sync") }
-    val dialog = AlertDialog.Builder(activity)
+    val dialog = AlertDialog.Builder(activity).setOnKeyListener(DialogMenuKeys())
         .setTitle("ActSync (F4)")
         .setView(ScrollView(activity).apply { addView(panel) })
         .setNegativeButton("Close", null)

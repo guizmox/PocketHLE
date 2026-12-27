@@ -22,6 +22,7 @@ const DURATIONS: &[(&str, u64)] = &[
 ];
 
 struct Recording {
+    menu_open: bool,
     start: Instant,
     until: Option<Instant>,
     data: Arc<Mutex<pack::Captured>>,
@@ -872,8 +873,20 @@ impl Inspector {
         self.recording = None;
     }
 
+    pub(crate) fn recording_menu_open(&self) -> bool {
+        self.recording.as_ref().is_some_and(|r| r.menu_open)
+    }
+
+    pub(crate) fn open_recording_menu(&mut self) -> bool {
+        let Some(rec) = &mut self.recording else {
+            return false;
+        };
+        rec.menu_open = true;
+        true
+    }
+
     pub(crate) fn recording_bar(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(rec) = &self.recording else {
+        let Some(rec) = &mut self.recording else {
             return false;
         };
         let (count, bytes, full) = {
@@ -892,8 +905,23 @@ impl Inspector {
                 bytes as f32 / 1048576.,
                 pack::CAPTURE_BUDGET / (1024 * 1024)
             ));
-            save |= pad::button(ui, "Save").clicked();
-            cancel = pad::button(ui, "Cancel").clicked();
+            let mut buttons = |ui: &mut egui::Ui| {
+                save |= pad::button(ui, "Save").clicked();
+                cancel = pad::button(ui, "Cancel").clicked();
+            };
+            if rec.menu_open {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                    rec.menu_open = false;
+                    if let Some(id) = ui.memory(|m| m.focused()) {
+                        ui.memory_mut(|m| m.surrender_focus(id));
+                    }
+                } else {
+                    pad::page_scope(ui, "texture_capture_actions", buttons);
+                }
+            } else {
+                buttons(ui);
+                ui.weak("Menu / Start: capture actions");
+            }
         });
         if !save && !cancel {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -974,7 +1002,12 @@ impl Inspector {
                 let data = Arc::default();
                 let sink = pack::CaptureSink::new(&data, until);
                 if input.send(InputCommand::RecordTextures(sink)).is_ok() {
-                    self.recording = Some(Recording { start, until, data });
+                    self.recording = Some(Recording {
+                        start,
+                        until,
+                        data,
+                        menu_open: false,
+                    });
                     return true;
                 }
                 self.message = "Game session ended.".into();
@@ -1228,6 +1261,36 @@ mod tests {
     }
 
     #[test]
+    fn capture_actions_return_to_play_without_discarding_or_saving() {
+        let ctx = egui::Context::default();
+        let mut editor = Inspector::default();
+        assert!(!editor.open_recording_menu());
+        editor.recording = Some(Recording {
+            start: Instant::now(),
+            until: None,
+            data: Arc::default(),
+            menu_open: false,
+        });
+        assert!(editor.open_recording_menu());
+        let mut nav = pad::Navigation::default();
+        for control in ["", "DPadDown", "Escape"] {
+            if !control.is_empty() {
+                nav.press(control);
+                nav.release(control);
+            }
+            let mut raw = egui::RawInput::default();
+            nav.prepare_input(&ctx, &mut raw, true);
+            let _ = ctx.run(raw, |ctx| {
+                pad::begin_frame(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| assert!(!editor.recording_bar(ui)));
+                nav.show(ctx);
+            });
+        }
+        assert!(!editor.recording_menu_open());
+        assert!(editor.recording.is_some());
+        assert!(ctx.memory(|m| m.focused()).is_none());
+    }
+    #[test]
     fn timed_capture_returns_to_inspector_and_edits_without_live_pixels() {
         let ctx = egui::Context::default();
         let mut editor = Inspector::default();
@@ -1237,6 +1300,7 @@ mod tests {
         let key = MaterialKey::programmable(pack::TextureKey::from_bytes(1, 1, 0x1908, &rgba));
         sink.record(key, 4, || Arc::from(rgba));
         editor.recording = Some(Recording {
+            menu_open: false,
             start: Instant::now(),
             until: Some(Instant::now()),
             data,

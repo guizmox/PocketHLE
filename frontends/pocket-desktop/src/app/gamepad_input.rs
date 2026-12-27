@@ -11,6 +11,7 @@ impl PocketLauncher {
             self.pad.clear_host();
         }
         if self.screen != Screen::Run
+            || self.sms_open
             || !focused
             || self.file_dialog.is_some()
             || self.restore_archive.is_some()
@@ -119,7 +120,9 @@ impl PocketLauncher {
     }
 
     pub(super) fn dialog_open(&self) -> bool {
-        self.file_dialog.is_some()
+        self.sms_open
+            || self.shader_library.inspector.recording_menu_open()
+            || self.file_dialog.is_some()
             || self.restore_archive.is_some()
             || self.add_data.is_some()
             || self.run_diagnostic.is_some()
@@ -224,6 +227,9 @@ impl PocketLauncher {
         let change = self.pad.reconcile(devices);
         if let Some(selected) = self.pad.selected() {
             crate::controller_labels::activate(ctx, selected);
+        }
+        if change.lost_selection {
+            self.controller_ui.stop_repeat();
         }
         if change.selection_missing {
             self.stylus.cancel_click();
@@ -394,6 +400,21 @@ impl PocketLauncher {
         {
             return false;
         }
+        if self.sms_open || self.shader_library.inspector.recording_menu_open() {
+            if down {
+                match control {
+                    "North" => self.controller_ui.press("Escape"),
+                    "South" | "DPadUp" | "DPadDown" | "LeftStickUp" | "LeftStickDown" => {
+                        self.controller_ui.press(control)
+                    }
+                    _ => return true,
+                }
+            } else {
+                self.controller_ui.release(control);
+            }
+            ctx.request_repaint();
+            return true;
+        }
         // Nested controls own all input, including shortcuts of the parent dialog.
         if self.controller_ui.keyboard_open()
             || (self.game_menu.is_none()
@@ -413,14 +434,20 @@ impl PocketLauncher {
             return true;
         }
         if self.dialog_open() {
+            if down
+                && control == "North"
+                && crate::controller_ui::toolbar_focused(ctx)
+                && self.file_dialog.is_none()
+                && self.shader_library.tuner.is_some()
+            {
+                return self.controller_ui.back(ctx);
+            }
             if !down {
                 self.controller_ui.release(control);
             } else if let Some(dialog) = self.file_dialog.as_mut() {
                 if !dialog.controller(control) {
                     self.controller_ui.press(control);
                 }
-            } else if self.startup.colors_open() && control == "West" {
-                self.deck_library_actions.push(control.to_owned());
             } else {
                 self.controller_ui.press(if control == "North" {
                     "Escape"
@@ -571,7 +598,12 @@ impl PocketLauncher {
                 {
                     match crate::deck_navigation::right_fn_action(pressed_at.elapsed(), true) {
                         Some(crate::deck_navigation::RightFnAction::NextFilter) => {
-                            self.cycle_deck_upscale_filter(ctx, true)
+                            if self.shader_library.inspector.open_recording_menu() {
+                                self.release_all_keys();
+                                ctx.request_repaint();
+                            } else {
+                                self.cycle_deck_upscale_filter(ctx, true)
+                            }
                         }
                         Some(crate::deck_navigation::RightFnAction::ToggleRecording) => {
                             self.toggle_recording()

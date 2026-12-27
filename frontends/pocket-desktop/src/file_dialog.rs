@@ -544,20 +544,18 @@ impl FileDialog {
         if self.overwrite.is_some() {
             "D-pad / left stick: navigate   {South}: select   {North}: back"
         } else {
-            "D-pad / left stick: navigate   {South}: open / keyboard   {North}: back   Left shoulder: parent   Right shoulder / L3: zones   {West}: files   {East}: refresh"
+            "D-pad / left stick: navigate   {South}: open / keyboard   {North}: back   Left shoulder: parent   Right shoulder: zones   {West}: files   {East}: refresh"
         }
     }
 
     /// SDL's left shoulder is named LeftTrigger in the launcher's existing map.
     pub fn controller(&mut self, control: &str) -> bool {
         match control {
-            "RightTrigger" | "RightShoulder" | "LeftThumb" if self.overwrite.is_none() => {
-                self.zone_jump = Some(ZoneJump::Next)
-            }
+            "RightTrigger" if self.overwrite.is_none() => self.zone_jump = Some(ZoneJump::Next),
             "West" if self.overwrite.is_none() => self.zone_jump = Some(ZoneJump::Files),
-            "RightTrigger" | "RightShoulder" | "LeftThumb" | "West" => (),
+            "RightTrigger" | "West" => (),
             "North" => self.cancel(),
-            "LeftTrigger" | "LeftShoulder" => self.parent(),
+            "LeftTrigger" => self.parent(),
             "East" => self.refresh(),
             _ => return false,
         }
@@ -1334,7 +1332,7 @@ mod tests {
         );
     }
     #[test]
-    fn controller_opens_filename_keyboard_and_b_keeps_save_dialog_open() {
+    fn controller_opens_filename_keyboard_and_back_keeps_save_dialog_open() {
         let dir = temp_dir().unwrap();
         let mut dialog = FileDialog::new(
             Purpose::SaveBackup,
