@@ -62,17 +62,14 @@ pub fn next_index(index: usize, count: usize, columns: usize, control: &str) -> 
     }
     let index = index.min(count - 1);
     let columns = columns.max(1);
+    let column = index % columns;
     Some(match control {
-        "DPadUp" | "LeftStickUp" => {
-            if index >= columns {
-                index - columns
-            } else {
-                index
-            }
+        "DPadUp" | "LeftStickUp" if index >= columns => index - columns,
+        "DPadDown" | "LeftStickDown" if index / columns < (count - 1) / columns => {
+            index.saturating_add(columns).min(count - 1)
         }
-        "DPadDown" | "LeftStickDown" => index.saturating_add(columns).min(count - 1),
-        "DPadLeft" | "LeftStickLeft" => index.saturating_sub(1),
-        "DPadRight" | "LeftStickRight" => index.saturating_add(1).min(count - 1),
+        "DPadLeft" | "LeftStickLeft" if column > 0 => index - 1,
+        "DPadRight" | "LeftStickRight" if column + 1 < columns && index + 1 < count => index + 1,
         _ => index,
     })
 }
@@ -164,9 +161,30 @@ mod tests {
     fn empty_single_item_and_stale_selection_are_safe() {
         assert_eq!(next_index(0, 0, 0, "DPadRight"), None);
         assert_eq!(next_index(0, 1, 0, "DPadDown"), Some(0));
-        assert_eq!(next_index(99, 3, 1, "DPadLeft"), Some(1));
+        assert_eq!(next_index(99, 3, 1, "DPadLeft"), Some(2));
         assert_eq!(next_index(0, 3, 2, "DPadLeft"), Some(0));
     }
+    #[test]
+    fn movement_stops_at_row_edges_and_on_the_last_row() {
+        for prefix in ["DPad", "LeftStick"] {
+            for (at, direction, expected) in [
+                (3, "Right", 3),
+                (4, "Left", 4),
+                (7, "Right", 7),
+                (8, "Down", 8),
+                (8, "Left", 8),
+                (7, "Down", 9),
+                (8, "Right", 9),
+                (9, "Up", 5),
+            ] {
+                assert_eq!(
+                    next_index(at, 10, 4, &format!("{prefix}{direction}")),
+                    Some(expected)
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_direction_stays_inside_resized_catalogues() {
         for count in 1..64 {

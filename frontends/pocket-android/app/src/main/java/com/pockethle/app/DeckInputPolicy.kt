@@ -15,6 +15,7 @@ internal object DeckInputPolicy {
         FULLSCREEN,
         EXIT,
         NEXT_FILTER,
+        SESSION_MENU,
         TOGGLE_SHADER,
     }
 
@@ -28,6 +29,7 @@ internal object DeckInputPolicy {
     fun hold(control: String, gizmondo: Boolean): Action? =
         when (InputBindings.controllerCanonical(control)) {
             "Select" -> Action.EXIT
+            "Start" -> Action.SESSION_MENU
             else -> null
         }
 
@@ -109,6 +111,7 @@ internal object DeckInputPolicy {
             Action.ROTATION -> "Rotation"
             Action.FULLSCREEN -> "Fullscreen"
             Action.EXIT -> "Return to library"
+            Action.SESSION_MENU -> "Session menu"
             Action.TOGGLE_SHADER -> "Toggle shader"
             Action.NEXT_FILTER -> "Next filter"
         }
@@ -116,6 +119,7 @@ internal object DeckInputPolicy {
     fun short(action: Action) =
         when (action) {
             Action.EXIT -> "Exit"
+            Action.SESSION_MENU -> "Menu"
             Action.TOGGLE_SHADER -> "Shader"
             Action.NEXT_FILTER -> "Filter"
             Action.ROTATION -> "Rotate"

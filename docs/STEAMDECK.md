@@ -62,7 +62,7 @@ list, browse with up/down, then press A to accept or Y to cancel.
 - On a game card, **A** launches and **B** opens the game menu. Y returns
   from a submenu. Removal starts on Cancel. Press down then A to remove, or Y to cancel.
 - In the file browser, **L1** goes up one folder, **R1** changes
-  zones, **X** jumps to files and **B** refreshes.
+  zones and **B** refreshes.
 - A on a text field opens the virtual keyboard. **B** switches symbols,
   Shift changes case, Apply accepts and Y cancels.
 
@@ -108,8 +108,8 @@ A long Menu press toggles recording; release is not required to keep recording.
 The flashing REC indicator is local UI, applied after game capture. In Recordings,
 A opens a capture and X requests deletion. The confirmation defaults to Cancel.
 Choose with up/down, confirm with A or cancel with Y. B shares where supported.
-In the viewer, A toggles fullscreen, left/right seeks and Y leaves fullscreen
-or closes playback.
+In the viewer, A enters fullscreen and Y leaves it. Press Y in windowed mode
+to close playback. Left/right seeks five seconds in videos.
 
 ## Build
 

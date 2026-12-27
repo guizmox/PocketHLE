@@ -36,8 +36,9 @@ Uninstalling the image removes them. If only the host library is lost,
 It cannot recover records that existed only on the host. Other PCs keep their slots.
 
 - **Desktop** — Open **Features → ActSync (F4)**.
-- **Android** — Tap **Menu → ActSync** or hold **Menu**. In controller
-  fullscreen, press Back first. Other titles have no ActSync entry.
+- **Android** — Hold **Start** on the controller and select **ActSync**.
+  On touchscreens, tap **Menu → ActSync** or hold the **Menu** button.
+  Other titles have no ActSync entry.
 
 **Enable ActSync** or **F4** connects and syncs. To sync changes in both directions,
 choose **Sync now** in PocketHLE-Reborn or **Sync Now** in the ROM’s
@@ -116,7 +117,10 @@ The toolbar groups **Game library**, **Settings**, **Features**, **Snapshot** an
 enabled toolbar buttons. **North** returns to the page. **L/R** (L1/R1)
 change library tabs. **West** opens search on the games page.
 
-Use the D-pad or left stick to navigate. In settings, up/down moves between
+Use the D-pad or left stick to navigate. In the library, directions stop at
+row edges. Down reaches the nearest card in a shorter final row. In the file
+browser, L goes to the parent folder, R cycles zones and East refreshes.
+In settings, up/down moves between
 controls and left/right adjusts sliders. **South** (bottom) activates the
 control. In an open list, up/down browses, South confirms and **North** (top)
 goes back without changing the value. **East** (right) opens the game menu,
@@ -475,7 +479,7 @@ binding replaces the short View press during gameplay. Holding View still works.
 | Input | Short press | Hold (650 ms) |
 | --- | --- | --- |
 | View/Select | Fullscreen | Return to library |
-| Menu/Start | Next scaling filter, or capture actions during Desktop texture capture | Toggle recording on Desktop; consumed without action on Android |
+| Menu/Start | Next scaling filter, or capture actions during Desktop texture capture | Toggle recording on Desktop or open the Android session menu |
 
 Host shortcuts take priority over assignments and touch grids. Desktop reserves
 physical F3–F12; Android reserves F3–F4 and F7–F12. In this table, unqualified actions
@@ -791,7 +795,9 @@ Detector Veles's emulated compass derives from tilt, not magnetic north.
 The **Recordings** tab contains screenshots and videos. South opens. West requests
 deletion through a confirmation initially selecting Cancel. Up/down chooses,
 South accepts and North cancels. East shares where supported. In the viewer,
-North leaves fullscreen or closes playback. Move up from the first row to refresh the gallery.
+South enters fullscreen. North leaves fullscreen, then closes the viewer.
+Left/right seeks five seconds in videos. From the first row, press up to
+select Refresh, then South to refresh.
 
 ## Desktop recording under encoder load
 

@@ -153,13 +153,7 @@ pub struct FileDialog {
     selected: Option<PathBuf>,
     zones: Zones,
     zone_memory: [Option<egui::Id>; 3],
-    zone_jump: Option<ZoneJump>,
-}
-
-#[derive(Clone, Copy)]
-enum ZoneJump {
-    Next,
-    Files,
+    next_zone: bool,
 }
 
 type Zones = [Vec<egui::Id>; 3];
@@ -491,7 +485,7 @@ impl FileDialog {
             selected: None,
             zones: Default::default(),
             zone_memory: Default::default(),
-            zone_jump: None,
+            next_zone: false,
         };
         dialog.navigate(initial.unwrap_or_else(home));
         dialog
@@ -505,7 +499,7 @@ impl FileDialog {
             self.filename.clear();
         }
         self.zone_memory = Default::default();
-        self.zone_jump = None;
+        self.next_zone = false;
         self.overwrite = None;
         self.new_folder = None;
         self.error = None;
@@ -541,20 +535,22 @@ impl FileDialog {
         }
     }
     pub fn controller_hint(&self) -> &'static str {
-        if self.overwrite.is_some() {
+        if self.new_folder.is_some() {
+            "↑↓: navigate   {South}: select / keyboard   {North}: cancel folder   Right shoulder: zones"
+        } else if self.overwrite.is_some() {
             "D-pad / left stick: navigate   {South}: select   {North}: back"
         } else {
-            "D-pad / left stick: navigate   {South}: open / keyboard   {North}: back   Left shoulder: parent   Right shoulder: zones   {West}: files   {East}: refresh"
+            "D-pad / left stick: navigate   {South}: open / keyboard   {North}: back   Left shoulder: parent   Right shoulder: zones   {East}: refresh"
         }
     }
 
     /// SDL's left shoulder is named LeftTrigger in the launcher's existing map.
     pub fn controller(&mut self, control: &str) -> bool {
         match control {
-            "RightTrigger" if self.overwrite.is_none() => self.zone_jump = Some(ZoneJump::Next),
-            "West" if self.overwrite.is_none() => self.zone_jump = Some(ZoneJump::Files),
-            "RightTrigger" | "West" => (),
+            "RightTrigger" => self.next_zone = self.overwrite.is_none(),
             "North" => self.cancel(),
+            // Both commands reload the listing and would discard the draft.
+            "LeftTrigger" | "East" if self.new_folder.is_some() => (),
             "LeftTrigger" => self.parent(),
             "East" => self.refresh(),
             _ => return false,
@@ -1050,18 +1046,15 @@ impl FileDialog {
                     self.zone_memory[index] = Some(id);
                 }
             }
-            if let Some(jump) = self.zone_jump.take() {
+            if std::mem::take(&mut self.next_zone) {
                 let current = zones
                     .iter()
                     .position(|ids| focused.is_some_and(|id| ids.contains(&id)))
                     .unwrap_or(0);
-                let target = match jump {
-                    ZoneJump::Files => 1,
-                    ZoneJump::Next => (1..=3)
-                        .map(|step| (current + step) % 3)
-                        .find(|index| !zones[*index].is_empty())
-                        .unwrap_or(current),
-                };
+                let target = (1..=zones.len())
+                    .map(|step| (current + step) % zones.len())
+                    .find(|index| !zones[*index].is_empty())
+                    .unwrap_or(current);
                 if let Some(id) = self.zone_memory[target]
                     .filter(|id| zones[target].contains(id))
                     .or_else(|| zones[target].first().copied())
@@ -1375,6 +1368,12 @@ mod tests {
         frame(&ctx, &mut pad, &mut dialog);
         frame(&ctx, &mut pad, &mut dialog);
         assert_eq!(dialog.new_folder, Some(String::new()));
+        dialog.new_folder = Some("Draft".to_owned());
+        for command in ["LeftTrigger", "East"] {
+            assert!(dialog.controller(command));
+            assert_eq!(dialog.new_folder.as_deref(), Some("Draft"));
+            assert!(!dialog.controller_hint().contains("refresh"));
+        }
         assert!(dialog.controller("North"));
         assert_eq!(dialog.new_folder, None);
         assert_eq!(dialog.finished, None);
@@ -1416,7 +1415,7 @@ mod tests {
         );
     }
     #[test]
-    fn shoulder_cycles_zones_and_x_returns_to_last_file() {
+    fn shoulder_alone_cycles_zones_and_restores_the_last_file() {
         let dir = temp_dir().unwrap();
         for name in ["a.cab", "b.zip"] {
             std::fs::write(dir.path().join(name), b"game").unwrap();
@@ -1437,9 +1436,7 @@ mod tests {
             assert!(dialog.zones[zone].contains(&ctx.memory(|m| m.focused()).unwrap()));
         }
         assert_eq!(ctx.memory(|m| m.focused()), Some(file));
-        dialog.controller("RightTrigger");
-        frame(&ctx, &mut pad, &mut dialog);
-        dialog.controller("West");
+        assert!(!dialog.controller("West"));
         frame(&ctx, &mut pad, &mut dialog);
         assert_eq!(ctx.memory(|m| m.focused()), Some(file));
     }
@@ -1515,7 +1512,7 @@ mod tests {
         let mut pad = pad::Navigation::default();
         frame(&ctx, &mut pad, &mut dialog);
         let before = ctx.memory(|m| m.focused());
-        dialog.controller("West");
+        assert!(!dialog.controller("West"));
         frame(&ctx, &mut pad, &mut dialog);
         assert_eq!(ctx.memory(|m| m.focused()), before);
         dialog.controller("RightTrigger");
@@ -1525,8 +1522,8 @@ mod tests {
         std::fs::write(&path, b"original").unwrap();
         dialog.choose(path.clone());
         dialog.controller("RightTrigger");
-        dialog.controller("West");
-        assert!(dialog.zone_jump.is_none());
+        assert!(!dialog.controller("West"));
+        assert!(!dialog.next_zone);
         assert_eq!(dialog.overwrite, Some(path));
     }
     #[test]

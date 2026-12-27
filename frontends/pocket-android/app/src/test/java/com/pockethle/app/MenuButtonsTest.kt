@@ -32,6 +32,9 @@ class MenuButtonsTest {
         assertNull(gridStep(1, 10, 4, KeyEvent.KEYCODE_DPAD_UP))
         assertEquals(9, gridStep(7, 10, 4, KeyEvent.KEYCODE_DPAD_DOWN))
         assertEquals(5, gridStep(9, 10, 4, KeyEvent.KEYCODE_DPAD_UP))
+        assertNull(gridStep(7, 10, 4, KeyEvent.KEYCODE_DPAD_RIGHT))
+        assertNull(gridStep(8, 10, 4, KeyEvent.KEYCODE_DPAD_LEFT))
+        assertNull(gridStep(8, 10, 4, KeyEvent.KEYCODE_DPAD_DOWN))
         assertNull(gridStep(9, 10, 4, KeyEvent.KEYCODE_DPAD_DOWN))
         assertNull(gridStep(-1, 0, 4, KeyEvent.KEYCODE_DPAD_DOWN))
     }

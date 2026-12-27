@@ -23,13 +23,13 @@ class DeckInputPolicyTest {
         for (giz in listOf(false, true)) {
             assertNull(DeckInputPolicy.tap("Mode"))
             assertNull(DeckInputPolicy.hold("Mode", giz))
-            assertNull(DeckInputPolicy.hold("Start", giz))
+            assertEquals(DeckInputPolicy.Action.SESSION_MENU, DeckInputPolicy.hold("Start", giz))
             assertFalse(DeckInputPolicy.reserved("Mode", giz))
             assertFalse(DeckInputPolicy.reserved("Misc1", giz))
             val tracker = DeckHostTracker()
             assertFalse(tracker.down(1, "Mode", 0, giz))
             assertTrue(tracker.down(1, "Start", 0, giz))
-            assertTrue(tracker.due(1000, giz).isEmpty())
+            assertEquals(listOf(DeckInputPolicy.Action.SESSION_MENU), tracker.due(1000, giz))
             assertNull(tracker.up(1, "Start", 1001, giz))
             assertEquals(
                 DeckInputPolicy.ROTATION_COMMAND,
@@ -114,6 +114,19 @@ class DeckInputPolicyTest {
         assertEquals(DeckInputPolicy.Action.EXIT, DeckInputPolicy.hold("Select", true))
         state.reset(true, defaults())
         assertEquals(stringMap(defaults().getJSONObject("controller")), stringMap(state.controller))
+    }
+
+    @Test
+    fun sessionMenuAndFilterAreMutuallyExclusiveAtTheHoldBoundary() {
+        for (giz in listOf(false, true)) {
+            val tracker = DeckHostTracker()
+            for (elapsed in listOf(649L, 650L)) {
+                tracker.down(1, "Start", 0, giz)
+                val expected = if (elapsed < 650) DeckInputPolicy.Action.NEXT_FILTER else DeckInputPolicy.Action.SESSION_MENU
+                assertEquals(expected, tracker.up(1, "Start", elapsed, giz))
+                assertTrue(tracker.due(700, giz).isEmpty())
+            }
+        }
     }
 
     @Test

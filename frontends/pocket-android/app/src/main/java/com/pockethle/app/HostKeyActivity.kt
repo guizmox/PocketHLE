@@ -55,7 +55,14 @@ abstract class HostKeyActivity : AppCompatActivity() {
     }
 
     protected open fun moveMenu(direction: Int) {
-        sendKey(direction) { super.dispatchKeyEvent(it) }
+        // Let AndroidX dispatch horizontal keys to the focused preference row
+        // without letting focus escape to a neighbouring widget at either limit.
+        if (direction == KeyEvent.KEYCODE_DPAD_LEFT || direction == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            val current = currentFocus ?: return
+            sendKey(direction, current::dispatchKeyEvent)
+        } else {
+            sendKey(direction) { super.dispatchKeyEvent(it) }
+        }
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
@@ -143,7 +150,7 @@ abstract class HostKeyActivity : AppCompatActivity() {
                 )
                 if (this !is MainActivity) finish()
             }
-            DeckInputPolicy.Action.TOGGLE_SHADER, DeckInputPolicy.Action.NEXT_FILTER -> {} // Requires an active game image.
+            DeckInputPolicy.Action.SESSION_MENU, DeckInputPolicy.Action.TOGGLE_SHADER, DeckInputPolicy.Action.NEXT_FILTER -> {} // Requires an active game image.
             DeckInputPolicy.Action.FULLSCREEN -> {
                 if (!hostFullscreen) barWasShowing = supportActionBar?.isShowing == true
                 hostFullscreen = !hostFullscreen

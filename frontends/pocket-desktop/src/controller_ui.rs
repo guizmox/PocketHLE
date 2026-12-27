@@ -45,17 +45,14 @@ impl GridFocus {
                 _ => current,
             };
         }
-        let column = current % self.columns;
-        match control {
-            "DPadLeft" | "LeftStickLeft" if column > 0 => current - 1,
-            "DPadRight" | "LeftStickRight" if column + 1 < self.columns => current + 1,
-            "DPadUp" | "LeftStickUp" if current >= self.columns => current - self.columns,
-            "DPadDown" | "LeftStickDown" if current + self.columns < self.cells => {
-                current + self.columns
-            }
-            "DPadDown" | "LeftStickDown" if count > self.cells => self.cells,
-            _ => current,
+        if matches!(control, "DPadDown" | "LeftStickDown")
+            && current + self.columns >= self.cells
+            && count > self.cells
+        {
+            return self.cells;
         }
+        crate::deck_navigation::next_index(current, self.cells, self.columns, control)
+            .unwrap_or(current)
     }
 }
 

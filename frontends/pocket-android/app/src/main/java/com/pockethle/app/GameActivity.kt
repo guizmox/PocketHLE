@@ -1318,6 +1318,12 @@ class GameActivity : AppCompatActivity() {
             DeckInputPolicy.Action.EXIT -> finish()
             DeckInputPolicy.Action.TOGGLE_SHADER -> toggleShader()
             DeckInputPolicy.Action.NEXT_FILTER -> cycleFilter()
+            DeckInputPolicy.Action.SESSION_MENU -> {
+                if (session != 0L && activityResumed && hasWindowFocus() && !isFinishing) {
+                    val menu = findViewById<TextView>(R.id.btn_stop_emulation)
+                    if (menu.isEnabled) menu.performClick()
+                }
+            }
         }
     }
 
@@ -1425,25 +1431,24 @@ class GameActivity : AppCompatActivity() {
         val isController = sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
         if (::controllerFullscreenHost.isInitialized) {
             controllerFullscreenHost.tuner?.let { tuner ->
-                if (event.keyCode != KeyEvent.KEYCODE_BUTTON_START && event.keyCode != KeyEvent.KEYCODE_BUTTON_SELECT) {
-                    if (KeyEvent.isGamepadButton(event.keyCode) ||
-                        (event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER &&
-                            (isController || event.isFromSource(InputDevice.SOURCE_DPAD)))) {
-                        return tuner.controllerKey(event)
-                    }
-                    if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
-                        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) tuner.cancel()
-                        return true
-                    }
-                    return super.dispatchKeyEvent(event)
+                // The tuner owns the session until it is saved or dismissed.
+                if (event.keyCode == KeyEvent.KEYCODE_BUTTON_START || event.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT) return true
+                if (isController || KeyEvent.isGamepadButton(event.keyCode) || event.isFromSource(InputDevice.SOURCE_DPAD)) {
+                    return tuner.controllerKey(event)
                 }
+                if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) tuner.cancel()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
             }
         }
         if (directKeyboard && !isController) {
             return dispatchDirectKey(event) || super.dispatchKeyEvent(event)
         }
-        if (windowsCeImage && directKeyboard && isController) return true
-        val controllerName=if(isController) InputBindings.controllerName(event.keyCode) else null
+        val controllerName = if (isController) InputBindings.controllerName(event.keyCode) else null
+        // Direct keyboard images still need a controller route to the session menu.
+        if (windowsCeImage && directKeyboard && isController && controllerName != "Start") return true
         if(controllerName=="RightThumb" && !gizmondoGame) {
             if(event.repeatCount==0 && session!=0L && activityResumed && hasWindowFocus()) {
                 stylusButton(event.action==KeyEvent.ACTION_DOWN)
@@ -1455,7 +1460,10 @@ class GameActivity : AppCompatActivity() {
             if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) {
                 deckHosts.down(event.deviceId,controllerName,now,gizmondoGame)
                 mainHandler.postDelayed(hostLongCheck,DeckInputPolicy.HOLD_MS)
-            } else if(event.action==KeyEvent.ACTION_UP) deckHosts.up(event.deviceId,controllerName,now,gizmondoGame)?.let {performHostShortcut(it)}
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                val action = deckHosts.up(event.deviceId, controllerName, now, gizmondoGame)
+                if (!event.isCanceled && action != null) performHostShortcut(action)
+            }
             return true
         }
         val gestureName=if(isController) controllerName else InputBindings.keyName(event)

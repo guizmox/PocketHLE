@@ -32,7 +32,43 @@ pub struct Viewer {
     texture: Option<TextureHandle>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
+#[derive(Debug, PartialEq)]
+enum ViewerAction {
+    EnterFullscreen,
+    LeaveFullscreen,
+    Close,
+}
+
+fn viewer_action(fullscreen: bool, actions: &[String], escape: bool) -> Option<ViewerAction> {
+    if escape || actions.iter().any(|a| a == "North") {
+        Some(if fullscreen {
+            ViewerAction::LeaveFullscreen
+        } else {
+            ViewerAction::Close
+        })
+    } else if !fullscreen && actions.iter().any(|a| a == "South") {
+        Some(ViewerAction::EnterFullscreen)
+    } else {
+        None
+    }
+}
+
 impl Viewer {
+    pub fn controller_hint(&self) -> &'static str {
+        let seekable = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .duration
+            > 0.0;
+        match (self.fullscreen, seekable) {
+            (true, true) => "←→: seek   {North}: leave fullscreen",
+            (true, false) => "{North}: leave fullscreen",
+            (false, true) => "←→: seek   {South}: fullscreen   {North}: close",
+            (false, false) => "{South}: fullscreen   {North}: close",
+        }
+    }
+
     pub fn open(path: PathBuf, video: bool, ctx: &egui::Context) -> Self {
         let title = path
             .file_name()
@@ -93,13 +129,19 @@ impl Viewer {
     }
     /// The top button or Escape will first leave fullscreen; in windowed mode they close playback.
     pub fn show(&mut self, ctx: &egui::Context, actions: &[String]) -> bool {
-        if actions.iter().any(|a| a == "North") || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.fullscreen {
+        let mut toggle_fullscreen = match viewer_action(
+            self.fullscreen,
+            actions,
+            ctx.input(|i| i.key_pressed(egui::Key::Escape)),
+        ) {
+            Some(ViewerAction::Close) => return false,
+            Some(ViewerAction::LeaveFullscreen) => {
                 self.toggle_fullscreen();
                 return true;
             }
-            return false;
-        }
+            Some(ViewerAction::EnterFullscreen) => true,
+            None => false,
+        };
         let (image, dimensions, duration, mut position, ready, error) = {
             let mut state = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             (
@@ -137,12 +179,13 @@ impl Viewer {
         let mut open = true;
         let mut close = false;
         let mut seek = None;
-        let mut toggle_fullscreen = actions.iter().any(|a| a == "South");
-        for action in actions {
-            match action.as_str() {
-                "DPadLeft" | "LeftStickLeft" => seek = Some((position - 5.0).max(0.0)),
-                "DPadRight" | "LeftStickRight" => seek = Some((position + 5.0).min(duration)),
-                _ => {}
+        if duration > 0.0 {
+            for action in actions {
+                match action.as_str() {
+                    "DPadLeft" | "LeftStickLeft" => seek = Some((position - 5.0).max(0.0)),
+                    "DPadRight" | "LeftStickRight" => seek = Some((position + 5.0).min(duration)),
+                    _ => {}
+                }
             }
         }
         let window = egui::Window::new(&self.title)
@@ -572,7 +615,30 @@ fn scrub_target(state: &mut Option<f64>, value: f64, held: bool, user_edit: bool
 
 #[cfg(test)]
 mod tests {
-    use super::{playback_wait, scrub_target};
+    use super::{playback_wait, scrub_target, viewer_action, ViewerAction};
+    #[test]
+    fn only_back_leaves_fullscreen_and_never_closes_two_levels() {
+        let activate = ["South".to_owned()];
+        let back = ["North".to_owned()];
+        assert_eq!(
+            viewer_action(false, &activate, false),
+            Some(ViewerAction::EnterFullscreen)
+        );
+        assert_eq!(viewer_action(true, &activate, false), None);
+        assert_eq!(
+            viewer_action(true, &back, false),
+            Some(ViewerAction::LeaveFullscreen)
+        );
+        assert_eq!(
+            viewer_action(false, &back, false),
+            Some(ViewerAction::Close)
+        );
+        assert_eq!(
+            viewer_action(true, &activate, true),
+            Some(ViewerAction::LeaveFullscreen)
+        );
+    }
+
     use std::time::Duration;
     #[test]
     fn playback_wait_uses_pts_and_never_sleeps_when_late() {

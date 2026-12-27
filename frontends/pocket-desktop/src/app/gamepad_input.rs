@@ -337,6 +337,16 @@ impl PocketLauncher {
                 return true;
             }
         }
+        // The viewer owns its viewport and restores the previous window mode on exit.
+        if self.screen == Screen::Library
+            && self.library_tab == crate::deck_navigation::LibraryTab::Recordings
+            && self.recordings_gallery.modal_open()
+            && Some(device) == self.pad.selected()
+            && matches!(control, "Select" | "Start")
+        {
+            self.pad.clear_host();
+            return true;
+        }
         // Host gestures precede binding capture and generic menu navigation.
         if self.screen != Screen::Run
             && Some(device) == self.pad.selected()

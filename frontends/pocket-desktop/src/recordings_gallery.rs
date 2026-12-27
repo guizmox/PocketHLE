@@ -145,8 +145,8 @@ impl Gallery {
         });
     }
     pub fn controller_hint(&mut self) -> &'static str {
-        if self.player.is_some() {
-            "←→: seek   {South}: toggle fullscreen   {North}: back"
+        if let Some(player) = &self.player {
+            player.controller_hint()
         } else if self.delete.is_some() {
             crate::remove_game::DELETE_HINT
         } else if self.entries.is_empty() {

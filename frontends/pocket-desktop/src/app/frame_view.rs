@@ -16,7 +16,7 @@ impl PocketLauncher {
         } else if self.remove_game.is_some() {
             crate::remove_game::DELETE_HINT
         } else if self.release_prompt_ready() {
-            "{South}: confirm   {North}: cancel"
+            "{South}: download   {North}: later"
         } else if self.imports.pending().is_some() {
             "↑↓: choose   {South}: select   {North}: cancel import"
         } else if self.library_busy && !self.dialog_open() {
@@ -34,7 +34,11 @@ impl PocketLauncher {
             && self.shader_library.tuner.is_some()
             && self.file_dialog.is_none()
         {
-            "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: select   {North}: cancel   Left/right trigger: toolbar"
+            if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+                "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: select   {North}: cancel"
+            } else {
+                "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: select   {North}: cancel   Left/right trigger: toolbar"
+            }
         } else if self.dialog_open()
             || self.library_busy
             || self.rename_draft.is_some()
