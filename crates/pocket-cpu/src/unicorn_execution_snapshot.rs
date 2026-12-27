@@ -92,7 +92,17 @@ impl ArmExecutionSnapshot {
     /// Build a new Unicorn instance. No native hook IDs or JIT data cross the
     /// checkpoint. Reset all native execution caches through normal startup.
     pub fn restore(self, budget: Arc<dyn ImagePageBudget>) -> Result<(UnicornCpu, u32), CpuError> {
-        let mut cpu = UnicornCpu::new()?;
+        self.restore_with_profile(budget, ArmProfile::default(), false)
+    }
+
+    /// Install timing before restoring hooks so inline arithmetic is metered too.
+    pub fn restore_with_profile(
+        self,
+        budget: Arc<dyn ImagePageBudget>,
+        profile: ArmProfile,
+        experimental_vfp: bool,
+    ) -> Result<(UnicornCpu, u32), CpuError> {
+        let mut cpu = UnicornCpu::with_profile_and_vfp(profile, experimental_vfp)?;
         cpu.restore_arm_memory(self.memory, budget)?;
         for hook in self.hooks {
             match hook {
@@ -128,15 +138,25 @@ mod tests {
         let bytes = serde_json::to_vec(&cpu.capture_arm_execution(0x1001).unwrap()).unwrap();
         drop(cpu);
 
-        let data: ArmExecutionSnapshot = serde_json::from_slice(&bytes).unwrap();
-        let (mut restored, continuation) = data
-            .restore(crate::image_pages::tests::Budget::new(0))
-            .unwrap();
-        assert_eq!(continuation, 0x1001);
-        assert_eq!(
-            restored.run_until_hook(continuation, 10).unwrap(),
-            StopReason::Hook(0x1002)
-        );
-        assert_eq!(restored.read_reg(ArmReg::R0).unwrap(), 42);
+        for profile in [
+            ArmProfile::PocketHleCpu,
+            ArmProfile::Gizmondo,
+            ArmProfile::Pxa270,
+        ] {
+            let data: ArmExecutionSnapshot = serde_json::from_slice(&bytes).unwrap();
+            let (mut restored, continuation) = data
+                .restore_with_profile(crate::image_pages::tests::Budget::new(0), profile, true)
+                .unwrap();
+            assert_eq!(continuation, 0x1001);
+            assert_eq!(
+                restored.run_until_hook(continuation, 10).unwrap(),
+                StopReason::Hook(0x1002)
+            );
+            assert_eq!(restored.read_reg(ArmReg::R0).unwrap(), 42);
+            assert_eq!(
+                pacing::work(&restored.uc).unwrap() > 0,
+                profile != ArmProfile::PocketHleCpu
+            );
+        }
     }
 }

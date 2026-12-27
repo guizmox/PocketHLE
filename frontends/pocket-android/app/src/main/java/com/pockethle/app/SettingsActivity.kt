@@ -124,7 +124,7 @@ class SettingsActivity : HostKeyActivity() {
                 value = current.pocketpcProcessor.takeIf { it in profiles } ?: "arm"
                 dialogTitle = title
                 summaryProvider = Preference.SummaryProvider<ListPreference> { preference ->
-                    "${preference.entry}\nUnicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed on next launch. MIPS games are unaffected."
+                    "${preference.entry}\nUnicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed at native resolution on next launch. MIPS games are unaffected."
                 }
                 setOnPreferenceChangeListener { _, id ->
                     current = current.copy(pocketpcProcessor = id as String)
@@ -251,7 +251,7 @@ class SettingsActivity : HostKeyActivity() {
             giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key = "gizmondo_real_speed"
                 title = "Gizmondo Real Hardware Speed Emulation"
-                summary = "Approximate the 400 MHz S3C2440 CPU and GoForce 4500 GPU speeds on next launch."
+                summary = "Approximate the 400 MHz S3C2440 CPU and GoForce 4500 GPU speeds at native resolution on next launch."
                 isPersistent = false
                 isChecked = current.gizmondoRealSpeed
                 setOnPreferenceChangeListener { _, enabled ->

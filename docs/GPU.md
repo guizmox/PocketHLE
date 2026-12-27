@@ -45,6 +45,9 @@ scaling applies to 320×240 and 240×320. Enable **Apply to all resolutions**
 for other sizes. Relaunch to apply changes. A 2× multiplier draws four times
 as many pixels. Oversized surfaces stay native.
 
+An active [CPU speed profile](OPTIONS.md#how-cpu-speed-profiles-work) forces
+**Native**, including on Gizmondo. The saved multiplier returns at full speed.
+
 Scaling keeps game controls and touch coordinates unchanged. If performance
 drops, lower the multiplier or switch back to **Native**.
 

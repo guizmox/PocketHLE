@@ -43,6 +43,10 @@ pub use snapshot::{
 
 pub struct Emulator {
     cpu: Box<dyn Cpu>,
+    // A cold restore replaces the bootstrap CPU. Reuse its launch policy,
+    // never the elapsed time or translated blocks of the previous engine.
+    #[cfg(feature = "unicorn")]
+    arm_policy: (pocket_cpu::unicorn::ArmProfile, bool),
     process: Option<Process>,
     dispatcher: WinCeDispatcher,
     /// Screen geometry requested by the frontend, remembered so
@@ -59,6 +63,8 @@ impl Emulator {
     pub fn with_stub_cpu() -> Self {
         Self {
             cpu: Box::new(StubCpu::new()),
+            #[cfg(feature = "unicorn")]
+            arm_policy: Default::default(),
             process: None,
             dispatcher: WinCeDispatcher::new(),
             requested_screen: None,
@@ -85,7 +91,11 @@ impl Emulator {
     pub fn with_unicorn_vfp_mode(arch: pocket_cpu::Arch, experimental_vfp: bool) -> Result<Self> {
         let cpu = pocket_cpu::unicorn::UnicornCpu::new_with_vfp_mode(arch, experimental_vfp)
             .context("creating unicorn-engine CPU instance")?;
-        Ok(Self::from_unicorn(cpu))
+        Ok(Self::from_unicorn(
+            cpu,
+            Default::default(),
+            experimental_vfp,
+        ))
     }
 
     /// Select ARM pacing independently of the processor identity reported to CE.
@@ -96,13 +106,20 @@ impl Emulator {
     ) -> Result<Self> {
         Ok(Self::from_unicorn(
             pocket_cpu::unicorn::UnicornCpu::with_profile_and_vfp(profile, experimental_vfp)?,
+            profile,
+            experimental_vfp,
         ))
     }
 
     #[cfg(feature = "unicorn")]
-    fn from_unicorn(cpu: pocket_cpu::unicorn::UnicornCpu) -> Self {
+    fn from_unicorn(
+        cpu: pocket_cpu::unicorn::UnicornCpu,
+        profile: pocket_cpu::unicorn::ArmProfile,
+        experimental_vfp: bool,
+    ) -> Self {
         Self {
             cpu: Box::new(cpu),
+            arm_policy: (profile, experimental_vfp),
             process: None,
             dispatcher: WinCeDispatcher::new(),
             requested_screen: None,

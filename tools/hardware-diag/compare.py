@@ -33,7 +33,7 @@ def read_case(fields):
     work, *samples, low, median, high, spread = map(uint, values)
     rates = []
     for count, us in zip(samples[::2], samples[1::2]):
-        if not count or count > 1048576 or not 950000 <= us <= 60050000:
+        if not count or count > 16777216 or not 950000 <= us <= 60050000:
             raise ValueError(f"{name}: invalid count or duration")
         rates.append(count * work * 1000000 // us)
     rates.sort()
@@ -42,6 +42,33 @@ def read_case(fields):
     if spread != (high - low) * 1000 // median:
         raise ValueError(f"{name}: inconsistent spread")
     return name, Case(unit, work, median, spread)
+
+
+def check_pocketpc(info, cases):
+    def size(key):
+        return tuple(uint(info.get(key + suffix, "")) for suffix in ("_WIDTH", "_HEIGHT"))
+
+    w, h = size("SURFACE")
+    x, y = (240, 320) if h > w else (320, 240)
+    if w < x or h < y or size("QVGA") != (x, y):
+        raise ValueError("invalid QVGA viewport")
+    vga = {k[4:]: v for k, v in cases.items() if k.startswith("vga_")}
+    if w < 2*x or h < 2*y:
+        if vga or info.get("VGA") != "unavailable" or {"VGA_WIDTH", "VGA_HEIGHT"} & info.keys():
+            raise ValueError("VGA does not fit the surface")
+        return 0
+    if "VGA" in info or size("VGA") != (2*x, 2*y):
+        raise ValueError("invalid VGA viewport")
+    gpu = {k for k, v in cases.items() if not k.startswith("vga_") and
+           (v.unit in {"tri/s", "Kipixel/s", "frame/s"} or k == "upload_256")}
+    if len(gpu) != 25 - (info["GLES"] == "CL") or gpu != vga.keys():
+        raise ValueError("incomplete VGA workloads")
+    for name, case in vga.items():
+        base = cases[name]
+        scale = 4 if base.unit == "Kipixel/s" else 1
+        if case.unit != base.unit or case.work != scale * base.work:
+            raise ValueError(f"{name}: inconsistent VGA workload")
+    return len(vga)
 
 
 def read_report(path):
@@ -74,14 +101,15 @@ def read_report(path):
         else:
             info[key] = value
 
-    if not info.get("BUILD") or info.get("PACKAGE") not in {"SD", "PocketHLE"}:
+    if not info.get("BUILD") or info.get("PACKAGE") not in {"SD", "PocketHLE", "PocketPC"}:
         raise ValueError(f"{path}: missing build or package identity")
     if info.get("GLES") not in {"CL", "CM"}:
         raise ValueError(f"{path}: missing GLES profile")
     lite = info["GLES"] == "CL"
     if lite != ("float_vertices" not in cases) or info.get("SKIP") != ("float_vertices" if lite else None):
         raise ValueError(f"{path}: inconsistent GLES coverage")
-    if len(cases) != 80 - lite or lines[-1] != f"END {len(cases)}":
+    extra = check_pocketpc(info, cases) if info["PACKAGE"] == "PocketPC" else 0
+    if len(cases) != 80 - lite + extra or lines[-1] != f"END {len(cases)}":
         raise ValueError(f"{path}: incomplete report")
     return info, cases
 
@@ -91,13 +119,13 @@ def compare(reference, candidate):
     right, b = candidate
     if left["BUILD"] != right["BUILD"]:
         raise ValueError("different benchmark revisions")
-    # Only Common-Lite lacks float vertex input.
-    if (a.keys() ^ b.keys()) - {"float_vertices"}:
+    # Compare the shared QVGA pass even if only one device supports VGA.
+    if {n for n in a.keys() ^ b.keys() if not n.startswith("vga_")} - {"float_vertices"}:
         raise ValueError("different workload sets")
     rows = []
     for name in dict.fromkeys([*a, *b]):
         if name not in a or name not in b:
-            rows.append((name, "tri/s", "", "", "", "", "", "unsupported", "", ""))
+            rows.append((name, (a.get(name) or b[name]).unit, "", "", "", "", "", "unsupported", "", ""))
             continue
         x, y = a[name], b[name]
         if (x.unit, x.work) != (y.unit, y.work):
@@ -126,6 +154,8 @@ def main():
     for info, _ in pair:
         print(info["PACKAGE"], info.get("GL_RENDERER", "?"), info.get("COMPILER", "?"),
               "timer fallbacks", info.get("QPC_FALLBACKS", "?"), file=sys.stderr)
+    if any(pair[0][0].get(k) != pair[1][0].get(k) for k in ("SURFACE_WIDTH", "SURFACE_HEIGHT")):
+        print("Different EGL surfaces: presentation costs may differ", file=sys.stderr)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(("case", "unit", "reference", "candidate", "delta_pct",
                      "reference_range_pct", "candidate_range_pct", "note",

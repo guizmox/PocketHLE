@@ -67,11 +67,73 @@ static void test_geometry(U32 test) {
     if (test==DEPTH) glEnable(0x0b71);
 }
 
-void profile_graphics(U32 window) {
+#ifdef PROFILE_POCKETPC
+LOAD(U32,eglQuerySurface,(U32,U32,int,int*));
+LOAD(void,glScissor,(int,int,int,int));
+LOAD(void,glGetIntegerv,(U32,int*));
+#endif
+
+static U32 run_pass(U32 texture,U32 common,int width,int height,U32 vga) {
     static const char *const extra[]={
         "indexed","strip","float_vertices","light_1","light_2","depth",
         "fill_1","fill_4","texture_32","texture_256","upload_256","present","mixed","mixed_cpu","mixed_fill"
     };
+    glViewport(0,0,width,height);
+#ifdef PROFILE_POCKETPC
+    /* A viewport alone does not restrict glClear on a larger surface. */
+    glScissor(0,0,width,height);
+    glEnable(0x0c11);
+    int viewport[4]={0};
+    glGetIntegerv(0x0ba2,viewport);
+    if (glGetError() || viewport[2]!=width || viewport[3]!=height) {
+        profile_error("viewport"); return 0;
+    }
+    metadata(vga?"VGA_WIDTH":"QVGA_WIDTH",width);
+    metadata(vga?"VGA_HEIGHT":"QVGA_HEIGHT",height);
+#endif
+    for (U32 t=0;t<=MIXED_FILL && !profile_cancelled();t++) {
+        const char *id=t<CASES ? names[t] : extra[t-CASES];
+        if (t==FLOATS && !common) {
+            if (!vga) profile_info("SKIP",id);
+            continue;
+        }
+        char label[48]="vga_";
+        if (vga) {
+            U32 i=0;
+            while (id[i] && i<sizeof(label)-5) { label[4+i]=id[i]; ++i; }
+            id=label;
+        }
+        U32 base=t<CASES ? t : t>=MIXED ? 9 : t>=TEX32 && t<=UPLOAD ? 8 :
+                 t==FILL1 || t==FILL4 ? 6 : 0;
+        U32 size=t==TEX32 ? 32 : t==TEX256 || t==UPLOAD ? 256 : 64;
+        glTexImage2D(0x0de1,0,0x1907,size,size,0,0x1907,0x8363,texels);
+        prepare(base); setup(base,texture);
+        if (t>=MIXED) {
+            for (U32 i=0;i<12;i++) original[512*6+i]=vertices[i];
+            prepare(5);
+        }
+        test_geometry(t);
+        serial=0;
+        if (glGetError()) { profile_error(id); continue; }
+        if (t==6) {
+            unsigned char pixel[4]={0};
+            frame(6,0);
+            glReadPixels(width/2,height/2,1,1,0x1908,0x1401,pixel);
+            if (glGetError() || !(pixel[0]|pixel[1]|pixel[2])) {
+                profile_error("fill readback"); return 0;
+            }
+        }
+        if (t==UPLOAD) measure(id,"KiB/s",128*BATCH_FRAMES,batch,t);
+        else if (t>=PRESENT) measure(id,"frame/s",BATCH_FRAMES,batch,t);
+        else if ((t>=6 && t<CASES) || t>=FILL1)
+            measure(id,"Kipixel/s",(t==FILL1?1:t==FILL4?4:16)*(width*height/1024)*BATCH_FRAMES,batch,t);
+        else measure(id,"tri/s",triangles[base]*BATCH_FRAMES,batch,t);
+        if (!eglSwapBuffers(display,surface)) { profile_error("eglSwapBuffers"); return 0; }
+    }
+    return 1;
+}
+
+void profile_graphics(U32 window) {
     static const int attrs[]={0x3024,5,0x3023,6,0x3022,5,0x3025,16,0x3033,4,0x3038};
     U32 module=LoadLibraryW(L"libGLES_CM.dll"), common=module!=0;
     U32 context=0,config=0,texture=0;
@@ -89,6 +151,11 @@ void profile_graphics(U32 window) {
     if (!glTexParameteri) { profile_error("texture parameters"); goto done; }
     RESOLVE(glDrawElements)
     RESOLVE(glNormal3x)
+#ifdef PROFILE_POCKETPC
+    RESOLVE(eglQuerySurface)
+    RESOLVE(glScissor)
+    RESOLVE(glGetIntegerv)
+#endif
 #undef RESOLVE
     display=eglGetDisplay(0);
     if (!display || !eglInitialize(display,&major,&minor)) { profile_error("eglInitialize"); goto done; }
@@ -104,42 +171,28 @@ void profile_graphics(U32 window) {
     profile_info("GL_RENDERER",glGetString(0x1f01));
     profile_info("GL_VERSION",glGetString(0x1f02));
     profile_info("GL_EXTENSIONS",glGetString(0x1f03));
-    glViewport(0,0,320,240);
     glClearColorx(0,0,0,65536);
     glGenTextures(1,&texture);
     glBindTexture(0x0de1,texture);
     for (U32 i=0;i<sizeof(texels);i++) texels[i]=(i&16)?255:127;
     for (U32 i=0;i<1536;i++) indices[i]=i;
-    for (U32 t=0;t<=MIXED_FILL && !profile_cancelled();t++) {
-        const char *id=t<CASES ? names[t] : extra[t-CASES];
-        if (t==FLOATS && !common) { profile_info("SKIP",id); continue; }
-        U32 base=t<CASES ? t : t>=MIXED ? 9 : t>=TEX32 && t<=UPLOAD ? 8 :
-                 t==FILL1 || t==FILL4 ? 6 : 0;
-        U32 size=t==TEX32 ? 32 : t==TEX256 || t==UPLOAD ? 256 : 64;
-        glTexImage2D(0x0de1,0,0x1907,size,size,0,0x1907,0x8363,texels);
-        prepare(base); setup(base,texture);
-        if (t>=MIXED) {
-            for (U32 i=0;i<12;i++) original[512*6+i]=vertices[i];
-            prepare(5);
-        }
-        test_geometry(t);
-        serial=0;
-        if (glGetError()) { profile_error(id); continue; }
-        if (t==6) {
-            unsigned char pixel[4]={0};
-            frame(6,0);
-            glReadPixels(160,120,1,1,0x1908,0x1401,pixel);
-            if (glGetError() || !(pixel[0]|pixel[1]|pixel[2])) {
-                profile_error("fill readback"); break;
-            }
-        }
-        if (t==UPLOAD) measure(id,"KiB/s",128*BATCH_FRAMES,batch,t);
-        else if (t>=PRESENT) measure(id,"frame/s",BATCH_FRAMES,batch,t);
-        else if ((t>=6 && t<CASES) || t>=FILL1)
-            measure(id,"Kipixel/s",(t==FILL1?1:t==FILL4?4:16)*75*BATCH_FRAMES,batch,t);
-        else measure(id,"tri/s",triangles[base]*BATCH_FRAMES,batch,t);
-        if (!eglSwapBuffers(display,surface)) { profile_error("eglSwapBuffers"); break; }
+#ifdef PROFILE_POCKETPC
+    int w=0,h=0;
+    if (!eglQuerySurface(display,surface,0x3057,&w) ||
+        !eglQuerySurface(display,surface,0x3056,&h) || w<=0 || h<=0) {
+        profile_error("eglQuerySurface"); goto cleanup;
     }
+    metadata("SURFACE_WIDTH",w);
+    metadata("SURFACE_HEIGHT",h);
+    int portrait=h>w;
+    int width=portrait?240:320, height=portrait?320:240;
+    if (w<width || h<height) { profile_error("surface below QVGA"); goto cleanup; }
+    if (!run_pass(texture,common,width,height,0) || profile_cancelled()) goto cleanup;
+    if (w>=2*width && h>=2*height) run_pass(texture,common,2*width,2*height,1);
+    else profile_info("VGA","unavailable");
+#else
+    run_pass(texture,common,320,240,0);
+#endif
 cleanup:
     if (texture) glDeleteTextures(1,&texture);
     eglMakeCurrent(display,0,0,0);

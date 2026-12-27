@@ -12,7 +12,7 @@ import sys
 import tempfile
 import zipfile
 
-from verify import CARD, verify, verify_sd
+from verify import CARD, verify, verify_sd, verify_pocketpc
 
 ROOT = Path(__file__).resolve().parent
 SUITES = {'ram': 'GZRT999999', 'vfs': 'GZVT999998', 'timing': 'GZTT999995',
@@ -84,7 +84,7 @@ WINDOW = ['RegisterClassW', 'CreateWindowExW', 'DefWindowProcW', 'ShowWindow',
 PROFILE = dict(profile='profile.c', profile_memory='profile_memory.c',
                profile_gpu='profile_gpu.c', profile_integer='benchmark.c',
                profile_floating='benchmark.c')
-SD_APIS = """CreateMutexW RegisterWindowMessageW CreateEventW EventModify
+SD_APIS = """CreateMutexW
 QueryPerformanceCounter QueryPerformanceFrequency GetLastError GetTickCount Sleep GetSystemInfo GetVersionExW GlobalMemoryStatus
 GetModuleHandleW RegisterClassW CreateWindowExW ShowWindow SetFocus DestroyWindow
 DefWindowProcW PostQuitMessage PeekMessageW DispatchMessageW ValidateRect GetDC ReleaseDC
@@ -95,10 +95,12 @@ __rt_sdiv64by64 __adds __subs __muls __divs __lts __nes __itos __stoi __stod __d
 __addd __muld __divd sqrt sqrtf""".split()
 
 
-def compile_integrated(args, card, *, sd=False):
-    """Link all ordinary suites and process-test roles into ONE ARM image."""
+def compile_integrated(args, card, *, device=None):
+    """Link the integrated diagnostic or a standalone ARM benchmark."""
     import struct
-    work = args.work / ('console' if sd else 'integrated')
+    sd = device is not None
+    pocket = device == 'pocketpc'
+    work = args.work / (device + '-build' if sd else 'integrated')
     work.mkdir(parents=True, exist_ok=True)
     modules = {}
     for suite in SUITES:
@@ -128,7 +130,14 @@ def compile_integrated(args, card, *, sd=False):
         signatures['EventModify'] = ('unsigned int', 'unsigned int,unsigned int')
         table = ROOT.parents[1] / 'crates/pocket-winceapi/data/coredll-ordinals.json'
         ordinals = {v: int(k) for k, v in json.loads(table.read_text())['ordinals'].items() if k.isdigit()}
-        dlls = {'coredll.dll': SD_APIS}
+        apis = SD_APIS.copy()
+        if pocket:
+            signatures['GetSystemMetrics'] = ('int', 'int')
+            signatures['SystemIdleTimerReset'] = ('void', 'void')
+            apis += ['GetSystemMetrics', 'GetModuleFileNameW', 'SystemIdleTimerReset']
+        else:
+            apis += ['RegisterWindowMessageW', 'CreateEventW', 'EventModify']
+        dlls = {'coredll.dll': apis}
     # One PE import table, at a fixed address outside the linked code/data.
     import_rva = 0xc0000 if sd else 0x180000
     data = bytearray(0x4000)
@@ -187,6 +196,8 @@ def compile_integrated(args, card, *, sd=False):
             defines = ['-Wall', '-Wextra', '-Werror', f'-DPROFILE_BUILD="{revision}"']
             if sd:
                 defines.append('-DPROFILE_SD')
+            if pocket:
+                defines.append('-DPROFILE_POCKETPC')
             if name in ('profile_integer','profile_floating'):
                 defines.append('-DPROFILE_CPU')
             if name == 'profile_floating':
@@ -233,14 +244,14 @@ def compile_integrated(args, card, *, sd=False):
     code = (work/'image.bin').read_bytes(); syms = b.symbols(work/'image.elf')
     if len(code) >= import_rva-0x1000: raise ValueError('Integrated image overlaps imports')
     if sd:
-        # CE 4.20 interworking image, with an ARM startup record.
+        # WM5 targets native pixels. Keep the console image at CE 4.20.
         pdata = b.U32(syms['entry']) + b.U32(0x40000100)
-        b.pe(card/'AUTORUN.EXE', 0x10000, syms['entry']-0x10000,
+        b.pe(card/('HardwareDiag.exe' if pocket else 'AUTORUN.EXE'), 0x10000, syms['entry']-0x10000,
              [('.image',0x1000,b.align(len(code),4096),code,0xe0000060),
               ('.idata',import_rva,len(data),bytes(data),0xc0000040),
               ('.pdata',import_rva+len(data),8,pdata,0x40000040)],
              {1:(import_rva,40),12:(import_rva+0x200,iat-0x200),
-              3:(import_rva+len(data),8)}, ce420=True)
+              3:(import_rva+len(data),8)}, ce_version=(5,0) if pocket else (4,20))
         return
     b.pe(card/'AUTORUN.EXE', 0x10000, syms['entry']-0x10000,
          [('.image',0x1000,b.align(len(code),4096),code,0xe0000060),
@@ -248,19 +259,19 @@ def compile_integrated(args, card, *, sd=False):
          {1:(import_rva,20*(len(dlls)+1)),12:(import_rva+0x200,iat-0x200)})
 
 
-def publish_card(card, out, *, sd=False):
+def publish_card(card, out, *, device=None):
     """Keep the previous archive if validation fails or only timestamps changed."""
+    validate = {None: verify, 'gizmondo': verify_sd, 'pocketpc': verify_pocketpc}[device]
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         staged = Path(tmp) / out.name
         with zipfile.ZipFile(staged, 'w') as archive:
             for file in sorted(card.rglob('*')):
                 if file.is_file():
-                    entry = zipfile.ZipInfo(file.relative_to(card if sd else card.parent).as_posix())
+                    entry = zipfile.ZipInfo(file.relative_to(card if device else card.parent).as_posix())
                     entry.create_system = 3
                     entry.external_attr = 0o100644 << 16
                     archive.writestr(entry, file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-        validate = verify_sd if sd else verify
         contents = validate(staged)
         if out.is_file():
             try:
@@ -300,10 +311,13 @@ def main():
     out = ROOT / 'dist' / 'HARDWARE-DIAG.zip'
     publish_card(card, out)
     print(out)
-    sd = args.work/'sd'
-    sd.mkdir(exist_ok=True)
-    compile_integrated(args, sd, sd=True)
-    publish_card(sd, out.with_name('HARDWARE-DIAG-SD.zip'), sd=True)
+    for device, directory, suffix in (('gizmondo', 'sd', 'SD'), ('pocketpc', 'pocketpc', 'PocketPC')):
+        folder = args.work / directory
+        folder.mkdir(exist_ok=True)
+        compile_integrated(args, folder, device=device)
+        archive = out.with_name(f'HARDWARE-DIAG-{suffix}.zip')
+        publish_card(folder, archive, device=device)
+        print(archive)
 
 
 if __name__ == '__main__':

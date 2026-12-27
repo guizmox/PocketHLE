@@ -53,7 +53,7 @@ jobs:
           bash .github/install-ubuntu-deps.sh build-essential clang cmake libclang-dev lld python3 python3-venv
       - name: Validate the checked-in diagnostic and archive publication
         run: python3 tools/hardware-diag/tests/test_archive.py
-      - name: Build and verify both HARDWARE DIAG packages
+      - name: Build and verify HARDWARE DIAG packages
         run: python3 tools/hardware-diag/build.py
       - uses: actions/upload-artifact@v4
         with:
@@ -65,6 +65,12 @@ jobs:
         with:
           name: HARDWARE-DIAG-SD
           path: tools/hardware-diag/dist/HARDWARE-DIAG-SD.zip
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HARDWARE-DIAG-PocketPC
+          path: tools/hardware-diag/dist/HARDWARE-DIAG-PocketPC.zip
           if-no-files-found: error
           retention-days: 30
       - name: Check diagnostic runner safeguards

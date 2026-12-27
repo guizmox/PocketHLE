@@ -2201,7 +2201,7 @@ impl PocketLauncher {
         crate::controller_ui::checkbox(ui, &mut draft.camera_enabled, "Camera hardware (CAM1)")
             .on_hover_text("Allow games to use the first Windows webcam. Takes effect on the next launch.");
         crate::controller_ui::checkbox(ui, &mut draft.gizmondo_real_speed, "Gizmondo Real Hardware Speed Emulation");
-        ui.add(egui::Label::new("Approximate the 400 MHz S3C2440 CPU and GoForce 4500 GPU speeds on next launch.").wrap(true));
+        ui.add(egui::Label::new("Approximate the 400 MHz S3C2440 CPU and GoForce 4500 GPU speeds at native resolution on next launch.").wrap(true));
         } else if pocketpc {
         egui::Grid::new("pocketpc_options_grid").num_columns(2).show(ui, |ui| {
                 ui.label("PocketPC");
@@ -2228,7 +2228,7 @@ impl PocketLauncher {
                     });
                 ui.end_row();
                 ui.label("");
-                ui.add(egui::Label::new("Unicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed on next launch. MIPS games are unaffected.").wrap(true));
+                ui.add(egui::Label::new("Unicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed at native resolution on next launch. MIPS games are unaffected.").wrap(true));
                 ui.end_row();
                 ui.label("");
                 crate::controller_ui::checkbox(ui, &mut draft.pocketpc_gpu_timing, "Emulate original GPU speed");

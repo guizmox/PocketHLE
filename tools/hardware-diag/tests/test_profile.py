@@ -8,23 +8,26 @@ import zipfile
 
 from arm_guest import Guest, ROOT, UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_LR
 sys.path.insert(0, str(ROOT))
-from compare import compare, read_case, read_report
-from verify import verify_sd
+from compare import Case, check_pocketpc, compare, read_case, read_report
+from verify import verify_pocketpc, verify_sd
 
 
 class Card(Guest):
-    def __init__(self):
+    def __init__(self, path="sd/AUTORUN.EXE"):
         table = ROOT.parents[1] / "crates/pocket-winceapi/data/coredll-ordinals.json"
-        super().__init__(ROOT / "build/sd/AUTORUN.EXE", json.loads(table.read_text())["ordinals"])
+        super().__init__(ROOT / "build" / path, json.loads(table.read_text())["ordinals"])
 
     def hook(self, u, address, size, data):
         name = self.apis.get(address)
-        if name == "ExtTextOutW":
+        result = 1
+        if name == "GetSystemMetrics":
+            result = (480, 640)[self.arg(0)]
+        elif name == "ExtTextOutW":
             n = self.arg(6)
             self.text.append(bytes(u.mem_read(self.arg(5), 2*n)).decode("utf-16le"))
         elif name not in ("CreateMutexW", "RegisterWindowMessageW", "GetModuleHandleW"):
             return super().hook(u, address, size, data)
-        u.reg_write(UC_ARM_REG_R0, 1)
+        u.reg_write(UC_ARM_REG_R0, result)
         u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
 
 
@@ -44,6 +47,43 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual(guest.exit, 0)
                 self.assertIn("Run performance benchmark", guest.text)
                 self.assertFalse(guest.files)
+
+    def test_pocketpc_launch(self):
+        image = verify_pocketpc(ROOT / "dist/HARDWARE-DIAG-PocketPC.zip")
+        self.assertEqual(image, (ROOT / "build/pocketpc/HardwareDiag.exe").read_bytes())
+        for thumb in (0, 1):
+            guest = Card("pocketpc/HardwareDiag.exe")
+            self.assertEqual(guest.pe.OPTIONAL_HEADER.MajorSubsystemVersion, 5)
+            self.assertIn("GetModuleFileNameW", guest.apis.values())
+            self.assertNotIn("RegisterWindowMessageW", guest.apis.values())
+            guest.messages = [27]
+            guest.pe.OPTIONAL_HEADER.AddressOfEntryPoint |= thumb
+            guest.run()
+            self.assertEqual(guest.exit, 0)
+            self.assertTrue(any("Tap to start" in line for line in guest.text))
+            self.assertFalse(guest.files)
+
+    def test_pocketpc_dimensions_and_work(self):
+        for x, y in ((320, 240), (240, 320)):
+            info = dict(GLES="CM", SURFACE_WIDTH=str(x), SURFACE_HEIGHT=str(y),
+                        QVGA_WIDTH=str(x), QVGA_HEIGHT=str(y), VGA="unavailable")
+            self.assertEqual(check_pocketpc(info, {}), 0)
+            info.pop("VGA")
+            info.update(SURFACE_WIDTH=str(x*2), SURFACE_HEIGHT=str(y*2),
+                        VGA_WIDTH=str(x*2), VGA_HEIGHT=str(y*2))
+            base = {f"geometry_{i}": Case("tri/s", 1024, 1, 0) for i in range(24)}
+            base["fill_solid"] = Case("Kipixel/s", 9600, 1, 0)
+            cases = {**base, **{"vga_"+k: v for k, v in base.items()}}
+            with self.assertRaisesRegex(ValueError, "inconsistent VGA"):
+                check_pocketpc(info, cases)
+            cases["vga_fill_solid"] = Case("Kipixel/s", 38400, 1, 0)
+            self.assertEqual(check_pocketpc(info, cases), 25)
+            del cases["vga_geometry_1"]
+            with self.assertRaisesRegex(ValueError, "incomplete VGA"):
+                check_pocketpc(info, cases)
+            info.update(SURFACE_WIDTH=str(x), SURFACE_HEIGHT=str(y))
+            with self.assertRaisesRegex(ValueError, "does not fit"):
+                check_pocketpc(info, cases)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

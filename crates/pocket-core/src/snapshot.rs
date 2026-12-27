@@ -473,7 +473,12 @@ impl Emulator {
             .kernel
             .restore_with_domain(&mut process.state, domain)
             .map_err(anyhow::Error::msg)?;
-        let (mut cpu, pc) = saved.cpu.restore(process.state.heap.image_page_budget())?;
+        let (profile, experimental_vfp) = self.arm_policy;
+        let (mut cpu, pc) = saved.cpu.restore_with_profile(
+            process.state.heap.image_page_budget(),
+            profile,
+            experimental_vfp,
+        )?;
         anyhow::ensure!(pc == saved.point.pc, "snapshot continuation mismatch");
         let contents = mappings
             .map(|mappings| {

@@ -30,6 +30,21 @@ impl Graphics {
 }
 
 impl NativeLaunch<'_> {
+    /// Historical throughput is measured in guest pixels. Keep the saved
+    /// supersampling policy for machines without an active ARM speed profile.
+    pub(crate) fn internal_resolution(&self) -> u8 {
+        use pocket_core::pe::machine::{MIPS_R3000, MIPS_R4000};
+        if self.processor == super::PocketPcProcessor::GenericArm
+            || self
+                .image
+                .is_some_and(|pe| matches!(pe.machine, MIPS_R3000 | MIPS_R4000))
+        {
+            self.config.gles_internal_resolution
+        } else {
+            1
+        }
+    }
+
     /// GLES2 entry points can coexist with a GLES1 client. Keep the renderer
     /// selection independent of the programmable pipeline.
     pub fn configure_graphics(&self, emu: &mut Emulator, capture_gles2: bool) {
@@ -61,7 +76,7 @@ impl NativeLaunch<'_> {
         emu.set_goforce_5500_profile(goforce);
         emu.set_nv_combiner_allowed(self.gizmondo || goforce);
         emu.set_intel2700g_profile(intel);
-        emu.set_gles_internal_resolution(self.config.gles_internal_resolution);
+        emu.set_gles_internal_resolution(self.internal_resolution());
     }
 
     /// GAPI can query geometry on the first guest instruction.

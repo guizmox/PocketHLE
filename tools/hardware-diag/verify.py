@@ -48,12 +48,16 @@ def check_image(name, image, *, sd=False):
         raise ValueError(f"EXE/DLL type mismatch: {name}")
 
 
-def verify_sd(path):
+def verify_pocketpc(path):
+    return verify_sd(path, 'HardwareDiag.exe')
+
+
+def verify_sd(path, executable='AUTORUN.EXE'):
     with zipfile.ZipFile(path) as archive:
-        if archive.namelist() != ['AUTORUN.EXE']:
-            raise ValueError('SD package requires exactly one root AUTORUN.EXE')
-        image = archive.read('AUTORUN.EXE')
-        check_image('AUTORUN.EXE', image, sd=True)
+        if archive.namelist() != [executable]:
+            raise ValueError(f'SD package requires exactly one root {executable}')
+        image = archive.read(executable)
+        check_image(executable, image, sd=True)
         return image
 
 

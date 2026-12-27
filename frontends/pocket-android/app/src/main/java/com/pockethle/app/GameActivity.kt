@@ -578,7 +578,7 @@ class GameActivity : AppCompatActivity() {
         gameId = intent.getStringExtra(EXTRA_GAME_ID) ?: ""
         gameRoot = LibraryPaths.root(this)
         gizmondoGame = gameId.isNotEmpty() && NativeBridge.isGizmondoGame(gameRoot,gameId)
-        gizmondoPresentationPolicy = if (gizmondoGame) config.glesInternalResolution else 1
+        gizmondoPresentationPolicy = if (gizmondoGame && !config.gizmondoRealSpeed) config.glesInternalResolution else 1
         bindings = InputBindings(config,gizmondoGame)
         requestedOrientation = if (gizmondoGame) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
         setContentView(if (gizmondoGame) R.layout.activity_game else R.layout.activity_game_pocketpc)

@@ -170,7 +170,10 @@ impl PocketLauncher {
             id: game.id.clone(),
             display_name: game.display_name.clone(),
         });
-        self.running_gizmondo_presentation_policy = self.library.config().gles_internal_resolution;
+        let config = self.library.config();
+        self.running_gizmondo_presentation_policy = if self.running_is_gizmondo && !config.gizmondo_real_speed {
+            config.gles_internal_resolution
+        } else { 1 };
         self.running_simulated_tilt = !self.running_windows_ce
             && !self.running_is_gizmondo
             && game.settings.effective_tilt_input(self.library.config())

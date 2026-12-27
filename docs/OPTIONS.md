@@ -334,7 +334,11 @@ selected CPU, including the cost of common math and memory operations. It uses
 [historical benchmarks](../vendor/unicorn-engine-sys/POCKETHLE.md#experimental-pacing)
 as a guide and waits briefly only when running ahead. **Unicorn ARM CPU** skips
 this accounting. Profiles approximate CPU speed without simulating caches
-or memory buses. GPU timing and the FPS limit are separate settings.
+or memory buses. Large data sets can therefore run much faster than on the
+device, even when arithmetic benchmarks match. GPU timing and the FPS limit
+are separate settings.
+CPU speed profiles force **Native** internal resolution for the session.
+Selecting GPU timing alone leaves the saved resolution in effect.
 
 ## Global PocketPC options
 

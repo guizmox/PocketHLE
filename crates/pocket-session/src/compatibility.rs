@@ -57,7 +57,13 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
     fields.insert("GPU rendering".into(), config.gpu_renderer.to_string());
     fields.insert(
         "Internal resolution policy".into(),
-        config.gles_internal_resolution.to_string(),
+        if native {
+            crate::launch::NativeLaunch::new(game, &context.library, config, None)
+                .internal_resolution()
+        } else {
+            config.gles_internal_resolution
+        }
+        .to_string(),
     );
     if native {
         // Preserve the saved environment of snapshots made in standard mode.
@@ -195,6 +201,35 @@ mod policy_tests {
             config: Default::default(),
         }
     }
+    #[test]
+    fn snapshots_match_the_launched_resolution_without_changing_preferences() {
+        let mut ctx = fixture();
+        ctx.config.gles_internal_resolution = 7;
+        ctx.config.pocketpc_gpu_timing = true;
+        assert_eq!(
+            environment(&ctx, Engine::Arm)["Internal resolution policy"],
+            "7"
+        );
+        ctx.config.pocketpc_processor = "pxa270".into();
+        assert_eq!(
+            environment(&ctx, Engine::Arm)["Internal resolution policy"],
+            "1"
+        );
+        assert_eq!(
+            environment(&ctx, Engine::CompactFramework)["Internal resolution policy"],
+            "7"
+        );
+        ctx.game.platform = Some(pocket_library::GamePlatform::Gizmondo);
+        let unpaced = environment(&ctx, Engine::Arm);
+        assert_eq!(unpaced["Internal resolution policy"], "7");
+        ctx.config.gizmondo_real_speed = true;
+        let paced = environment(&ctx, Engine::Arm);
+        assert_eq!(paced["Internal resolution policy"], "1");
+        assert_eq!(ctx.config.gles_internal_resolution, 7);
+        ctx.config.gles_internal_resolution = 2;
+        assert_eq!(paced, environment(&ctx, Engine::Arm));
+    }
+
     #[test]
     fn snapshots_only_compare_effective_gpu_timing() {
         use pocket_library::gpu_profile::GpuCompatibilityProfile;

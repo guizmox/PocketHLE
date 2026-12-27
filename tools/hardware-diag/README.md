@@ -13,20 +13,22 @@ second executable is shipped, and no commercial assets or proprietary SDK are us
 
 ## Performance benchmark
 
-- **Gizmondo** — Extract [HARDWARE-DIAG-SD.zip](dist/HARDWARE-DIAG-SD.zip) at the root of a separate writable test card. Keep any existing `AUTORUN.EXE` safe. Launch the homebrew application, press Play and leave the console powered for about seven minutes. Send the original `GIZBENCH.TXT` from the card root, or the numbered file shown on screen. The SD build contains only this benchmark.
-- **PocketHLE** — Import [HARDWARE-DIAG.zip](dist/HARDWARE-DIAG.zip), select **Run performance benchmark** (Up from the first row), then confirm. The report goes to the emulated `Flash Disk` because the virtual game card is read-only. Record the CPU, GPU and frame limit settings alongside it.
+There are two device profiles. Use a writable card and keep the device powered and in the foreground. Leave the screen orientation unchanged. Three runs at the same CPU speed are useful for calibration.
 
-Each run creates a new file. If writing fails, photograph the summary. A partial report helps diagnose errors but cannot be used for calibration. Physical launch requires a console that accepts homebrew and remains to be verified on hardware.
+- **PocketPC** (Windows Mobile 5 ARM, including Dell Axim X51v and O₂ XDA Flame). Extract [HARDWARE-DIAG-PocketPC.zip](dist/HARDWARE-DIAG-PocketPC.zip) to a folder on the card. Open `HardwareDiag.exe` in File Explorer and tap to start. Allow about ten minutes. Return `PPCBENCH.TXT` or the numbered file beside the EXE, along with the model and power setting.
+- **Gizmondo**. Extract [HARDWARE-DIAG-SD.zip](dist/HARDWARE-DIAG-SD.zip) to the card root. Preserve any existing `AUTORUN.EXE`. Launch it and press Play. Allow about seven minutes. Return `GIZBENCH.TXT` or the numbered file in the card root.
 
-Both packages run the same ARM workloads. They cover arithmetic and branches, memory bandwidth and dependent reads from 1 KiB to 2 MiB, GLES throughput, presentation and three mixed scenes. Each case warms up before five samples of at least one second by the CE tick clock. QPC refines elapsed time when consistent. Transfers count payload once. Fill rates count submitted pixels (1 Kipixel = 1,024 pixels). For dependent reads, the CSV also shows nanoseconds per access. Only `present` times swaps.
+In PocketHLE, run the same PocketPC EXE with a writable game folder. For Gizmondo, import [HARDWARE-DIAG.zip](dist/HARDWARE-DIAG.zip) and select **Run performance benchmark**. This integrated build saves to `Flash Disk`. Record the CPU, GPU and frame limit settings.
 
-Compare from this directory with Python 3.10 or later.
+CPU and memory run once. PocketPC queries the EGL surface and renders QVGA (320×240) then VGA (640×480) if it fits. Portrait swaps the dimensions. The viewport and scissor limit drawing and clearing. Only `present` times swaps of the **whole surface**. VGA cases have a `vga_` prefix. Common-Lite skips floating-point vertices.
+
+Each file contains five samples per case after warm-up, timer data, renderer identity and a checksum. Files are created without overwriting earlier runs. Keep the original line endings. Partial reports are diagnostic only. Compare complete runs of the same build with Python 3.10+.
 
 ```sh
-python3 compare.py console/GIZBENCH.TXT emulator/GIZBENCH.TXT > comparison.csv
+python3 compare.py device/PPCBENCH.TXT emulator/PPCBENCH.TXT > comparison.csv
 ```
 
-Positive throughput deltas mean the second run is faster. A range above 10% of the median is flagged for retesting. Use the same build and check the reported renderer. Common-Lite skips floating-point vertices. Each `CASE` stores its name, unit, work per batch, five pairs of batch counts and microseconds, then minimum, median, maximum and range in thousandths of the median. Preserve line endings for the checksum.
+Positive deltas mean the second run is faster. A range above 10% of the median is flagged for retesting. Fill rates count submitted pixels (1 Kipixel = 1,024 pixels). Copies count the payload once.
 
 ## Use
 
@@ -107,7 +109,7 @@ Use `--clang`, `--lld`, `--work` or the `CLANG`/`LLD` environment variables for
 custom compiler paths. Only these small freestanding diagnostics are compiled;
 this command does not build PocketHLE or its native dependencies.
 
-CI builds this tool and publishes one **HARDWARE-DIAG** artifact. The modules in
+CI publishes the integrated diagnostic and both device ZIPs. The modules in
 `suites/` also generate private fixture binaries for existing Rust/Android runner
 regression tests. These are developer fixtures, not additional public diagnostic
 apps. Host-provider tests and Bluetooth replay scripts remain under the same
@@ -309,7 +311,6 @@ Touch the lower left/right corners to change pages, or the lower center to open
 the log. In the menu, B/Tab recalls the selected benchmark's last result.
 Missing/truncated reports and failed cases show FAIL, never a successful score.
 
-GitHub Actions publishes `HARDWARE-DIAG` and `HARDWARE-DIAG-SD` separately.
 Re-import the diagnostic ZIP to update the executable inside PocketHLE.
 
 ## GLBenchmark-style CPU series
