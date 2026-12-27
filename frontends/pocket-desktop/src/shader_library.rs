@@ -116,6 +116,51 @@ fn regions(bounds: egui::Rect, screen: egui::Rect) -> [egui::Rect; 3] {
     [left, bar, right]
 }
 
+/// Distribute only spare height. Wrapped labels stay with their sliders and
+/// a short viewport keeps the natural row heights for scrolling.
+fn slider_column(
+    ui: &mut egui::Ui,
+    params: &[Parameter],
+    mut slider: impl FnMut(&mut egui::Ui, &Parameter),
+) {
+    if params.is_empty() {
+        return;
+    }
+    let labels: Vec<_> = params
+        .iter()
+        .map(|p| {
+            egui::WidgetText::from(p.label.as_str()).into_galley(
+                ui,
+                Some(true),
+                ui.available_width(),
+                egui::TextStyle::Body,
+            )
+        })
+        .collect();
+    let spacing = ui.spacing().item_spacing.y;
+    let slider_height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(ui.text_style_height(&egui::TextStyle::Body));
+    let padding = 2.;
+    let gap = spacing + padding;
+    let used = labels
+        .iter()
+        .map(|l| l.size().y + spacing + slider_height)
+        .sum::<f32>()
+        + gap * (params.len() - 1) as f32;
+    let extra = (ui.available_height() - used).max(0.) / params.len() as f32;
+    ui.add_space(extra / 2.);
+    for (i, (param, label)) in params.iter().zip(labels).enumerate() {
+        if i != 0 {
+            ui.add_space(padding + extra);
+        }
+        ui.label(label);
+        slider(ui, param);
+    }
+}
+
 fn highlight_controls(rule: pack::Rule) -> Option<[(&'static str, f32, f32, f32, f32); 2]> {
     rule.highlights.map(|h| {
         [
@@ -214,7 +259,6 @@ impl Tuner {
         let slider =
             |ui: &mut egui::Ui, p: &Parameter, values: &mut Values, action: &mut TuneAction| {
                 let mut v = p.value(values);
-                ui.label(&p.label);
                 if controller_ui::add_enabled(
                     ui,
                     true,
@@ -282,6 +326,7 @@ impl Tuner {
                         }
                         if inline {
                             for p in &self.params {
+                                ui.label(&p.label);
                                 slider(ui, p, &mut self.values, &mut action);
                             }
                         }
@@ -298,10 +343,9 @@ impl Tuner {
                         .id_source(("tune", name, index))
                         .show(ui, |ui| {
                             ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(24.0);
-                            for p in params {
-                                slider(ui, p, &mut self.values, &mut action);
-                                ui.add_space(2.0);
-                            }
+                            slider_column(ui, params, |ui, p| {
+                                slider(ui, p, &mut self.values, &mut action)
+                            });
                         });
                 });
             }
@@ -710,18 +754,100 @@ mod tests {
     }
 
     #[test]
+    fn tuner_distributes_each_column_and_keeps_slider_size() {
+        let ctx = egui::Context::default();
+        let mut tuner = Tuner {
+            params: Vec::new(),
+            values: Values::new(),
+            original: false,
+            material: None,
+        };
+        let mut draw = |count: usize, height: f32| {
+            tuner.params = (0..count)
+                .map(|i| Parameter {
+                    id: i.to_string(),
+                    label: format!("Gain {i}"),
+                    min: 0.,
+                    max: 10.,
+                    default: 5.,
+                    step: 1.,
+                })
+                .collect();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., height),
+                )),
+                ..Default::default()
+            };
+            let mut columns = [egui::Rect::NOTHING; 2];
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let bounds = ui.max_rect();
+                    let screen = bounds.shrink2(egui::vec2(160., 40.));
+                    let [left, _, right] = regions(bounds, screen);
+                    columns = [left, right];
+                    tuner.show(ui, "test", bounds, screen);
+                });
+            });
+            let mut labels = [Vec::new(), Vec::new()];
+            let mut rails = Vec::new();
+            for s in out.shapes {
+                match s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Gain ") => {
+                        let col = usize::from(t.pos.x > 400.);
+                        assert!(columns[col].contains(t.pos));
+                        labels[col].push(t.pos.y - columns[col].top());
+                    }
+                    egui::Shape::Rect(r)
+                        if r.rect.width() > 60.
+                            && r.rect.height() < 12.
+                            && r.rect.top() > columns[0].top() =>
+                    {
+                        rails.push(r.rect.size())
+                    }
+                    _ => {}
+                }
+            }
+            (columns[0].height(), labels, rails)
+        };
+        let (_, _, single) = draw(1, 640.);
+        assert_eq!(single.len(), 1);
+        for count in [1, 5, 6, 19, 20] {
+            let (height, columns, rails) = draw(count, 760.);
+            assert_eq!(rails.len(), count);
+            assert!(rails.iter().all(|size| *size == single[0]));
+            for (labels, expected) in columns.iter().zip([count.div_ceil(2), count / 2]) {
+                assert_eq!(labels.len(), expected);
+                for (i, y) in labels.iter().enumerate() {
+                    let center = (i as f32 + 0.5) * height / expected as f32;
+                    assert!((center - y).abs() < 24., "{count} controls: {labels:?}");
+                }
+            }
+        }
+        let (_, columns, _) = draw(20, 240.);
+        for ys in columns {
+            assert!(ys.len() >= 2 && ys.len() < 10);
+            assert!(ys.windows(2).all(|pair| pair[1] - pair[0] >= 32.));
+        }
+    }
+
+    #[test]
     fn tuner_vertical_navigation_and_horizontal_adjustment_are_independent() {
         let ctx = egui::Context::default();
         let mut nav = controller_ui::Navigation::default();
         let mut tuner = Tuner {
-            params: vec![Parameter {
-                id: "gain".into(),
-                label: "Gain".into(),
-                min: 0.,
-                max: 10.,
-                default: 5.,
-                step: 1.,
-            }],
+            params: ["gain", "contrast"]
+                .into_iter()
+                .map(|name| Parameter {
+                    id: name.into(),
+                    label: name.into(),
+                    min: 0.,
+                    max: 10.,
+                    default: 5.,
+                    step: 1.,
+                })
+                .collect(),
             values: Values::new(),
             original: false,
             material: None,
@@ -731,16 +857,21 @@ mod tests {
                 let bounds = ui.max_rect();
                 tuner.show(ui, "test", bounds, bounds.shrink(140.));
             });
-            tuner.params[0].value(&tuner.values)
+            [0, 1].map(|i| tuner.params[i].value(&tuner.values))
         };
         for control in ["", "DPadDown", "DPadDown", "DPadDown", "DPadDown"] {
-            assert_eq!(frame(control), 5.);
+            assert_eq!(frame(control), [5., 5.]);
         }
         let slider = ctx.memory(|m| m.focused());
-        assert_eq!(frame("DPadRight"), 6.);
+        assert_eq!(frame("DPadRight"), [6., 5.]);
         assert_eq!(ctx.memory(|m| m.focused()), slider);
-        assert_eq!(frame("LeftStickLeft"), 5.);
-        assert_eq!(frame("DPadUp"), 5.);
+        assert_eq!(frame("DPadDown"), [6., 5.]);
+        assert_ne!(ctx.memory(|m| m.focused()), slider);
+        assert_eq!(frame("LeftStickLeft"), [6., 4.]);
+        assert_eq!(frame("DPadUp"), [6., 4.]);
+        assert_eq!(ctx.memory(|m| m.focused()), slider);
+        assert_eq!(frame("DPadLeft"), [5., 4.]);
+        assert_eq!(frame("DPadUp"), [5., 4.]);
         assert_ne!(ctx.memory(|m| m.focused()), slider);
     }
 

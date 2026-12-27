@@ -1,9 +1,28 @@
 package com.pockethle.app
 
+import android.view.KeyEvent
 import org.junit.Assert.*
 import org.junit.Test
 
 class ShaderTunerTest {
+    @Test fun verticalNavigationCrossesColumnsAndHorizontalInputKeepsFocus() {
+        for (count in listOf(4 + 5, 4 + 19, 4 + 20)) {
+            var index = -1
+            for (expected in 0 until count) {
+                index = tuningFocusIndex(KeyEvent.KEYCODE_DPAD_DOWN, index, count)
+                assertEquals(expected, index)
+                assertEquals(index, tuningFocusIndex(KeyEvent.KEYCODE_DPAD_LEFT, index, count))
+                assertEquals(index, tuningFocusIndex(KeyEvent.KEYCODE_DPAD_RIGHT, index, count))
+            }
+            index = tuningFocusIndex(KeyEvent.KEYCODE_DPAD_DOWN, index, count)
+            assertEquals(0, index)
+            for (expected in count - 1 downTo 0) {
+                index = tuningFocusIndex(KeyEvent.KEYCODE_DPAD_UP, index, count)
+                assertEquals(expected, index)
+            }
+        }
+    }
+
     @Test fun resumingRecognizesReloadedPresetsAndStandaloneShaders() {
         val preset = LibretroPreset(emptyList(), emptyList(), "preset")
         val active = ExternalShader.Effect(java.io.File("A.glslp"), "", preset)

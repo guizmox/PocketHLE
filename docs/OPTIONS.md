@@ -166,9 +166,12 @@ The game keeps running. Sliders replace the
 virtual buttons on either side, with actions above the game. In Android
 portrait, both sit below the game. With **Maximize Screen**, the controls
 still overlap the image. When there is only a toolbar, scroll it horizontally.
-On Desktop, the controller operates the tuner. Use up/down to select a
-control, left/right to adjust a slider, the bottom button to activate and
-the top button to cancel. Reserved keyboard shortcuts remain available.
+
+On Desktop and Android, each column spaces its sliders evenly and scrolls
+when needed. Use the D-pad or left stick. Up/down moves through the toolbar,
+then the left and right columns. Left/right adjusts the selected slider.
+The bottom button activates a control. Cancel with the top button on Desktop
+or the right button on Android.
 
 On Desktop, the main toolbar remains available. Use **F12** to leave
 game-only fullscreen and see the controls. Changing the filter or rotation

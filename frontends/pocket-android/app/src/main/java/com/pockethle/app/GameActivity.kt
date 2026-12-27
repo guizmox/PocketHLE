@@ -102,6 +102,7 @@ class GameActivity : AppCompatActivity() {
             if (tuneRequested) {
                 tuneRequested = false
                 if (effect?.preset?.parameters?.isNotEmpty() == true && liveGrid == null && !controllerFullscreenHost.active) {
+                    releaseHeldInput()
                     gameControls.visibility = View.INVISIBLE
                     controllerFullscreenHost.tuner = ShaderTuner(gameControls, effect, ::showShader, ::finishTuning)
                     updateSnapshotControls()
@@ -1422,6 +1423,15 @@ class GameActivity : AppCompatActivity() {
         }
         val sources = if (directKeyboard) event.source else event.device?.sources ?: event.source
         val isController = sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD || sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+        if ((isController || event.isFromSource(InputDevice.SOURCE_DPAD)) && ::controllerFullscreenHost.isInitialized) {
+            controllerFullscreenHost.tuner?.let { tuner ->
+                if (event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER ||
+                    (KeyEvent.isGamepadButton(event.keyCode) && event.keyCode != KeyEvent.KEYCODE_BUTTON_START &&
+                        event.keyCode != KeyEvent.KEYCODE_BUTTON_SELECT)) {
+                    return tuner.controllerKey(event)
+                }
+            }
+        }
         if (directKeyboard && !isController) {
             return dispatchDirectKey(event) || super.dispatchKeyEvent(event)
         }
@@ -1540,6 +1550,11 @@ class GameActivity : AppCompatActivity() {
         KeyEvent.KEYCODE_F3 -> VK_F3
         KeyEvent.KEYCODE_F11 -> VK_F11
         else -> null
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (::controllerFullscreenHost.isInitialized && controllerFullscreenHost.tuner?.motion(event) == true) return true
+        return super.dispatchGenericMotionEvent(event)
     }
 
     /**

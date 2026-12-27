@@ -161,6 +161,8 @@ class InputSettingsActivity : HostKeyActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val recognized = recordKey(event)
+        if (controllerEvent(event) && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER)
+            return super.dispatchKeyEvent(event)
         if (handleHostKeyEvent(event)) return true
         if (event.keyCode == KeyEvent.KEYCODE_BACK && !controllerEvent(event))
             return super.dispatchKeyEvent(event)
@@ -226,10 +228,15 @@ class InputSettingsActivity : HostKeyActivity() {
         return strongest
     }
 
+    private val directions = ControllerDirections()
+
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) {
             recordMotion(event)
-            return true
+            return directions.dispatch(event) { direction ->
+                super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, direction))
+                super.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, direction))
+            }
         }
         return super.dispatchGenericMotionEvent(event)
     }

@@ -2377,7 +2377,7 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
                     crate::bindings_visual::LONG_PRESS,
                     "View hold: return to library · Menu hold: recording",
                 );
-                ui.label("Library shoulders / triggers: previous / next catalogue tab");
+                ui.label("Library shoulders: change tab · Triggers: move along the toolbar");
             });
         }
         if !self.bindings_visual.is_gizmondo() {
