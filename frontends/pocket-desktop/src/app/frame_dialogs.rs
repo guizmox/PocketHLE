@@ -27,14 +27,18 @@ impl PocketLauncher {
         }
         if self.launch_executable_choices.is_some() {
             self.ui_launch_executable(ctx);
+            self.controller_ui.show(ctx);
             return true;
         }
         if let Some(id) = self.game_id_popup.clone() {
             self.ui_game_id_popup(ctx, id);
+            self.controller_ui.show(ctx);
             return true;
         }
         if let Some(error) = self.import_error.clone() {
+            self.update_gamepad_input(ctx);
             self.ui_import_error(ctx, error);
+            self.controller_ui.show(ctx);
             return true;
         }
         false
@@ -76,7 +80,7 @@ impl PocketLauncher {
     fn ui_run_diagnostic(&mut self, ctx: &egui::Context) {
         self.update_gamepad_input(ctx);
         egui::CentralPanel::default().show(ctx, |_| {});
-        let mut back = false;
+        let mut back = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut resume = false;
         let can_resume = self.diagnostic_can_resume;
         if let Some((diagnostic, expanded)) = &mut self.run_diagnostic {
@@ -122,7 +126,7 @@ impl PocketLauncher {
                         if can_resume {
                             resume = crate::controller_ui::button(ui, "Continue").clicked();
                         }
-                        back = crate::controller_ui::button(ui, "Return to library").clicked();
+                        back |= crate::controller_ui::button(ui, "Return to library").clicked();
                     };
                     if ui.is_enabled() {
                         crate::controller_ui::page_scope(ui, "run_diagnostic", contents);
@@ -228,9 +232,9 @@ impl PocketLauncher {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.label(&error);
                 });
-                if crate::controller_ui::button(ui, "Close").clicked() {
-                    close = true;
-                }
+                crate::controller_ui::page_scope(ui, "import_error", |ui| {
+                    close |= crate::controller_ui::button(ui, "Close").clicked();
+                });
             });
         if close || !open {
             self.import_error = None;

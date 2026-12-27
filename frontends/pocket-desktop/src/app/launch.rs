@@ -68,7 +68,6 @@ impl PocketLauncher {
         let inputs = ColorsInputs {
             actions: &mut self.deck_library_actions,
             running: self.running_game.is_some(),
-            controller: self.pad.connected(),
             busy: self.library_busy,
         };
         match self

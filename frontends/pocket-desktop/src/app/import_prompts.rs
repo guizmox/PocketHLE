@@ -85,7 +85,11 @@ impl PocketLauncher {
                         crate::controller_ui::button(ui, "Save and open game settings").clicked();
                 });
             });
-        if dismiss || open_settings {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.data_mut(|data| data.remove::<Draft>(draft_id));
+            self.imports.dismiss_options();
+            ctx.request_repaint();
+        } else if dismiss || open_settings {
             let mut settings = game.settings.clone();
             if settings.screen != screen || settings.gpu_compatibility_profile != profile {
                 settings.screen = screen;
@@ -117,7 +121,7 @@ impl PocketLauncher {
         };
         let actions = std::mem::take(&mut self.deck_library_actions);
         let mut split = actions.iter().any(|action| action == "South");
-        let mut keep = actions.iter().any(|action| action == "East");
+        let mut keep = actions.iter().any(|action| action == "North");
         crate::controller_ui::claim_modal_input(ctx);
         egui::Window::new("Import demo card")
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -128,7 +132,7 @@ impl PocketLauncher {
                 ui.label("Separate games each have their own directory. Shared card resources are copied.");
                 keep |= crate::controller_ui::button(
                     ui,
-                    crate::controller_labels::text(ctx, "Keep launcher ({East})"),
+                    crate::controller_labels::text(ctx, "Keep launcher ({North})"),
                 ).clicked();
                 split |= crate::controller_ui::button(
                     ui,
@@ -180,23 +184,26 @@ impl PocketLauncher {
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label("Application name");
-                let edit = crate::controller_ui::text_edit(ui, &mut name, "");
-                if first_frame {
-                    edit.request_focus();
-                }
-                let valid = !name.trim().is_empty();
-                ui.horizontal(|ui| {
-                    save = crate::controller_ui::add_enabled(ui, valid, egui::Button::new("Save"))
-                        .clicked();
-                    cancel = crate::controller_ui::button(ui, "Cancel").clicked();
+                crate::controller_ui::page_scope(ui, "rename_game", |ui| {
+                    ui.label("Application name");
+                    let edit = crate::controller_ui::text_edit(ui, &mut name, "");
+                    if first_frame {
+                        edit.request_focus();
+                    }
+                    let valid = !name.trim().is_empty();
+                    ui.horizontal(|ui| {
+                        save =
+                            crate::controller_ui::add_enabled(ui, valid, egui::Button::new("Save"))
+                                .clicked();
+                        cancel = crate::controller_ui::button(ui, "Cancel").clicked();
+                    });
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
+                        save = true;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    }
                 });
-                if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
-                    save = true;
-                }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    cancel = true;
-                }
             });
         if cancel
             || !open

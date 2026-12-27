@@ -143,6 +143,22 @@ impl Gallery {
             ctx.request_repaint();
         });
     }
+    pub fn controller_hint(&mut self) -> &'static str {
+        if self.player.is_some() {
+            "←→: seek   {South}: toggle fullscreen   {North}: back"
+        } else if self.delete.is_some() {
+            "↑↓ / ←→: choose   {South}: confirm   {North}: cancel"
+        } else if self.share.available() {
+            "D-pad / left stick: navigate   {South}: open   {North}: back   {East}: share   {West}: delete   Shoulders: tabs   Left/right trigger: toolbar   L3: switch section"
+        } else {
+            "D-pad / left stick: navigate   {South}: open   {North}: back   {West}: delete   Shoulders: tabs   Left/right trigger: toolbar   L3: switch section"
+        }
+    }
+
+    pub fn modal_open(&self) -> bool {
+        self.delete.is_some() || self.player.is_some()
+    }
+
     pub fn close_player(&mut self) {
         self.player = None;
     }
@@ -183,7 +199,7 @@ impl Gallery {
                 ui.label("Permanently delete this file?");
                 ui.label(crate::controller_labels::text(
                     ctx,
-                    "Left / right: choose · {South}: confirm · {East}: cancel",
+                    "Left / right: choose · {South}: confirm · {North}: cancel",
                 ));
                 ui.horizontal(|ui| {
                     cancel = ui
@@ -208,9 +224,13 @@ impl Gallery {
         if self.delete.is_some() {
             for action in std::mem::take(&mut actions) {
                 match action.as_str() {
-                    "East" => self.delete = None,
-                    "DPadLeft" | "LeftStickLeft" => self.delete_confirm = false,
-                    "DPadRight" | "LeftStickRight" => self.delete_confirm = true,
+                    "North" => self.delete = None,
+                    "DPadLeft" | "LeftStickLeft" | "DPadUp" | "LeftStickUp" => {
+                        self.delete_confirm = false
+                    }
+                    "DPadRight" | "LeftStickRight" | "DPadDown" | "LeftStickDown" => {
+                        self.delete_confirm = true
+                    }
                     "South" => {
                         if self.delete_confirm {
                             self.delete_capture();
@@ -279,13 +299,6 @@ impl Gallery {
         {
             self.refresh(root, ui.ctx(), force);
         }
-        ui.label(crate::controller_labels::text(
-            ui.ctx(),
-            "D-pad / stick: select · {South}: open · {East}: delete",
-        ));
-        if self.share.available() {
-            ui.label(crate::controller_labels::text(ui.ctx(), "{North}: share"));
-        }
         if let Some(error) = &self.error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
@@ -305,12 +318,12 @@ impl Gallery {
                     .entries
                     .get(self.selected)
                     .map(|e| e.asset.key.path.clone());
-            } else if action == "East" {
+            } else if action == "West" {
                 delete = self
                     .entries
                     .get(self.selected)
                     .map(|e| e.asset.key.path.clone());
-            } else if action == "North" && native_sharing {
+            } else if action == "East" && native_sharing {
                 share = self
                     .entries
                     .get(self.selected)
@@ -489,26 +502,26 @@ mod tests {
         };
         draw(&mut gallery, &["RightThumb"]);
         assert!(gallery.delete.is_none(), "old R3 shortcut must be removed");
-        draw(&mut gallery, &["East"]);
+        draw(&mut gallery, &["West"]);
         assert_eq!(gallery.delete.as_ref(), Some(&capture));
         assert!(capture.exists());
         assert!(!gallery.delete_confirm, "Cancel is selected by default");
-        draw(&mut gallery, &["East"]);
+        draw(&mut gallery, &["North"]);
         assert!(gallery.delete.is_none());
         assert!(capture.exists());
-        draw(&mut gallery, &["East"]);
+        draw(&mut gallery, &["West"]);
         draw(&mut gallery, &["South"]);
         assert!(gallery.delete.is_none());
         assert!(capture.exists(), "default confirmation must cancel");
         gallery.open(capture.clone(), &ctx);
-        draw(&mut gallery, &["East"]);
+        draw(&mut gallery, &["North"]);
         assert!(gallery.player.is_none());
         assert!(
             gallery.delete.is_none(),
             "Back in the viewer must only close it"
         );
         assert!(capture.exists());
-        draw(&mut gallery, &["East"]);
+        draw(&mut gallery, &["West"]);
         draw(&mut gallery, &["DPadRight", "DPadRight", "South"]);
         assert!(!capture.exists());
         assert!(gallery.entries.is_empty());

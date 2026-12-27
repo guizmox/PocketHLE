@@ -11,7 +11,7 @@ impl Prompt {
         let mut confirm =
             actions.iter().any(|a| a == "South") || ctx.input(|i| i.key_pressed(Key::Enter));
         let mut cancel =
-            actions.iter().any(|a| a == "East") || ctx.input(|i| i.key_pressed(Key::Escape));
+            actions.iter().any(|a| a == "North") || ctx.input(|i| i.key_pressed(Key::Escape));
         crate::controller_ui::claim_modal_input(ctx);
         egui::CentralPanel::default().show(ctx, |_| {});
         let mut open = true;
@@ -25,13 +25,11 @@ impl Prompt {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(format!("Remove {} from the library?", self.name));
-                ui.label(
-                    "This permanently deletes its installed files, saves and settings.",
-                );
+                ui.label("This permanently deletes its installed files, saves and settings.");
                 ui.horizontal_wrapped(|ui| {
                     cancel |= crate::controller_ui::button(
                         ui,
-                        crate::controller_labels::text(ctx, "Cancel ({East})"),
+                        crate::controller_labels::text(ctx, "Cancel ({North})"),
                     )
                     .clicked();
                     confirm |= crate::controller_ui::button(
@@ -59,8 +57,8 @@ mod tests {
         for (actions, expected) in [
             (vec![], None),
             (vec!["South".into()], Some(true)),
-            (vec!["East".into()], Some(false)),
-            (vec!["South".into(), "East".into()], Some(false)),
+            (vec!["North".into()], Some(false)),
+            (vec!["South".into(), "North".into()], Some(false)),
         ] {
             let ctx = Context::default();
             let prompt = Prompt {

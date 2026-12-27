@@ -112,8 +112,19 @@ Unsupported items may stay local. Each unencrypted library holds up to
 ## Desktop button toolbar
 
 The toolbar groups **Game library**, **Settings**, **Features**, **Snapshot** and
-**About**. Small windows scroll horizontally. Use directions to select a button,
-South to activate it, and **L3** to switch between the toolbar and page.
+**About**. Small windows scroll horizontally. **ZL/ZR** (L2/R2) step through
+enabled toolbar buttons. **L/R** (L1/R1) change library tabs. **L3** switches
+between the toolbar and the page.
+
+Use the D-pad or left stick to navigate. In settings, up/down moves between
+controls and left/right adjusts sliders. **South** (bottom) activates the
+control. In an open list, up/down browses, South confirms and **North** (top)
+goes back without changing the value. **East** (right) opens the game menu,
+refreshes the file browser or switches symbols on the virtual keyboard.
+The bottom bar shows SDL3's face button labels (A/B/X/Y or × ○ □ △).
+Arrows (↓ → ← ↑) indicate positions when a label is unknown. Shoulders
+and triggers are named by position.
+See the [Steam Deck controls](STEAMDECK.md#library-and-settings).
 **Return to game** resumes a session running behind a settings page.
 
 Features provides **Upscale ×2**, **Scaling Filter**, **Rotation**,
@@ -323,7 +334,7 @@ Additions are unavailable while a game is running or stopping.
 
 **Remove** asks for confirmation and deletes installed files, saves and per-game
 settings. It is unavailable while a game session is running or stopping.
-South/Enter confirms; East/Escape cancels.
+South/Enter confirms. North/Escape cancels on Desktop.
 
 ## Library tile metadata
 
@@ -371,7 +382,8 @@ resources, writable-file rollback, process groups and external-service limits.
 
 ## Factory input profiles
 
-Use the column for the emulated device. For example, on a keyboard,
+These bindings apply during play. For launcher controls, see the
+[Desktop toolbar](#desktop-button-toolbar). On a keyboard,
 **Down Arrow** sends **Action** to PocketPC and **Play** to Gizmondo.
 To change a key or button, open the [input editor](#visual-input-editor--desktop-and-android).
 For on-screen buttons, see [touch controls](#touch-zone-mapping).
@@ -406,9 +418,9 @@ counter-clockwise). Release and press any held keys again. A GAPI window
 receives deactivation before it needs to call `GXSuspend`.
 
 Guide and Extra are customizable and have no default hold action. Extra requires
-an OS-delivered input; Android has no standard adapter for it. Controller prompts
-use markings supplied by SDL3 on Desktop or Android's input metadata, falling
-back to positional names such as Bottom/Right/Left/Top button.
+an OS-delivered input. Android has no standard adapter for it. Android prompts
+use input metadata or positional names. See [Desktop prompts](#desktop-button-toolbar)
+for SDL3 labels.
 
 ## Visual input editor — desktop and Android
 
@@ -424,7 +436,9 @@ To change an assignment:
 3. Choose a command, then **Assign another input** or **Save and finish**.
    Choose **Unassigned** to clear that short or long action.
 
-Directions navigate, Enter/South accepts and Escape/East/Android Back cancels.
+During controller capture, the next button is the input to assign.
+Once the command list opens, use up/down to browse and Enter/South to accept.
+Cancel with Escape or North on Desktop, or East or Back on Android.
 **Back to overview** leaves the draft unsaved. Reset restores that input device's
 factory bindings for both profiles; it still requires Save. Android loads bindings
 at game launch, so restart a running game after saving.
@@ -757,10 +771,10 @@ Detector Veles's emulated compass derives from tilt, not magnetic north.
 
 ## Desktop capture gallery
 
-The **Recordings** tab contains screenshots and videos. South opens; East requests
-deletion through a confirmation initially selecting Cancel. Left/Right chooses,
-South accepts and East cancels. North shares where supported. In the viewer,
-East leaves fullscreen or closes playback; it never deletes a capture.
+The **Recordings** tab contains screenshots and videos. South opens. West requests
+deletion through a confirmation initially selecting Cancel. Directions choose,
+South accepts and North cancels. East shares where supported. In the viewer,
+North leaves fullscreen or closes playback.
 
 ## Desktop recording under encoder load
 

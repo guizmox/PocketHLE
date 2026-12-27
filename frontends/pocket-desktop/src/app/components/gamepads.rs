@@ -29,10 +29,6 @@ impl Gamepads {
         (!self.held.values().any(|other| *other == vk)).then_some(vk)
     }
 
-    pub(in crate::app) fn connected(&self) -> bool {
-        !self.devices.is_empty()
-    }
-
     pub(in crate::app) fn choose(&mut self, ui: &mut egui::Ui) -> Option<Vec<ReleasedControl>> {
         let old = self.selected;
         crate::controller_ui::ComboBox::from_id_source("selected_controller")

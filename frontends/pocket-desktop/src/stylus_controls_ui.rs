@@ -345,13 +345,13 @@ impl PocketLauncher {
             self.controller_ui.release(control);
         }
         if editor.waiting.is_some() || editor.testing {
-            if down && control == "East" && editor.testing {
+            if down && control == "North" && editor.testing {
                 self.stylus.close_editor();
             } else {
                 self.stylus_editor_input(HostInput::Controller(control.into()), down);
             }
         } else if down {
-            if control == "East" {
+            if control == "North" {
                 self.toggle_live_grid();
             } else if matches!(control, "Start" | "Select" | "Mode" | "Misc1") {
                 if let Some(e) = self.stylus.editor_mut() {

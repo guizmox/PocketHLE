@@ -887,6 +887,7 @@ impl PocketLauncher {
         visuals.selection.bg_fill = Color32::from_rgb(65, 71, 82);
         visuals.override_text_color = Some(Color32::from_rgb(230, 232, 237));
         cc.egui_ctx.set_visuals(visuals);
+        crate::controller_labels::install_symbol_fallback(&cc.egui_ctx);
         let (tx, rx) = mpsc::channel();
         let profile = library.profile();
         let updates_tx = tx.clone();
@@ -1083,7 +1084,7 @@ impl PocketLauncher {
                 .clicked();
                 dismiss |= crate::controller_ui::button(
                     ui,
-                    crate::controller_labels::text(ctx, "Later (Escape / {East})"),
+                    crate::controller_labels::text(ctx, "Later (Escape / {North})"),
                 )
                 .clicked();
             });
@@ -1728,11 +1729,6 @@ impl PocketLauncher {
             self.game_menu = None;
             ui.memory_mut(|m| m.close_popup());
         }
-        if !self.pad.devices().is_empty() {
-            ui.label(
-                crate::controller_labels::text(ui.ctx(), "D-pad / stick: select • {South}: play • Shoulders / triggers: tabs • {North}: game options"),
-            );
-        }
         if games.is_empty() {
             self.deck_library_actions.clear();
             self.selected_game = None;
@@ -1780,7 +1776,7 @@ impl PocketLauncher {
                 if let Some((_, selection)) = self.game_menu.as_mut() {
                     match control.as_str() {
                         "South" => self.game_menu_activate = true,
-                        "East" | "North" => {
+                        "North" | "East" => {
                             self.game_menu = None;
                             ui.memory_mut(|m| m.close_popup());
                             self.deck_nav_repeat = None;
@@ -1803,7 +1799,7 @@ impl PocketLauncher {
                     self.spawn_run(&game);
                     return;
                 }
-                if control == "North" {
+                if control == "East" {
                     let game = &self.library.games()[games[index]];
                     self.game_menu = Some((game.id.clone(), 0));
                     self.game_menu_activate = false;
@@ -2732,7 +2728,13 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
         let Some(tuner) = self.shader_library.tuner.as_mut() else {
             return;
         };
-        let action = tuner.show(ui, &draft.shader, bounds, screen);
+        let action = if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            TuneAction::Cancel
+        } else {
+            crate::controller_ui::page_scope(ui, "shader_tuner", |ui| {
+                tuner.show(ui, &draft.shader, bounds, screen)
+            })
+        };
         if tuner.is_material() {
             match action {
                 TuneAction::Save => {
@@ -3550,11 +3552,8 @@ impl eframe::App for PocketLauncher {
             ctx,
             raw,
             self.screen != Screen::Run
-                || (self.grid.live() && self.stylus.editing())
-                || self.run_diagnostic.is_some()
-                || self.file_dialog.is_some()
-                || self.startup.shell_open()
-                || self.restore_archive.is_some(),
+                || self.dialog_open()
+                || (self.grid.live() && self.stylus.editing()),
         );
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -3577,6 +3576,7 @@ impl eframe::App for PocketLauncher {
             return;
         }
         self.poll_reconstruction(ctx);
+        self.ui_controller_hint(ctx);
         // These dialogs own controller input. Startup and import prompts below
         // instead consume actions collected by the normal gamepad pass.
         if self.show_blocking_dialog(ctx) {

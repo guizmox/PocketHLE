@@ -31,7 +31,7 @@ impl Picker {
             }
         }
         ui.label("Filter by executable name or folder");
-        ui.text_edit_singleline(&mut self.filter);
+        crate::controller_ui::text_edit(ui, &mut self.filter, "");
         let filter = self.filter.replace('\\', "/").to_lowercase();
         let mut selected = None;
         egui::ScrollArea::vertical()

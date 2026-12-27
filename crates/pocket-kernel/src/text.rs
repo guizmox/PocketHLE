@@ -15,12 +15,15 @@ struct Face {
 }
 static FACES: OnceLock<Mutex<HashMap<String, Face>>> = OnceLock::new();
 
+/// Shared font bytes for missing glyphs in guest text and host UI.
+pub static UNICODE_FALLBACK_FONT: &[u8] = include_bytes!("../assets/fonts/Unifont-16.0.04.otf");
+
 // Immutable host data shared by every layout; no guest path, handle or snapshot
 // dependency. Only use it when the selected face lacks the requested character.
 fn unicode_face() -> &'static Face {
     static UNICODE: OnceLock<Face> = OnceLock::new();
     UNICODE.get_or_init(|| Face {
-        font: FontArc::try_from_slice(include_bytes!("../assets/fonts/Unifont-16.0.04.otf"))
+        font: FontArc::try_from_slice(UNICODE_FALLBACK_FONT)
             .expect("embedded Unicode fallback font must be valid"),
         shear: false,
     })

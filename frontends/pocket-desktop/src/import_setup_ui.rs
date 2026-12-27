@@ -88,7 +88,7 @@ impl PocketLauncher {
                                 if crate::controller_ui::button(ui, "Next").clicked() { draft.step = 1; }
                             } else { save = crate::controller_ui::button(ui, "Save choices").clicked(); }
                         });
-                        ui.weak(crate::controller_labels::text(ctx,"D-pad / stick: navigate · {South}: select · {East}: keep current settings"));
+                        ui.weak(crate::controller_labels::text(ctx,"D-pad / stick: navigate · {South}: select · {North}: keep current settings"));
                     });
                 });
             });

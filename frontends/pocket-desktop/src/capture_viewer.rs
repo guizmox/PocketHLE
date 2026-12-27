@@ -93,7 +93,7 @@ impl Viewer {
     }
     /// B/Escape first leave fullscreen; in windowed mode they close playback.
     pub fn show(&mut self, ctx: &egui::Context, actions: &[String]) -> bool {
-        if actions.iter().any(|a| a == "East") || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if actions.iter().any(|a| a == "North") || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.fullscreen {
                 self.toggle_fullscreen();
                 return true;
@@ -137,7 +137,7 @@ impl Viewer {
         let mut open = true;
         let mut close = false;
         let mut seek = None;
-        let mut toggle_fullscreen = false;
+        let mut toggle_fullscreen = actions.iter().any(|a| a == "South");
         for action in actions {
             match action.as_str() {
                 "DPadLeft" | "LeftStickLeft" => seek = Some((position - 5.0).max(0.0)),
@@ -237,7 +237,7 @@ impl Viewer {
                     if self.fullscreen {
                         "Close viewer".to_owned()
                     } else {
-                        crate::controller_labels::text(ctx, "Close ({East})")
+                        crate::controller_labels::text(ctx, "Close ({North})")
                     },
                 )
                 .clicked();

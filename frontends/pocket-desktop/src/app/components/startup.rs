@@ -19,7 +19,6 @@ pub(in crate::app) enum ColorsAction {
 pub(in crate::app) struct ColorsInputs<'a> {
     pub(in crate::app) actions: &'a mut Vec<String>,
     pub(in crate::app) running: bool,
-    pub(in crate::app) controller: bool,
     pub(in crate::app) busy: bool,
 }
 #[derive(Default)]

@@ -78,8 +78,10 @@ impl PocketLauncher {
 
     pub(super) fn handle_gamepads(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.gamepad_rx.rx.try_recv() {
+            // CE has no guest gamepad route. Host dialogs still own their input.
             if self.screen == Screen::Run
                 && self.running_windows_ce
+                && !self.dialog_open()
                 && matches!(
                     &event,
                     crate::gamepad::Event::Input { .. }
@@ -104,7 +106,9 @@ impl PocketLauncher {
                     self.pad.report_error(error);
                     self.bindings_visual.clear_live();
                 }
-                crate::gamepad::Event::Devices(devices) => self.update_gamepad_devices(devices),
+                crate::gamepad::Event::Devices(devices) => {
+                    self.update_gamepad_devices(ctx, devices)
+                }
                 crate::gamepad::Event::Input {
                     device,
                     control,
@@ -114,8 +118,21 @@ impl PocketLauncher {
         }
     }
 
-    fn axis_blocked(&self) -> bool {
-        self.file_dialog.is_some() || self.restore_archive.is_some() || self.add_data.is_some()
+    pub(super) fn dialog_open(&self) -> bool {
+        self.file_dialog.is_some()
+            || self.restore_archive.is_some()
+            || self.add_data.is_some()
+            || self.run_diagnostic.is_some()
+            || self.import_error.is_some()
+            || self.launch_executable_choices.is_some()
+            || self.game_id_popup.is_some()
+            || self.startup.shell_open()
+            || self.startup.colors_open()
+            || (self.screen == Screen::Run && self.shader_library.tuner.is_some())
+            || (self.screen == Screen::Library
+                && !self.library_busy
+                && self.imports.options().is_some()
+                && self.rename_draft.is_none())
     }
 
     fn handle_steering_axis(
@@ -125,7 +142,7 @@ impl PocketLauncher {
         horizontal: bool,
         value: f32,
     ) {
-        if self.axis_blocked() {
+        if self.dialog_open() {
             return;
         }
         if Some(device) == self.pad.selected()
@@ -169,7 +186,7 @@ impl PocketLauncher {
         horizontal: bool,
         value: f32,
     ) {
-        if self.axis_blocked() {
+        if self.dialog_open() {
             return;
         }
         if Some(device) == self.pad.selected()
@@ -203,8 +220,11 @@ impl PocketLauncher {
         }
     }
 
-    fn update_gamepad_devices(&mut self, devices: Vec<(usize, String)>) {
+    fn update_gamepad_devices(&mut self, ctx: &egui::Context, devices: Vec<(usize, String)>) {
         let change = self.pad.reconcile(devices);
+        if let Some(selected) = self.pad.selected() {
+            crate::controller_labels::activate(ctx, selected);
+        }
         if change.selection_missing {
             self.stylus.cancel_click();
             if change.lost_selection {
@@ -297,6 +317,7 @@ impl PocketLauncher {
             crate::controller_labels::activate(ctx, device);
         }
         if self.grid.live()
+            && !self.dialog_open()
             && self.screen == Screen::Run
             && Some(device) == self.pad.selected()
             && ctx.input(|i| i.viewport().focused.unwrap_or(true))
@@ -309,19 +330,6 @@ impl PocketLauncher {
                 self.stylus_editor_pad(ctx, control, down);
                 return true;
             }
-        }
-        if self.run_diagnostic.is_some() {
-            if Some(device) == self.pad.selected()
-                && ctx.input(|i| i.viewport().focused.unwrap_or(true))
-            {
-                if down {
-                    self.controller_ui.press(control);
-                } else {
-                    self.controller_ui.release(control);
-                }
-                ctx.request_repaint();
-            }
-            return true;
         }
         // Host gestures precede binding capture and generic menu navigation.
         if self.screen != Screen::Run
@@ -347,21 +355,21 @@ impl PocketLauncher {
             self.handle_menu_host_control(ctx, device, control, down);
             return true;
         }
-        if self.screen == Screen::InputSettings {
+        if self.screen == Screen::InputSettings && !self.dialog_open() {
             let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
             if Some(device) == self.pad.selected() && focused {
-                self.bindings_visual.live_input(device, control, down);
-                if self.input_controller {
-                    self.bindings_visual.controller_shortcut(device);
-                }
                 ctx.request_repaint();
-                if !down {
-                    self.controller_ui.release(control);
-                }
-                return true;
+                return self.bindings_visual.capture_navigation(
+                    &mut self.controller_ui,
+                    self.input_controller,
+                    device,
+                    control,
+                    down,
+                );
             }
         }
         if self.screen == Screen::Run
+            && !self.dialog_open()
             && !self.running_is_gizmondo
             && Some(device) == self.pad.selected()
             && pocket_library::stylus::controller_reserved(control, false)
@@ -386,8 +394,45 @@ impl PocketLauncher {
         {
             return false;
         }
+        // Nested controls own all input, including shortcuts of the parent dialog.
+        if self.controller_ui.keyboard_open()
+            || (self.game_menu.is_none()
+                && crate::controller_ui::menu_open(ctx)
+                && (self.screen != Screen::Run || self.dialog_open()))
+        {
+            if down {
+                if control == "North" {
+                    self.controller_ui.back(ctx);
+                } else {
+                    self.controller_ui.press(control);
+                }
+            } else {
+                self.controller_ui.release(control);
+            }
+            ctx.request_repaint();
+            return true;
+        }
+        if self.dialog_open() {
+            if !down {
+                self.controller_ui.release(control);
+            } else if let Some(dialog) = self.file_dialog.as_mut() {
+                if !dialog.controller(control) {
+                    self.controller_ui.press(control);
+                }
+            } else if self.startup.colors_open() && control == "West" {
+                self.deck_library_actions.push(control.to_owned());
+            } else {
+                self.controller_ui.press(if control == "North" {
+                    "Escape"
+                } else {
+                    control
+                });
+            }
+            ctx.request_repaint();
+            return true;
+        }
         if self.remove_game.is_some() {
-            if down && matches!(control, "South" | "East") {
+            if down && matches!(control, "South" | "North") {
                 self.deck_library_actions.push(control.to_owned());
                 ctx.request_repaint();
             }
@@ -396,7 +441,7 @@ impl PocketLauncher {
         if self.imports.demo().is_some() && !self.library_busy {
             if !down {
                 self.controller_ui.release(control);
-            } else if matches!(control, "South" | "East") {
+            } else if matches!(control, "South" | "North") {
                 self.deck_library_actions.push(control.to_owned());
                 ctx.request_repaint();
             }
@@ -407,7 +452,7 @@ impl PocketLauncher {
                 matches!(pending.next_review(), pocket_library::ImportReview::Update);
             if !down {
                 self.controller_ui.release(control);
-            } else if control == "East" || (control == "South" && confirming_update) {
+            } else if control == "North" || (control == "South" && confirming_update) {
                 self.deck_library_actions.push(control.to_owned());
             } else {
                 self.controller_ui.press(control);
@@ -417,7 +462,7 @@ impl PocketLauncher {
         }
         if self.imports.setup_active() {
             if down {
-                if control == "East" {
+                if control == "North" {
                     if let Some(setup) = self.imports.setup_mut() {
                         setup.skip = true;
                     }
@@ -430,26 +475,10 @@ impl PocketLauncher {
             ctx.request_repaint();
             return true;
         }
-        if self.screen == Screen::Library
-            && !self.library_busy
-            && self.imports.options().is_some()
-            && self.rename_draft.is_none()
-            && self.file_dialog.is_none()
-            && self.add_data.is_none()
-            && self.launch_executable_choices.is_none()
-        {
-            if down {
-                self.controller_ui.press(control);
-            } else {
-                self.controller_ui.release(control);
-            }
-            ctx.request_repaint();
-            return true;
-        }
         if self.screen == Screen::GameSettings && self.grid.preview() {
             if !down {
                 self.controller_ui.release(control);
-            } else if control == "East" {
+            } else if control == "North" {
                 self.grid.show_preview(false);
                 self.controller_ui.stop_repeat();
             } else {
@@ -472,32 +501,6 @@ impl PocketLauncher {
             && ctx.input(|i| i.viewport().focused.unwrap_or(true))
             && self.route_long_press(true, device, control, down)
         {
-            return true;
-        }
-        if (self.file_dialog.is_some()
-            || self.restore_archive.is_some()
-            || self.add_data.is_some()
-            || self.startup.shell_open())
-            && Some(device) == self.pad.selected()
-            && ctx.input(|i| i.viewport().focused.unwrap_or(true))
-        {
-            if !down {
-                self.controller_ui.release(control);
-            } else if self.controller_ui.keyboard_open() {
-                self.controller_ui.press(control);
-            } else if control == "East" && self.controller_ui.back(ctx) {
-                // Close a popup before closing its owner.
-            } else if let Some(dialog) = self.file_dialog.as_mut() {
-                if !dialog.controller(control) {
-                    self.controller_ui.press(control);
-                }
-            } else {
-                self.controller_ui
-                    .press(if control == "East" { "Escape" } else { control });
-            }
-            // Controller events arrive after raw_input_hook. Schedule
-            // the next frame to consume the queued widget input.
-            ctx.request_repaint();
             return true;
         }
         if (self.touch_steering_enabled()

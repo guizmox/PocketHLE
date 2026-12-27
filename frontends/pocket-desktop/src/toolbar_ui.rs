@@ -186,7 +186,30 @@ fn separator(ui: &mut Ui) {
 }
 
 pub const NAV_HINT: &str =
-    "D-pad / left stick: navigate   {South}: open   {East}: back   L3: switch section";
+    "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: open / select   {North}: back   Left/right trigger: toolbar   L3: switch section";
+
+pub fn show_hint(ctx: &egui::Context, hint: &str) {
+    // A bottom panel otherwise starts with the previous frame's height and
+    // clips the last line after a resize or controller label change.
+    let frame = egui::Frame::side_top_panel(&ctx.style());
+    let margin = frame.total_margin().sum();
+    let width = (ctx.available_rect().width() - margin.x).max(1.0);
+    let text = crate::controller_labels::text(ctx, hint);
+    let galley = ctx.fonts(|fonts| {
+        fonts.layout(
+            text,
+            egui::FontId::proportional(12.0),
+            Color32::from_gray(175),
+            width,
+        )
+    });
+    egui::TopBottomPanel::bottom("controller_hint")
+        .frame(frame)
+        .exact_height(galley.size().y + margin.y)
+        .show(ctx, |ui| {
+            ui.label(galley);
+        });
+}
 
 pub struct Output {
     pub action: Option<Action>,
@@ -499,6 +522,75 @@ mod tests {
                 text_rect(&output.shapes, "Saving video…").center()
             ),
             None
+        );
+    }
+
+    #[test]
+    fn navigation_hint_wraps_without_clipping_the_last_command() {
+        let ctx = egui::Context::default();
+        crate::controller_labels::install_symbol_fallback(&ctx);
+        for width in [360., 1280., 360.] {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(width, 480.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(raw, |ctx| show_hint(ctx, NAV_HINT));
+            let (clip, galley) = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().ends_with("L3: switch section") => {
+                        Some((s.clip_rect, t))
+                    }
+                    _ => None,
+                })
+                .expect("complete navigation legend");
+            let bounds = egui::Rect::from_min_size(galley.pos, galley.galley.size());
+            assert!(clip.contains_rect(bounds), "{clip:?} {bounds:?}");
+            assert_eq!(galley.galley.rows.len() > 1, width == 360.);
+        }
+    }
+
+    #[test]
+    fn triggers_cycle_enabled_buttons_without_activating_them() {
+        let ctx = egui::Context::default();
+        let mut nav = Navigation::default();
+        let state = State {
+            backup: false,
+            game: false,
+            ..state()
+        };
+        frame(&ctx, &mut nav, &state, 1280.0, vec![]);
+        for (control, label) in [
+            ("RightTrigger2", "Library (F8)"),
+            ("LeftTrigger2", "About"),
+            ("RightTrigger2", "Library (F8)"),
+            ("RightTrigger2", "Import"),
+            ("RightTrigger2", "Emulator"),
+            ("RightTrigger2", "Input"),
+            ("LeftTrigger2", "Emulator"),
+            ("LeftTrigger2", "Import"),
+        ] {
+            nav.press(control);
+            let (out, action, _) = frame(&ctx, &mut nav, &state, 1280.0, vec![]);
+            assert!(action.is_none());
+            let response = ctx
+                .read_response(ctx.memory(|m| m.focused()).unwrap())
+                .unwrap();
+            assert!(
+                response
+                    .rect
+                    .contains(text_rect(&out.shapes, label).center()),
+                "{label}"
+            );
+        }
+        nav.press("South");
+        assert_eq!(
+            frame(&ctx, &mut nav, &state, 1280.0, vec![]).1,
+            Some(Action::Import)
         );
     }
 

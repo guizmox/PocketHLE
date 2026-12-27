@@ -187,7 +187,11 @@ fn texture_colors(ui: &mut egui::Ui, rule: &mut Rule) {
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.label(label);
-                    ui.add(egui::Slider::new(v, min..=max).step_by(step as f64));
+                    pad::add_enabled(
+                        ui,
+                        true,
+                        egui::Slider::new(v, min..=max).step_by(step as f64),
+                    );
                 },
             );
         }

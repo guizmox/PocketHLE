@@ -8,25 +8,26 @@ impl PocketLauncher {
                 if let Some(update) = self.release_update.take() {
                     ctx.open_url(egui::OpenUrl::new_tab(&update.url));
                 }
-            } else if control == "East" {
+            } else if control == "North" {
                 self.release_update = None;
             }
             self.deck_library_actions.clear();
             self.deck_nav_repeat = None;
             return true;
         }
-        if self.startup.colors_open() {
-            self.deck_library_actions.push(control.to_owned());
-            return true;
-        }
-        if self.screen == Screen::Library
-            && self.library_tab == crate::deck_navigation::LibraryTab::Recordings
-            && control == "East"
-        {
-            self.deck_library_actions.push(control.to_owned());
-            return true;
-        }
         if self.screen != Screen::Run {
+            if self.game_menu.is_some() {
+                return false;
+            }
+            if self.screen == Screen::Library
+                && self.library_tab == crate::deck_navigation::LibraryTab::Recordings
+                && (self.recordings_gallery.modal_open()
+                    || (control == "West" && !crate::controller_ui::toolbar_focused(ctx)))
+            {
+                self.deck_library_actions.push(control.to_owned());
+                ctx.request_repaint();
+                return true;
+            }
             if control == "LeftThumb" {
                 self.deck_library_actions.clear();
                 self.deck_nav_repeat = None;
@@ -34,39 +35,26 @@ impl PocketLauncher {
                 ctx.request_repaint();
                 return true;
             }
-            if self.launch_executable_choices.is_some() {
-                if control == "East" {
-                    self.launch_executable_choices = None;
-                } else {
-                    self.controller_ui.press(control);
-                }
-                return true;
-            }
-            if self.game_id_popup.is_some() {
-                if control == "East" {
-                    self.game_id_popup = None;
-                } else {
-                    self.controller_ui.press(control);
-                }
-                return true;
-            }
-            if self.controller_ui.keyboard_open() {
-                self.controller_ui.press(control);
-                return true;
-            }
             let catalogue = self.screen == Screen::Library
                 && self.information_game.is_none()
                 && self.rename_draft.is_none()
                 && self.imports.pending().is_none()
-                && self.imports.demo().is_none()
-                && !self.startup.colors_open()
-                && !crate::controller_ui::toolbar_focused(ctx)
-                && (!crate::controller_ui::menu_open(ctx) || self.game_menu.is_some());
-            if self.game_menu.is_none() && control == "East" && self.controller_ui.back(ctx) {
-                return true;
+                && self.imports.demo().is_none();
+            // The catalogue owns its tabs even when a toolbar button has focus.
+            if catalogue && matches!(control, "LeftTrigger" | "RightTrigger") {
+                return false;
             }
-            if !catalogue && control != "East" {
+            if control == "North" {
+                self.controller_ui.stop_repeat();
+                return false;
+            }
+            if !catalogue
+                || crate::controller_ui::toolbar_focused(ctx)
+                || crate::deck_navigation::toolbar_direction(control).is_some()
+            {
+                self.deck_nav_repeat = None;
                 self.controller_ui.press(control);
+                ctx.request_repaint();
                 return true;
             }
         }
@@ -109,7 +97,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn route_library_press(&mut self, ctx: &egui::Context, control: &str) -> bool {
-        if control == "East" && self.screen != Screen::Run {
+        if control == "North" && self.screen != Screen::Run {
             if let Some(parent) = self.game_menu_parent.take() {
                 self.config_draft = None;
                 self.game_settings_draft = None;
@@ -135,16 +123,16 @@ impl PocketLauncher {
             return true;
         }
         if self.screen == Screen::Library && self.information_game.is_some() {
-            if control == "East" {
+            if control == "North" {
                 self.information_game = None;
             }
             return true;
         }
-        if self.screen == Screen::About && control == "East" {
+        if self.screen == Screen::About && control == "North" {
             self.close_about();
             return true;
         }
-        if self.screen != Screen::Run && control == "East" {
+        if self.screen != Screen::Run && control == "North" {
             self.config_draft = None;
             self.game_settings_draft = None;
             self.rename_draft = None;
@@ -174,7 +162,7 @@ impl PocketLauncher {
                     self.deck_library_actions.clear();
                     self.deck_nav_repeat = None;
                 }
-                "South" | "North" => self.deck_library_actions.push(control.to_owned()),
+                "South" | "East" => self.deck_library_actions.push(control.to_owned()),
                 direction if crate::deck_navigation::is_direction(direction) => {
                     self.deck_library_actions.push(control.to_owned());
                     self.deck_nav_repeat = Some((

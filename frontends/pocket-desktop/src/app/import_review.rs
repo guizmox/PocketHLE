@@ -14,7 +14,7 @@ impl PocketLauncher {
             return;
         };
         let actions = std::mem::take(&mut self.deck_library_actions);
-        if actions.iter().any(|action| action == "East") {
+        if actions.iter().any(|action| action == "North") {
             self.cancel_import();
             return;
         }
@@ -210,7 +210,7 @@ impl PocketLauncher {
                     }
                     ui.weak(crate::controller_labels::text(
                         ctx,
-                        "{South}: update · {East}: cancel",
+                        "{South}: update · {North}: cancel",
                     ));
                     ui.horizontal(|ui| {
                         cancel = crate::controller_ui::button(ui, "Cancel import").clicked();

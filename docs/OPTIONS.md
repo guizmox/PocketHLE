@@ -158,17 +158,19 @@ automatically. Only switching off or replacing the display shader clears its
 adjustments. The [scaling filter](#presentation-filter) is saved separately.
 
 Use **F3** or the controller's **Toggle shader** command to compare the
-result with the filtered game image. This leaves the graphics pack and
-saved selection intact. In **Tune Shader** it toggles **Original**.
+result with the filtered game image during play. This leaves the graphics
+pack and saved selection intact. In **Tune Shader**, F3 toggles **Original**.
 
 During normal play, select a preset with parameters and choose **Tune Shader**.
-The game keeps running at the same size and position. Sliders replace the
+The game keeps running. Sliders replace the
 virtual buttons on either side, with actions above the game. In Android
 portrait, both sit below the game. With **Maximize Screen**, the controls
 still overlap the image. When there is only a toolbar, scroll it horizontally.
-Keyboard, mouse and controller input stay active.
+On Desktop, the controller operates the tuner. Use up/down to select a
+control, left/right to adjust a slider, the bottom button to activate and
+the top button to cancel. Reserved keyboard shortcuts remain available.
 
-On desktop, the main toolbar remains available. Use **F12** to leave
+On Desktop, the main toolbar remains available. Use **F12** to leave
 game-only fullscreen and see the controls. Changing the filter or rotation
 keeps tuning active. Switching pages discards unsaved changes.
 
@@ -356,8 +358,8 @@ for providers and platform limits.
 
 ## Keyboard and external controller options
 
-Both frontends provide **Keyboard bindings** and **External controller bindings**
-for PocketPC and Gizmondo. Short and long presses can have different assignments.
+Open **Input** and select **Keyboard** or **Controller**. Both PocketPC and
+Gizmondo support separate assignments for short and long presses.
 See the [input editor workflow](FRONTENDS.md#visual-input-editor--desktop-and-android)
 for capture, timing, reset and saving.
 

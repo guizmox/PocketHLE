@@ -1,7 +1,39 @@
 //! Presentation only: SDL supplies button labels; serialized input IDs stay positional.
 use egui::{Context, Id};
+use sdl3::gamepad::ButtonLabel;
 use std::{collections::HashMap, sync::Arc};
-type FaceLabels = [Option<String>; 4];
+type FaceLabels = [ButtonLabel; 4];
+
+/// egui's default fonts lack the face symbols and direction arrows.
+pub fn install_symbol_fallback(ctx: &Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let name = "Unifont";
+    fonts.font_data.insert(
+        name.into(),
+        egui::FontData::from_static(pocket_core::kernel::text::UNICODE_FALLBACK_FONT),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push(name.into());
+    ctx.set_fonts(fonts);
+}
+
+fn symbol(label: ButtonLabel, position: &'static str) -> &'static str {
+    match label {
+        ButtonLabel::A => "A",
+        ButtonLabel::B => "B",
+        ButtonLabel::X => "X",
+        ButtonLabel::Y => "Y",
+        ButtonLabel::Cross => "×",
+        ButtonLabel::Circle => "○",
+        ButtonLabel::Square => "□",
+        ButtonLabel::Triangle => "△",
+        ButtonLabel::Unknown => position,
+    }
+}
+
 #[derive(Clone, Default)]
 struct Labels {
     devices: Arc<HashMap<usize, FaceLabels>>,
@@ -34,16 +66,12 @@ pub fn text(ctx: &Context, template: &str) -> String {
         let state = data.get_temp::<Labels>(key()).unwrap_or_default();
         let labels = state.active.and_then(|id| state.devices.get(&id));
         let mut result = template.to_owned();
-        for (index, (control, fallback)) in [
-            ("South", "Bottom button"),
-            ("East", "Right button"),
-            ("West", "Left button"),
-            ("North", "Top button"),
-        ]
-        .iter()
-        .enumerate()
+        for (index, (control, fallback)) in
+            [("South", "↓"), ("East", "→"), ("West", "←"), ("North", "↑")]
+                .iter()
+                .enumerate()
         {
-            let label = labels.and_then(|l| l[index].as_deref()).unwrap_or(fallback);
+            let label = labels.map_or(*fallback, |l| symbol(l[index], fallback));
             result = result.replace(&format!("{{{control}}}"), label);
         }
         result
@@ -66,16 +94,22 @@ pub fn grid(ctx: &Context, input: &pocket_library::stylus_grid::HostInput) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ButtonLabel::*;
+
+    #[test]
+    fn launcher_font_covers_all_navigation_symbols() {
+        let ctx = Context::default();
+        install_symbol_fallback(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts(|f| assert!(f.has_glyphs(&egui::FontId::proportional(12.), "×○□△↓→←↑")));
+        });
+    }
     #[test]
     fn follows_active_device_and_forgets_disconnected_labels() {
         let ctx = Context::default();
         replace(
             &ctx,
-            [
-                (1, [Some("B".into()), Some("A".into()), None, None]),
-                (2, [Some("Cross".into()), Some("Circle".into()), None, None]),
-            ]
-            .into_iter(),
+            [(1, [B, A, Y, X]), (2, [Cross, Circle, Square, Triangle])].into_iter(),
         );
         activate(&ctx, 1);
         assert_eq!(
@@ -94,18 +128,14 @@ mod tests {
         );
         assert_eq!(text(&ctx, "{South} / {East}"), "B / A");
         activate(&ctx, 2);
-        assert_eq!(text(&ctx, "{South} / {East}"), "Cross / Circle");
+        assert_eq!(text(&ctx, "{South} / {East}"), "× / ○");
         // Mapping updates refresh the same live device without a reconnect.
         replace(
             &ctx,
-            [(
-                2,
-                [Some("Triangle".into()), Some("Square".into()), None, None],
-            )]
-            .into_iter(),
+            [(2, [Triangle, Square, Unknown, Unknown])].into_iter(),
         );
-        assert_eq!(text(&ctx, "{South} / {East}"), "Triangle / Square");
+        assert_eq!(text(&ctx, "{South} / {East}"), "△ / □");
         replace(&ctx, std::iter::empty());
-        assert_eq!(text(&ctx, "{South}"), "Bottom button");
+        assert_eq!(text(&ctx, "{South}{East}{West}{North}"), "↓→←↑");
     }
 }

@@ -54,11 +54,7 @@ impl PocketLauncher {
             && !self.bindings_visual.quick_active()
             && !ctx.memory(|memory| memory.any_popup_open())
         {
-            ctx.input_mut(|input| {
-                input.events.retain(|event| {
-                    !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_))
-                })
-            });
+            retain_navigation_events(ctx);
         }
 
         if self.screen == Screen::Run && ctx.input(|i| i.viewport().focused.unwrap_or(true)) {
@@ -291,5 +287,78 @@ impl PocketLauncher {
             }
         }
         fullscreen && self.screen == Screen::Run
+    }
+}
+
+// Native keys test the input diagram. Controller navigation injects virtual
+// keys without a physical key code, which must still reach focused widgets.
+fn retain_navigation_events(ctx: &egui::Context) {
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key {
+                    physical_key: Some(_),
+                    ..
+                } | egui::Event::Text(_)
+            )
+        })
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller_ui::{self, Navigation};
+
+    #[test]
+    fn input_tabs_navigate_and_activate_without_assigning_the_button() {
+        let ctx = egui::Context::default();
+        let mut nav = Navigation::default();
+        let mut editor = crate::bindings_visual::Editor::default();
+        let mut controller = false;
+        for (control, expected) in [
+            ("", false),
+            ("DPadDown", false),
+            ("South", true),
+            ("LeftStickUp", true),
+            ("South", false),
+        ] {
+            if !control.is_empty() {
+                assert!(!editor.capture_navigation(&mut nav, controller, 0, control, true));
+                nav.press(control);
+                assert!(!editor.capture_navigation(&mut nav, controller, 0, control, false));
+                nav.release(control);
+            }
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            nav.prepare_input(&ctx, &mut raw, true);
+            let _ = ctx.run(raw, |ctx| {
+                retain_navigation_events(ctx);
+                controller_ui::begin_frame(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    controller_ui::page_scope(ui, "input_settings", |ui| {
+                        ui.horizontal(|ui| {
+                            controller_ui::selectable_value(ui, &mut controller, false, "Keyboard");
+                            controller_ui::selectable_value(
+                                ui,
+                                &mut controller,
+                                true,
+                                "Controller",
+                            );
+                        });
+                    });
+                });
+                nav.show(ctx);
+            });
+            assert_eq!(controller, expected, "{control}");
+            assert!(!editor.quick_active());
+        }
     }
 }

@@ -540,6 +540,14 @@ impl FileDialog {
             }
         }
     }
+    pub fn controller_hint(&self) -> &'static str {
+        if self.overwrite.is_some() {
+            "D-pad / left stick: navigate   {South}: select   {North}: back"
+        } else {
+            "D-pad / left stick: navigate   {South}: open / keyboard   {North}: back   Left shoulder: parent   Right shoulder / L3: zones   {West}: files   {East}: refresh"
+        }
+    }
+
     /// SDL's left shoulder is named LeftTrigger in the launcher's existing map.
     pub fn controller(&mut self, control: &str) -> bool {
         match control {
@@ -548,9 +556,9 @@ impl FileDialog {
             }
             "West" if self.overwrite.is_none() => self.zone_jump = Some(ZoneJump::Files),
             "RightTrigger" | "RightShoulder" | "LeftThumb" | "West" => (),
-            "East" => self.cancel(),
+            "North" => self.cancel(),
             "LeftTrigger" | "LeftShoulder" => self.parent(),
-            "North" => self.refresh(),
+            "East" => self.refresh(),
             _ => return false,
         }
         true
@@ -657,22 +665,31 @@ impl FileDialog {
                     ui.heading("Replace existing backup?");
                     ui.label(path.display().to_string());
                     ui.label("The existing file will be replaced when the backup is saved.");
-                    if pad::button(ui, crate::controller_labels::text(ctx,"Keep existing file / Back ({East})")).clicked() { self.overwrite = None; }
-                    if pad::button(ui, "Replace file").clicked() { self.finished = Some(Outcome::Selected(self.purpose, path)); }
+                    if pad::button(
+                        ui,
+                        crate::controller_labels::text(ctx, "Keep existing file / Back ({North})"),
+                    )
+                    .clicked()
+                    {
+                        self.overwrite = None;
+                    }
+                    if pad::button(ui, "Replace file").clicked() {
+                        self.finished = Some(Outcome::Selected(self.purpose, path));
+                    }
                 });
                 return;
             }
-            pad::page_scope(ui, ("file_dialog", self.purpose as u8, self.generation), |ui| {
-                self.navigation(ui,&mut zones);
-                let count=self.entries_panel(ui,&mut zones,&mut focus_entry);
-                self.new_folder_form(ui,&mut zones);
-                self.selection_footer(ui,&mut zones);
-                ui.horizontal_wrapped(|ui| {
+            pad::page_scope(
+                ui,
+                ("file_dialog", self.purpose as u8, self.generation),
+                |ui| {
+                    self.navigation(ui, &mut zones);
+                    let count = self.entries_panel(ui, &mut zones, &mut focus_entry);
+                    self.new_folder_form(ui, &mut zones);
+                    self.selection_footer(ui, &mut zones);
                     ui.weak(format!("{count} items"));
-                    ui.separator();
-                    ui.label(egui::RichText::new(crate::controller_labels::text(ctx,"{South} Open / keyboard  ·  {East} Cancel  ·  Left shoulder: Up  ·  Right shoulder: Zones  ·  {West} Files  ·  {North} Refresh")).size(11.0).weak());
-                });
-            });
+                },
+            );
         });
         self.update_focus(ctx, keyboard_open, zones, focus_entry);
         self.finished.take()
@@ -1209,7 +1226,7 @@ mod tests {
         assert_eq!(dialog.finished, None);
         dialog.cancel();
         assert!(dialog.overwrite.is_none());
-        assert_eq!(dialog.finished, None); // B returns to the filename screen.
+        assert_eq!(dialog.finished, None); // Back returns to the filename screen.
         assert_eq!(std::fs::read(&path).unwrap(), b"original");
         dialog.cancel();
         assert_eq!(
@@ -1340,7 +1357,7 @@ mod tests {
         pad.press("South");
         frame(&ctx, &mut pad, &mut dialog);
         assert!(pad.keyboard_open());
-        pad.press("East");
+        pad.press("North");
         assert_eq!(frame(&ctx, &mut pad, &mut dialog).0, None);
         assert!(!pad.keyboard_open());
         assert_eq!(dialog.filename, "my-backup.zip");
@@ -1360,7 +1377,7 @@ mod tests {
         frame(&ctx, &mut pad, &mut dialog);
         frame(&ctx, &mut pad, &mut dialog);
         assert_eq!(dialog.new_folder, Some(String::new()));
-        assert!(dialog.controller("East"));
+        assert!(dialog.controller("North"));
         assert_eq!(dialog.new_folder, None);
         assert_eq!(dialog.finished, None);
     }

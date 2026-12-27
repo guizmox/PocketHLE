@@ -476,8 +476,8 @@ monotonically increasing Android package number; it must also increase for a
 new distributed APK.
 
 On desktop, the prompt waits until the catalogue is available, outside imports,
-gameplay and other launch prompts. Download opens the system browser; Later
-dismisses it for this launch. Enter/controller South downloads and Escape/controller East dismisses.
+gameplay and other launch prompts. Download (Enter or South) opens the system
+browser. Later (Escape or North) dismisses the prompt for this launch.
 The UI shows the active controller's reported labels, including on Deck. Android uses a dismissible catalogue Snackbar
 with Download, deferred until the activity is resumed and imports are finished.
 Activity recreation reuses the process result instead of starting more requests.

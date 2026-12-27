@@ -35,9 +35,8 @@ pockethle-gui.exe --steam-deck "Game name or ID" 1
 ## Controller reference
 
 Deck A/B/X/Y markings correspond to SDL's South/East/West/North positions.
-Other controllers display the labels supplied by SDL3, with position names as
-the fallback. Saved guest assignments remain positional; physical markings do
-not change the emulated command.
+The [Desktop prompts](FRONTENDS.md#desktop-button-toolbar) use SDL3 labels or
+position arrows. Saved guest assignments remain positional.
 
 Use the shared [factory profiles](FRONTENDS.md#factory-input-profiles) for the
 PocketPC and Gizmondo guest tables, and [host shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
@@ -52,31 +51,24 @@ keyboard assignment, speed and per-game grid conflicts.
 
 ## Library and settings
 
-D-pad/stick selects a card; A launches and Y opens the game's menu.
-L3 switches between page and toolbar; use the toolbar to open settings.
-In PocketPC and Gizmondo sessions, Menu cycles the
-[running application's filter](OPTIONS.md#presentation-filter).
-L1/L2 move to the previous tab and R1/R2 to the next, wrapping through Gizmondo,
-PocketPC, Windows CE and Recordings. Selection stays in view.
+The bottom bar shows the controls for the current menu. Use the D-pad or left
+stick to navigate, **A** to open or confirm and **Y** to go back. In settings,
+up/down selects a control and left/right adjusts sliders. Press A to open a
+list, browse with up/down, then press A to accept or Y to cancel.
 
-The game menu contains Information, Start, Rename, Settings, Add/Replace Data,
-Switch Launch Executable, Remove and Application ID. Add/Replace Data supports
-Gizmondo, PocketPC and Windows CE, with controller navigation through the
-selected destination's folders. Switch Launch Executable is available for
-PocketPC and Windows CE. A accepts a choice. B returns to the parent menu,
-then closes it. In settings, up/down moves focus,
-left/right adjusts sliders and A activates the selected control. Dropdowns use
-up/down, A to accept and B to cancel. Pages scroll to keep focus visible.
+- **L1/R1** cycle through Gizmondo, PocketPC, Windows CE and Recordings.
+- **L2/R2** move to the previous or next enabled toolbar button.
+- **L3** switches between the toolbar and the page.
+- On a game card, **A** launches and **B** opens the game menu. Y returns
+  from a submenu. Removal requires A/Enter to confirm or Y/Escape to cancel.
+- In the file browser, **L1** goes up one folder, **R1** or **L3** changes
+  zones, **X** jumps to files and **B** refreshes.
+- A on a text field opens the virtual keyboard. **B** switches symbols,
+  Shift changes case, Apply accepts and Y cancels.
 
-A on a text field opens the virtual keyboard. Directions select, A types, Y
-switches symbols and Shift changes case. Apply accepts; B cancels.
-File browsing for import and backups uses the integrated controller-friendly
-dialog. Game removal uses an integrated confirmation with A/Enter to remove
-and B/Escape to cancel. Native message fallbacks are reserved for startup errors
-and Windows command-line help before a working launcher viewport exists.
-
-Colors startup uses directions for language, A to launch and B to cancel. Its
-explicit unlock action uses X; see [the Colors reference](GIZMONDO.md#colors).
+In [Colors startup](GIZMONDO.md#colors), select **Start** and press A to launch.
+X invokes the explicit unlock action. In PocketPC and Gizmondo sessions, Menu
+cycles the [running application's filter](OPTIONS.md#presentation-filter).
 
 The runtime Deck profile uses config-steamdeck.json; standard desktop uses config.json.
 The game catalogue and per-game data remain shared within the same library root. Old Deck factory-binding
@@ -87,18 +79,16 @@ An existing default Documents/PocketHLE folder is renamed on first use when the 
 For updates, keep the existing shortcut and back up the entire PocketHLE-Reborn library
 outside the Proton prefix before replacing program files.
 
-Desktop exposes separate **Keyboard** and **Controller** toolbar buttons.
+Open **Input**, then select **Keyboard** or **Controller** with up/down and A.
 **Ctrl+Enter** on the keyboard page or **L3 + R3** on the controller page starts
 **Assign an input…**. Release the launch combination, then capture the physical
 input and select a guest command. Reset, short/long precedence, draft saving,
 physical feedback and the complete workflow are maintained in
 [the shared input-editor reference](FRONTENDS.md#visual-input-editor--desktop-and-android).
 
-The toolbar groups Game library, Settings, Features, Snapshot and About.
-The [settings reference](OPTIONS.md) lists shared and Desktop-specific options. Directions follow
-its two-row layout; A activates and L3 switches toolbar/page. Finger scrolling
-and mouse/trackpad selection retain the page offset; controller navigation reveals
-its target. In [Compatibility](FRONTENDS.md#pocket-pc-compatibility), use the D-pad or
+The [settings reference](OPTIONS.md) lists shared and Desktop-specific options.
+Directions follow the toolbar's two-row layout. Finger scrolling and mouse/trackpad
+selection retain the page offset. Controller navigation reveals its target. In [Compatibility](FRONTENDS.md#pocket-pc-compatibility), use the D-pad or
 stick to navigate and A to choose a value, confirm or open game settings. See
 [toolbar behavior](FRONTENDS.md#desktop-button-toolbar) and
 [focus/dialog rules](FRONTENDS.md#desktop-focus-and-import-launch-settings-prompt).
@@ -115,11 +105,10 @@ and F12 remains available for fullscreen in the binding editor.
 
 A long Menu press toggles recording; release is not required to keep recording.
 The flashing REC indicator is local UI, applied after game capture. In Recordings,
-A opens the selected capture; B requests deletion with a confirmation initially
-set to Cancel. Left/right chooses Cancel/Delete, A confirms and B cancels.
-Inside the viewer B still leaves fullscreen or closes playback. These face-button
-labels follow SDL3 on other controllers. Y shares only when a native share
-service exists; no fixed list of sharing destinations is fabricated.
+A opens a capture and X requests deletion. The confirmation defaults to Cancel.
+Choose with the D-pad, confirm with A or cancel with Y. B shares where supported.
+In the viewer, A toggles fullscreen, left/right seeks and Y leaves fullscreen
+or closes playback.
 
 ## Build
 

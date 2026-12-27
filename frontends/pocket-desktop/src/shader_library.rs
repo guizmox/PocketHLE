@@ -215,13 +215,14 @@ impl Tuner {
             |ui: &mut egui::Ui, p: &Parameter, values: &mut Values, action: &mut TuneAction| {
                 let mut v = p.value(values);
                 ui.label(&p.label);
-                if ui
-                    .add(
-                        egui::Slider::new(&mut v, p.min..=p.max)
-                            .step_by(p.step as f64)
-                            .drag_value_speed(p.step as f64),
-                    )
-                    .changed()
+                if controller_ui::add_enabled(
+                    ui,
+                    true,
+                    egui::Slider::new(&mut v, p.min..=p.max)
+                        .step_by(p.step as f64)
+                        .drag_value_speed(p.step as f64),
+                )
+                .changed()
                 {
                     if let Some(number) = serde_json::Number::from_f64(v as f64) {
                         values.insert(p.id.clone(), number);
@@ -241,38 +242,42 @@ impl Tuner {
                         if !inline {
                             ui.add_space(((bar.width() - gaps - 4.0 * width) / 2.0).max(0.0));
                         }
-                        if ui
-                            .add_sized(
-                                size,
-                                egui::Button::new(if material { "Apply" } else { "Save" }),
-                            )
-                            .on_hover_text(if material {
-                                "Apply to the pack draft"
-                            } else {
-                                "Save shader settings and return to play"
-                            })
-                            .clicked()
+                        if controller_ui::sized_button(
+                            ui,
+                            size,
+                            if material { "Apply" } else { "Save" },
+                        )
+                        .on_hover_text(if material {
+                            "Apply to the pack draft"
+                        } else {
+                            "Save shader settings and return to play"
+                        })
+                        .clicked()
                         {
                             action = TuneAction::Save;
                         }
-                        if ui.add_sized(size, egui::Button::new("Defaults")).clicked() {
+                        if controller_ui::sized_button(ui, size, "Defaults").clicked() {
                             self.values.clear();
                             self.original = false;
                             action = TuneAction::Update;
                         }
-                        if ui
-                            .add_sized(size, egui::Checkbox::new(&mut self.original, "Original"))
-                            .on_hover_text(if material {
-                                "Bypass this material edit"
-                            } else {
-                                "Keep the filter, bypass the shader"
-                            })
-                            .changed()
+                        if controller_ui::add_sized_enabled(
+                            ui,
+                            true,
+                            size,
+                            egui::Checkbox::new(&mut self.original, "Original"),
+                        )
+                        .on_hover_text(if material {
+                            "Bypass this material edit"
+                        } else {
+                            "Keep the filter, bypass the shader"
+                        })
+                        .changed()
                             && material
                         {
                             action = TuneAction::Update;
                         }
-                        if ui.add_sized(size, egui::Button::new("Cancel")).clicked() {
+                        if controller_ui::sized_button(ui, size, "Cancel").clicked() {
                             action = TuneAction::Cancel;
                         }
                         if inline {
@@ -621,6 +626,123 @@ impl ShaderLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn controller_frame(
+        ctx: &egui::Context,
+        nav: &mut controller_ui::Navigation,
+        control: &str,
+        draw: impl FnOnce(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800., 480.),
+            )),
+            ..Default::default()
+        };
+        if !control.is_empty() {
+            nav.press(control);
+            nav.release(control);
+        }
+        nav.prepare_input(ctx, &mut raw, true);
+        ctx.run(raw, |ctx| {
+            controller_ui::begin_frame(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                controller_ui::page_scope(ui, "shader_test", draw);
+            });
+            nav.show(ctx);
+        })
+    }
+
+    #[test]
+    fn shader_list_scrolls_to_focused_row_before_confirming() {
+        let ctx = egui::Context::default();
+        let mut nav = controller_ui::Navigation::default();
+        let mut library = ShaderLibrary::default();
+        let mut draft = Draft {
+            goforce: false,
+            id: "game".into(),
+            shader: String::new(),
+            pack: String::new(),
+            values: Values::new(),
+        };
+        let mut frame = |nav: &mut controller_ui::Navigation, control: &str, draft: &mut Draft| {
+            controller_frame(&ctx, nav, control, |ui| {
+                ui.spacing_mut().combo_height = 90.;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    library.choose(ui, "game", Path::new(""), draft, false);
+                    controller_ui::scroll_focus(ui);
+                });
+            })
+        };
+        frame(&mut nav, "", &mut draft);
+        let owner = ctx.memory(|m| m.focused()).unwrap();
+        for control in ["South", "", "", "DPadUp", "RightTrigger2", "DPadRight"] {
+            frame(&mut nav, control, &mut draft);
+        }
+        assert!(controller_ui::menu_open(&ctx));
+        assert!(draft.shader.is_empty());
+        for _ in 0..24 {
+            frame(&mut nav, "", &mut draft);
+        }
+        let output = frame(&mut nav, "", &mut draft);
+        let row = ctx
+            .read_response(ctx.memory(|m| m.focused()).unwrap())
+            .unwrap();
+        assert!(row.interact_rect.contains(row.rect.center()), "{row:?}");
+        assert!(output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Rect(r)
+            if r.stroke.color==egui::Color32::from_rgb(80,190,255)
+            && r.rect.contains(row.rect.center()) && s.clip_rect.contains(row.rect.center())
+            && s.clip_rect.height() <= row.rect.height()+4.)));
+        frame(&mut nav, "South", &mut draft);
+        assert_eq!(draft.shader, *essentials::NAMES.last().unwrap());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(owner));
+        for control in ["South", "", "", "DPadDown"] {
+            frame(&mut nav, control, &mut draft);
+        }
+        assert!(nav.back(&ctx));
+        frame(&mut nav, "", &mut draft);
+        assert_eq!(draft.shader, *essentials::NAMES.last().unwrap());
+        assert_eq!(ctx.memory(|m| m.focused()), Some(owner));
+    }
+
+    #[test]
+    fn tuner_vertical_navigation_and_horizontal_adjustment_are_independent() {
+        let ctx = egui::Context::default();
+        let mut nav = controller_ui::Navigation::default();
+        let mut tuner = Tuner {
+            params: vec![Parameter {
+                id: "gain".into(),
+                label: "Gain".into(),
+                min: 0.,
+                max: 10.,
+                default: 5.,
+                step: 1.,
+            }],
+            values: Values::new(),
+            original: false,
+            material: None,
+        };
+        let mut frame = |control: &str| {
+            controller_frame(&ctx, &mut nav, control, |ui| {
+                let bounds = ui.max_rect();
+                tuner.show(ui, "test", bounds, bounds.shrink(140.));
+            });
+            tuner.params[0].value(&tuner.values)
+        };
+        for control in ["", "DPadDown", "DPadDown", "DPadDown", "DPadDown"] {
+            assert_eq!(frame(control), 5.);
+        }
+        let slider = ctx.memory(|m| m.focused());
+        assert_eq!(frame("DPadRight"), 6.);
+        assert_eq!(ctx.memory(|m| m.focused()), slider);
+        assert_eq!(frame("LeftStickLeft"), 5.);
+        assert_eq!(frame("DPadUp"), 5.);
+        assert_ne!(ctx.memory(|m| m.focused()), slider);
+    }
 
     fn remove(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
         super::remove(&mut pocket_library::Library::open(root).unwrap(), name)

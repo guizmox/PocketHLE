@@ -71,8 +71,7 @@ impl DataPrompt {
                 let mut contents = |ui: &mut egui::Ui| {
                     match &mut *self {
                         DataPrompt::NewFolder(_, name) => {
-                            let input = ui.text_edit_singleline(name);
-                            if name.is_empty() { input.request_focus(); }
+                            let input = crate::controller_ui::text_edit(ui, name, "Folder name");
                             let create = crate::controller_ui::button(ui, "Create").clicked();
                             if !name.trim().is_empty() && (create || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))) {
                                 folder_choice = Some(DataChoice::CreateFolder);

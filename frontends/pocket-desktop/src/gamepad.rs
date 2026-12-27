@@ -361,21 +361,21 @@ fn publish(
     ctx.request_repaint();
     Ok(())
 }
+fn face_labels(
+    label: impl Fn(Button) -> sdl3::gamepad::ButtonLabel,
+) -> [sdl3::gamepad::ButtonLabel; 4] {
+    [Button::South, Button::East, Button::West, Button::North].map(label)
+}
+
 fn list(devices: &BTreeMap<u32, Device>, ctx: &egui::Context) -> Event {
     crate::controller_labels::replace(
         ctx,
         devices.iter().map(|(id, device)| {
             let labels = match device {
                 Device::Controller(pad) => {
-                    [Button::South, Button::East, Button::West, Button::North].map(|button| {
-                        use sdl3::gamepad::ButtonLabel;
-                        match pad.button_label_for_gamepad_type(button) {
-                            ButtonLabel::Unknown => None,
-                            label => Some(format!("{label:?}")),
-                        }
-                    })
+                    face_labels(|button| pad.button_label_for_gamepad_type(button))
                 }
-                Device::Raw(_) => Default::default(),
+                Device::Raw(_) => [sdl3::gamepad::ButtonLabel::Unknown; 4],
             };
             (*id as usize, labels)
         }),
@@ -1128,21 +1128,22 @@ mod tests {
         let sdl = sdl3::init().unwrap();
         let joysticks = sdl.joystick().unwrap();
         let controllers = sdl.gamepad().unwrap();
-        // These call SDL's label API; PocketHLE has no controller-type table.
-        use sdl3::gamepad::{ButtonLabel, GamepadType};
-        assert_eq!(
-            controllers
-                .button_label_for_gamepad_type(GamepadType::NintendoSwitchPro, Button::South),
-            ButtonLabel::B
-        );
-        assert_eq!(
-            controllers.button_label_for_gamepad_type(GamepadType::NintendoSwitchPro, Button::East),
-            ButtonLabel::A
-        );
-        assert_eq!(
-            controllers.button_label_for_gamepad_type(GamepadType::XboxOne, Button::South),
-            ButtonLabel::A
-        );
+        // Exercise SDL's own layout data and the legend shown by the launcher.
+        use sdl3::gamepad::GamepadType;
+        let labels = egui::Context::default();
+        for (kind, open, back, options) in [
+            (GamepadType::NintendoSwitchPro, "B", "X", "A"),
+            (GamepadType::XboxOne, "A", "Y", "B"),
+            (GamepadType::PS5, "×", "△", "○"),
+        ] {
+            let face =
+                face_labels(|button| controllers.button_label_for_gamepad_type(kind, button));
+            crate::controller_labels::replace(&labels, [(1, face)].into_iter());
+            let hint = crate::controller_labels::text(&labels, crate::toolbar_ui::NAV_HINT);
+            assert!(hint.contains(&format!("{open}: open")), "{hint}");
+            assert!(hint.contains(&format!("{back}: back")), "{hint}");
+            assert_eq!(crate::controller_labels::text(&labels, "{East}"), options);
+        }
 
         let connection = joysticks
             .attach_virtual_joystick(
@@ -1196,12 +1197,11 @@ mod tests {
         list(&devices, &ctx);
         crate::controller_labels::activate(&ctx, id.raw() as usize);
         let reported = match devices.get(&id.raw()).unwrap() {
-            Device::Controller(pad) => {
-                format!("{:?}", pad.button_label_for_gamepad_type(Button::South))
-            }
+            Device::Controller(pad) => pad.button_label_for_gamepad_type(Button::South),
             _ => unreachable!(),
         };
-        assert_eq!(crate::controller_labels::text(&ctx, "{South}"), reported);
+        assert_eq!(reported, sdl3::gamepad::ButtonLabel::A);
+        assert_eq!(crate::controller_labels::text(&ctx, "{South}"), "A");
         drop(devices);
         drop(joystick);
         drop(connection);

@@ -2,6 +2,66 @@
 use super::*;
 
 impl PocketLauncher {
+    fn controller_hint(&mut self, ctx: &egui::Context) -> Option<&'static str> {
+        use crate::controller_ui::{menu_open, toolbar_focused};
+        use crate::deck_navigation::LibraryTab;
+        let hint = if self.controller_ui.keyboard_open() {
+            "D-pad / left stick: navigate   {South}: select   {East}: symbols   {North}: cancel"
+        } else if self.game_menu.is_some() || menu_open(ctx) {
+            "D-pad / left stick ↑↓: navigate   {South}: select   {North}: back"
+        } else if let Some(dialog) = &self.file_dialog {
+            dialog.controller_hint()
+        } else if self.remove_game.is_some()
+            || self.release_prompt_ready()
+            || self.imports.demo().is_some()
+        {
+            "{South}: confirm   {North}: cancel"
+        } else if self.startup.colors_open() {
+            "D-pad / left stick: navigate   {South}: select   {North}: back   {West}: unlock"
+        } else if self.screen == Screen::Run && self.shader_library.tuner.is_some() {
+            "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: select   {North}: cancel"
+        } else if self.dialog_open()
+            || self.library_busy
+            || self.imports.setup_active()
+            || self.rename_draft.is_some()
+            || self.information_game.is_some()
+        {
+            "D-pad / left stick: navigate   {South}: select   {North}: back"
+        } else if self.screen == Screen::Run {
+            return None;
+        } else if self.screen == Screen::InputSettings && self.bindings_visual.quick_active() {
+            self.bindings_visual.assignment_hint()
+        } else if self.screen == Screen::Library
+            && self.library_tab == LibraryTab::Recordings
+            && self.recordings_gallery.modal_open()
+        {
+            self.recordings_gallery.controller_hint()
+        } else if toolbar_focused(ctx) {
+            if self.screen == Screen::Library {
+                "D-pad / left stick: navigate   {South}: open   {North}: back   Shoulders: tabs   Left/right trigger: toolbar   L3: switch section"
+            } else {
+                "D-pad / left stick: navigate   {South}: open   {North}: back   Left/right trigger: toolbar   L3: switch section"
+            }
+        } else if self.screen == Screen::Library {
+            if self.library_tab == LibraryTab::Recordings {
+                self.recordings_gallery.controller_hint()
+            } else {
+                "D-pad / left stick: navigate   {South}: play   {East}: game options   {North}: back   Shoulders: tabs   Left/right trigger: toolbar   L3: switch section"
+            }
+        } else if self.screen == Screen::InputSettings && self.input_controller {
+            "D-pad / left stick: navigate   {South}: select   {North}: back   L3 + R3: assign   Left/right trigger: toolbar   L3: switch section"
+        } else {
+            crate::toolbar_ui::NAV_HINT
+        };
+        Some(hint)
+    }
+
+    pub(super) fn ui_controller_hint(&mut self, ctx: &egui::Context) {
+        if let Some(hint) = self.controller_hint(ctx) {
+            crate::toolbar_ui::show_hint(ctx, hint);
+        }
+    }
+
     pub(super) fn ui_main_panels(&mut self, ctx: &egui::Context, console_only: bool) {
         if !console_only {
             egui::TopBottomPanel::top("top").show(ctx, |ui| {
@@ -20,17 +80,6 @@ impl PocketLauncher {
                     .truncate(true),
                 )
                 .on_hover_text(&self.status);
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(crate::controller_labels::text(
-                            ctx,
-                            crate::toolbar_ui::NAV_HINT,
-                        ))
-                        .size(12.0)
-                        .color(Color32::from_gray(153)),
-                    )
-                    .wrap(true),
-                );
             });
         }
         self.ui_main_panel(ctx, console_only);
@@ -165,7 +214,7 @@ impl PocketLauncher {
         {
             self.game_menu_parent = None;
         }
-        if self.screen != Screen::Run {
+        if self.screen != Screen::Run || self.shader_library.tuner.is_some() {
             self.controller_ui.show(ctx);
         }
     }

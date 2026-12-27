@@ -85,7 +85,7 @@ impl PocketLauncher {
 
     pub(super) fn handle_physical_keyboard(&mut self, ctx: &egui::Context) {
         const VK_BACK: u16 = 0x08;
-        if self.screen == Screen::InputSettings {
+        if self.screen == Screen::InputSettings || self.shader_library.tuner.is_some() {
             return;
         }
 

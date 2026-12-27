@@ -9,35 +9,17 @@ enum Command {
     Unlock,
 }
 
-fn controller(
-    inputs: &mut ColorsInputs<'_>,
-    languages: &[ColorsLanguage],
-    draft: &mut LauncherConfig,
-) -> Option<Command> {
-    let events = inputs.actions.drain(..);
+fn shortcut(inputs: &mut ColorsInputs<'_>, cancel: bool) -> Option<Command> {
+    let unlock = inputs.actions.drain(..).any(|action| action == "West");
     if inputs.busy {
-        return None;
+        None
+    } else if cancel {
+        Some(Command::Cancel)
+    } else if unlock && !inputs.running {
+        Some(Command::Unlock)
+    } else {
+        None
     }
-    for control in events {
-        match control.as_str() {
-            "South" => return Some(Command::Start),
-            "East" => return Some(Command::Cancel),
-            "West" if !inputs.running => return Some(Command::Unlock),
-            direction if languages.len() > 1 && crate::deck_navigation::is_direction(direction) => {
-                let index = languages
-                    .iter()
-                    .position(|l| l.id == draft.colors_language)
-                    .unwrap_or(0);
-                if let Some(next) =
-                    crate::deck_navigation::next_index(index, languages.len(), 1, direction)
-                {
-                    draft.colors_language = languages[next].id.to_owned();
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 fn gps_options(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
@@ -70,7 +52,9 @@ fn gps_options(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
         if !draft.gps_fixed_random {
             ui.horizontal(|ui| {
                 ui.label("Latitude");
-                ui.add(
+                crate::controller_ui::add_enabled(
+                    ui,
+                    true,
                     egui::DragValue::new(&mut draft.gps_fixed_latitude)
                         .speed(0.0001)
                         .clamp_range(-90.0..=90.0)
@@ -79,7 +63,9 @@ fn gps_options(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
             });
             ui.horizontal(|ui| {
                 ui.label("Longitude");
-                ui.add(
+                crate::controller_ui::add_enabled(
+                    ui,
+                    true,
                     egui::DragValue::new(&mut draft.gps_fixed_longitude)
                         .speed(0.0001)
                         .clamp_range(-180.0..=180.0)
@@ -98,57 +84,54 @@ fn show(
     languages: &[ColorsLanguage],
     draft: &mut LauncherConfig,
 ) -> Option<Command> {
-    let mut command = controller(&mut inputs, languages, draft);
+    let mut command = shortcut(&mut inputs, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
     egui::Window::new("Colors startup")
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            if inputs.controller {
-                let hints = concat!(
-                    "{South}: Start • {East}: Back • ",
-                    "{West}: Unlock Turf Wars + Tag Editor • D-pad / stick: language"
-                );
-                ui.label(crate::controller_labels::text(ctx, hints));
-            }
-            if languages.len() > 1 {
-                ui.label("Language");
-                for language in languages {
-                    ui.radio_value(
-                        &mut draft.colors_language,
-                        language.id.to_owned(),
-                        language.label,
-                    );
+            crate::controller_ui::page_scope(ui, "colors_startup", |ui| {
+                if languages.len() > 1 {
+                    ui.label("Language");
+                    for language in languages {
+                        let response = ui.radio_value(
+                            &mut draft.colors_language,
+                            language.id.to_owned(),
+                            language.label,
+                        );
+                        crate::controller_ui::track_focus(ui, &response);
+                    }
+                } else if let Some(language) = languages.first() {
+                    ui.label(format!("Language: {}", language.label));
                 }
-            } else if let Some(language) = languages.first() {
-                ui.label(format!("Language: {}", language.label));
-            }
-            gps_options(ui, draft);
-            ui.separator();
-            ui.label("Colors multiplayer server");
-            crate::controller_ui::text_edit(ui, &mut draft.colors_server_url, "").on_hover_text(
-                "Host, IP or HTTP(S) origin. Leave empty to use the public Colors server.",
-            );
-            ui.separator();
-            let unlock = egui::Button::new("Unlock Turf Wars + Tag Editor");
-            if crate::controller_ui::add_enabled(ui, !inputs.busy && !inputs.running, unlock)
-                .clicked()
-            {
-                command = Some(Command::Unlock);
-            }
-            if inputs.busy {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Unlocking Turf Wars + Tag Editor…");
-                });
-            }
-            for (label, action) in [("Start", Command::Start), ("Cancel", Command::Cancel)] {
-                if crate::controller_ui::add_enabled(ui, !inputs.busy, egui::Button::new(label))
+                gps_options(ui, draft);
+                ui.separator();
+                ui.label("Colors multiplayer server");
+                crate::controller_ui::text_edit(ui, &mut draft.colors_server_url, "")
+                    .on_hover_text(
+                        "Host, IP or HTTP(S) origin. Leave empty to use the public Colors server.",
+                    );
+                ui.separator();
+                let unlock = egui::Button::new("Unlock Turf Wars + Tag Editor");
+                if crate::controller_ui::add_enabled(ui, !inputs.busy && !inputs.running, unlock)
                     .clicked()
                 {
-                    command.get_or_insert(action);
+                    command = Some(Command::Unlock);
                 }
-            }
+                if inputs.busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Unlocking Turf Wars + Tag Editor…");
+                    });
+                }
+                for (label, action) in [("Start", Command::Start), ("Cancel", Command::Cancel)] {
+                    if crate::controller_ui::add_enabled(ui, !inputs.busy, egui::Button::new(label))
+                        .clicked()
+                    {
+                        command.get_or_insert(action);
+                    }
+                }
+            });
         });
     command
 }
@@ -192,10 +175,6 @@ impl StartupPrompts {
             let mut close = ctx.input(|input| {
                 input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Escape)
             });
-            close |= inputs
-                .actions
-                .iter()
-                .any(|control| matches!(control.as_str(), "South" | "East"));
             inputs.actions.clear();
             egui::Window::new(title)
                 .collapsible(false)
@@ -203,7 +182,9 @@ impl StartupPrompts {
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .show(ctx, |ui| {
                     ui.label(message);
-                    close |= crate::controller_ui::button(ui, "OK").clicked();
+                    crate::controller_ui::page_scope(ui, "colors_notice", |ui| {
+                        close |= crate::controller_ui::button(ui, "OK").clicked()
+                    });
                 });
             if close {
                 self.colors_notice = None;
@@ -258,39 +239,20 @@ mod tests {
     }
     #[test]
     fn controller_drains_an_action_batch_without_replaying_it() {
-        let mut actions = vec!["DPadDown".into(), "South".into(), "East".into()];
+        let mut actions = vec!["West".into(), "West".into()];
         let mut inputs = ColorsInputs {
             actions: &mut actions,
-            controller: true,
             busy: false,
             running: false,
         };
-        let languages = [
-            ColorsLanguage {
-                id: "en",
-                label: "English",
-            },
-            ColorsLanguage {
-                id: "fr",
-                label: "French",
-            },
-        ];
-        let mut draft = LauncherConfig {
-            colors_language: "en".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            controller(&mut inputs, &languages, &mut draft),
-            Some(Command::Start)
-        );
-        assert_eq!(draft.colors_language, "fr");
+        assert_eq!(shortcut(&mut inputs, false), Some(Command::Unlock));
         assert!(inputs.actions.is_empty());
         inputs.running = true;
         inputs.actions.push("West".into());
-        assert_eq!(controller(&mut inputs, &languages, &mut draft), None);
+        assert_eq!(shortcut(&mut inputs, false), None);
         inputs.busy = true;
-        inputs.actions.push("South".into());
-        assert_eq!(controller(&mut inputs, &languages, &mut draft), None);
+        inputs.actions.push("West".into());
+        assert_eq!(shortcut(&mut inputs, false), None);
         assert!(inputs.actions.is_empty());
     }
 }

@@ -51,6 +51,11 @@ fn edit_widgets(ctx: &egui::Context, edit: impl FnOnce(&mut Widgets)) {
     });
 }
 
+fn request_focus(ctx: &egui::Context, target: Id) {
+    ctx.memory_mut(|m| m.request_focus(target));
+    edit_widgets(ctx, |w| w.reveal_focus = Some(target));
+}
+
 /// Spatial navigation keeps two-row toolbar controls distinct from page order.
 fn toolbar_neighbor(focused: Option<Id>, control: &str, state: &Widgets) -> Option<Id> {
     let (horizontal, sign) = match control {
@@ -208,11 +213,8 @@ impl Navigation {
             }
             w.popup = None;
         });
-        ctx.memory_mut(|m| {
-            m.close_popup();
-            m.request_focus(target);
-        });
-        edit_widgets(ctx, |w| w.reveal_focus = Some(target));
+        ctx.memory_mut(|m| m.close_popup());
+        request_focus(ctx, target);
         self.held = None;
         self.used = true;
         true
@@ -252,6 +254,23 @@ impl Navigation {
             }
             let w = widgets(ctx);
             let focused = ctx.memory(|m| m.focused());
+            if let Some(forward) = crate::deck_navigation::toolbar_direction(&control) {
+                if !ctx.memory(|m| m.any_popup_open()) && !w.toolbar_items.is_empty() {
+                    let items = &w.toolbar_items;
+                    let current = focused.and_then(|id| items.iter().position(|&i| i == id));
+                    let index = if forward {
+                        current.map_or(0, |i| (i + 1) % items.len())
+                    } else {
+                        current
+                            .unwrap_or(0)
+                            .checked_sub(1)
+                            .unwrap_or(items.len() - 1)
+                    };
+                    request_focus(ctx, items[index]);
+                    self.held = None;
+                }
+                continue;
+            }
             if let Some(popup) = w
                 .popup
                 .as_ref()
@@ -264,7 +283,11 @@ impl Navigation {
                     &control,
                     popup.items.len(),
                 ) {
-                    ctx.memory_mut(|m| m.request_focus(popup.items[next]));
+                    request_focus(ctx, popup.items[next]);
+                    continue;
+                }
+                // Never send horizontal arrows to the page behind a list.
+                if crate::deck_navigation::is_direction(&control) {
                     continue;
                 }
             }
@@ -288,8 +311,7 @@ impl Navigation {
                     .map(|index| items[index])
                 };
                 if let Some(next) = next {
-                    ctx.memory_mut(|m| m.request_focus(next));
-                    edit_widgets(ctx, |w| w.reveal_focus = Some(next));
+                    request_focus(ctx, next);
                     continue;
                 }
             }
@@ -321,14 +343,14 @@ impl Navigation {
     }
     fn keyboard_control(&mut self, control: &str, ctx: &egui::Context) {
         let k = self.keyboard.as_mut().unwrap();
-        if control == "East" {
+        if control == "North" {
             self.keyboard = None;
             return;
         }
         if let Some(index) = crate::deck_navigation::next_index(k.index, 46, 10, control) {
             k.index = index;
         }
-        if control == "North" {
+        if control == "East" {
             k.symbols = !k.symbols;
         }
         if control == "South" {
@@ -379,15 +401,21 @@ impl Navigation {
                 w.last_toolbar = None;
             }
         });
-        if self.used {
+        if self.used && self.keyboard.is_none() {
             if let Some(response) = ctx
                 .memory(|m| m.focused())
+                .filter(|id| {
+                    !ctx.memory(|m| m.any_popup_open())
+                        || widgets(ctx).popup.is_some_and(|p| p.items.contains(id))
+                })
                 .and_then(|id| ctx.read_response(id))
+                .filter(|r| r.interact_rect.is_positive())
             {
-                let painter = ctx.layer_painter(egui::LayerId::new(
-                    egui::Order::Foreground,
-                    Id::new("controller_focus"),
-                ));
+                // Use the focused widget's layer and visible bounds, especially
+                // for rows outside the viewport of a scrolling popup.
+                let painter = ctx
+                    .layer_painter(response.layer_id)
+                    .with_clip_rect(response.interact_rect.expand(2.0));
                 painter.rect_stroke(
                     response.rect.expand(2.0),
                     3.0,
@@ -414,7 +442,7 @@ impl Navigation {
                 let k = self.keyboard.as_ref().unwrap();
                 ui.label(crate::controller_labels::text(
                     ctx,
-                    "{South}: select · {East}: cancel · {North}: symbols",
+                    "{South}: select · {North}: cancel · {East}: symbols",
                 ));
                 egui::ScrollArea::horizontal()
                     .id_source("controller_keyboard_value")
@@ -571,7 +599,7 @@ impl ComboBox {
                     .find(|(_, selected)| *selected)
                     .or(entries.first())
                 {
-                    ctx.memory_mut(|m| m.request_focus(*id));
+                    request_focus(&ctx, *id);
                 }
             }
             edit_widgets(&ctx, |w| {
@@ -777,6 +805,9 @@ fn register_page_widget(ui: &Ui, response: &Response) {
 // wheel/scrollbar navigation on every frame; controller navigation still reveals
 // each newly focused control.
 pub fn scroll_focus(ui: &Ui) {
+    if ui.memory(|m| m.any_popup_open()) {
+        return;
+    }
     if let Some(response) = ui
         .ctx()
         .memory(|m| m.focused())
@@ -1253,7 +1284,7 @@ mod tests {
         assert_eq!(ctx.memory(|m| m.focused()), Some(button));
     }
     #[test]
-    fn controller_combobox_selects_closes_and_b_restores_owner_without_changing_value() {
+    fn controller_combobox_selects_closes_and_back_restores_owner_without_changing_value() {
         let ctx = egui::Context::default();
         let mut nav = Navigation::default();
         let mut value = 1;
@@ -1357,7 +1388,7 @@ mod tests {
     }
 
     #[test]
-    fn virtual_keyboard_commits_only_on_apply_and_cancels_with_b() {
+    fn virtual_keyboard_commits_only_on_apply_and_cancels_with_north() {
         assert_eq!(KEYS.len(), 40);
         assert_eq!(SYMBOLS.len(), 40);
         let ctx = egui::Context::default();
@@ -1386,7 +1417,7 @@ mod tests {
             text_edit(ui, &mut text, "");
         });
         nav.keyboard.as_mut().unwrap().value = "Discarded".into();
-        nav.press("East");
+        nav.press("North");
         frame(&ctx, &mut nav, |ui| {
             text_edit(ui, &mut text, "");
         });

@@ -16,8 +16,15 @@ impl LibraryTab {
 }
 pub fn tab_direction(control: &str) -> Option<bool> {
     match control {
-        "LeftTrigger" | "LeftTrigger2" => Some(false),
-        "RightTrigger" | "RightTrigger2" | "West" => Some(true),
+        "LeftTrigger" => Some(false),
+        "RightTrigger" | "West" => Some(true),
+        _ => None,
+    }
+}
+pub fn toolbar_direction(control: &str) -> Option<bool> {
+    match control {
+        "LeftTrigger2" => Some(false),
+        "RightTrigger2" => Some(true),
         _ => None,
     }
 }
@@ -181,21 +188,25 @@ mod catalogue_tests {
     use super::*;
     #[test]
     fn shoulders_wrap_the_four_tabs_in_both_directions() {
-        for control in ["RightTrigger", "RightTrigger2"] {
+        for control in ["RightTrigger", "West"] {
             let dir = tab_direction(control).unwrap();
             assert_eq!(LibraryTab::Gizmondo.step(dir), LibraryTab::PocketPc);
             assert_eq!(LibraryTab::PocketPc.step(dir), LibraryTab::WindowsCe);
             assert_eq!(LibraryTab::WindowsCe.step(dir), LibraryTab::Recordings);
             assert_eq!(LibraryTab::Recordings.step(dir), LibraryTab::Gizmondo);
         }
-        for control in ["LeftTrigger", "LeftTrigger2"] {
-            let dir = tab_direction(control).unwrap();
-            assert_eq!(LibraryTab::Gizmondo.step(dir), LibraryTab::Recordings);
-            assert_eq!(LibraryTab::Recordings.step(dir), LibraryTab::WindowsCe);
-            assert_eq!(LibraryTab::WindowsCe.step(dir), LibraryTab::PocketPc);
-            assert_eq!(LibraryTab::PocketPc.step(dir), LibraryTab::Gizmondo);
-        }
+        let dir = tab_direction("LeftTrigger").unwrap();
+        assert_eq!(LibraryTab::Gizmondo.step(dir), LibraryTab::Recordings);
+        assert_eq!(LibraryTab::Recordings.step(dir), LibraryTab::WindowsCe);
+        assert_eq!(LibraryTab::WindowsCe.step(dir), LibraryTab::PocketPc);
+        assert_eq!(LibraryTab::PocketPc.step(dir), LibraryTab::Gizmondo);
         assert_eq!(tab_direction("South"), None);
+        for (trigger, forward) in [("LeftTrigger2", false), ("RightTrigger2", true)] {
+            assert_eq!(tab_direction(trigger), None);
+            assert_eq!(toolbar_direction(trigger), Some(forward));
+        }
+        assert_eq!(toolbar_direction("LeftTrigger"), None);
+        assert_eq!(toolbar_direction("RightTrigger"), None);
     }
     #[test]
     fn right_fn_records_while_left_exit_gesture_is_unchanged() {

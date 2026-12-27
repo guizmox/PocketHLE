@@ -220,7 +220,7 @@ impl QuickAssign {
                     (false, name) if name == egui::Key::ArrowUp.name() => "DPadUp",
                     (false, name) if name == egui::Key::ArrowDown.name() => "DPadDown",
                     (false, name) if name == egui::Key::Enter.name() => "South",
-                    (false, name) if name == egui::Key::Escape.name() => "East",
+                    (false, name) if name == egui::Key::Escape.name() => "North",
                     _ => return,
                 };
                 nav.push(command.into());
@@ -286,7 +286,7 @@ impl QuickAssign {
                     self.reveal_choice = true;
                 }
                 "South" => actions.accept = true,
-                "East" => actions.cancel = true,
+                "North" => actions.cancel = true,
                 _ => {}
             }
         }
@@ -348,7 +348,7 @@ impl QuickAssign {
                         if self.controller {crate::controller_labels::button(ui.ctx(),input,input)} else {input.clone()},
                         if *long { "Long" } else { "Short" }
                     ));
-                    ui.label(crate::controller_labels::text(ui.ctx(),"Up / Down to choose · Enter / {South} to apply · Escape / {East} to cancel"));
+                    ui.label(crate::controller_labels::text(ui.ctx(),"Up / Down to choose · Enter / {South} to apply · Escape / {North} to cancel"));
                     if *long {
                         ui.label(
                             "Adding a long action delays this input's short action until release.",
@@ -748,8 +748,41 @@ impl Editor {
             ctx.request_repaint();
         }
     }
+    /// Live highlighting observes navigation. Only the assignment assistant
+    /// and its launch chord own the button events.
+    pub fn capture_navigation(
+        &mut self,
+        nav: &mut crate::controller_ui::Navigation,
+        controller: bool,
+        device: usize,
+        control: &str,
+        down: bool,
+    ) -> bool {
+        let thumb = controller && control == "LeftThumb";
+        let switch = thumb
+            && !down
+            && self.live_controls.contains(&(device, control.into()))
+            && !self.thumb_chord_latched.contains(&device);
+        self.live_input(device, control, down);
+        if controller {
+            self.controller_shortcut(device);
+        }
+        if let Some(q) = &self.quick {
+            nav.stop_repeat();
+            if !q.controller && down && (q.choice.is_some() || q.done || control == "North") {
+                self.quick_nav.push(control.into());
+            }
+            return true;
+        }
+        // Defer L3 until release to distinguish it from L3 + R3.
+        if switch {
+            nav.press(control);
+        }
+        thumb
+    }
+
     /// Both click buttons must be held on the same selected controller.
-    pub fn controller_shortcut(&mut self, device: usize) {
+    fn controller_shortcut(&mut self, device: usize) {
         let left = self.live_controls.contains(&(device, "LeftThumb".into()));
         let right = self.live_controls.contains(&(device, "RightThumb".into()));
         if !left && !right {
@@ -765,6 +798,18 @@ impl Editor {
             self.quick_nav.clear();
         }
     }
+    pub fn assignment_hint(&self) -> &'static str {
+        match &self.quick {
+            Some(q) if !q.done && q.choice.is_none() && q.controller => {
+                "Press and release a controller input to assign it"
+            }
+            Some(q) if !q.done && q.choice.is_none() => {
+                "Press and release a key to assign it   {North}: cancel"
+            }
+            _ => "D-pad / left stick ↑↓: navigate   {South}: select   {North}: cancel",
+        }
+    }
+
     pub fn quick_active(&self) -> bool {
         self.quick.is_some()
     }
@@ -2137,6 +2182,30 @@ mod tests {
             Some(("DPadDown".into(), false))
         );
     }
+    #[test]
+    fn input_tabs_allow_navigation_until_the_assignment_chord() {
+        let mut editor = Editor::default();
+        let mut nav = crate::controller_ui::Navigation::default();
+        for controller in [false, true] {
+            for control in ["DPadDown", "South", "RightTrigger2"] {
+                for down in [true, false] {
+                    assert!(!editor.capture_navigation(&mut nav, controller, 1, control, down));
+                }
+            }
+        }
+        for (control, down) in [
+            ("LeftThumb", true),
+            ("RightThumb", true),
+            ("LeftThumb", false),
+            ("RightThumb", false),
+            ("DPadDown", true),
+            ("DPadDown", false),
+        ] {
+            assert!(editor.capture_navigation(&mut nav, true, 1, control, down));
+        }
+        assert_eq!(editor.quick.unwrap().choice.unwrap().0, "DPadDown");
+    }
+
     #[test]
     fn controller_launch_requires_one_device_and_rearms_only_after_full_release() {
         let mut e = Editor::default();
