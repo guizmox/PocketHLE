@@ -15,12 +15,21 @@ second executable is shipped, and no commercial assets or proprietary SDK are us
 
 There are two device profiles. Use a writable card and keep the device powered and in the foreground. Leave the screen orientation unchanged. Three runs at the same CPU speed are useful for calibration.
 
-- **PocketPC** (Windows Mobile 5 ARM, including Dell Axim X51v and O₂ XDA Flame). Extract [HARDWARE-DIAG-PocketPC.zip](dist/HARDWARE-DIAG-PocketPC.zip) to a folder on the card. Open `HardwareDiag.exe` in File Explorer and tap to start. Allow about ten minutes. Return `PPCBENCH.TXT` or the numbered file beside the EXE, along with the model and power setting.
-- **Gizmondo**. Extract [HARDWARE-DIAG-SD.zip](dist/HARDWARE-DIAG-SD.zip) to the card root. Preserve any existing `AUTORUN.EXE`. Launch it and press Play. Allow about seven minutes. Return `GIZBENCH.TXT` or the numbered file in the card root.
+- **PocketPC** (Windows Mobile 5 ARM, including Dell Axim X51v and O₂ XDA Flame). Extract [HARDWARE-DIAG-PocketPC.zip](dist/HARDWARE-DIAG-PocketPC.zip) to a folder on the card. Open `HardwareDiag.exe` in File Explorer and tap to start. Allow 12 minutes or more for both resolutions. Return `PPCBENCH.TXT` or the numbered file beside the EXE, along with the model and power setting.
+- **Gizmondo**. Extract [HARDWARE-DIAG-SD.zip](dist/HARDWARE-DIAG-SD.zip) to the card root. Preserve any existing `AUTORUN.EXE`. Launch it and press Play. Allow at least eight minutes. Return `GIZBENCH.TXT` or the numbered file in the card root.
 
 In PocketHLE, run the same PocketPC EXE with a writable game folder. For Gizmondo, import [HARDWARE-DIAG.zip](dist/HARDWARE-DIAG.zip) and select **Run performance benchmark**. This integrated build saves to `Flash Disk`. Record the CPU, GPU and frame limit settings.
 
-CPU and memory run once. PocketPC queries the EGL surface and renders QVGA (320×240) then VGA (640×480) if it fits. Portrait swaps the dimensions. The viewport and scissor limit drawing and clearing. Only `present` times swaps of the **whole surface**. VGA cases have a `vga_` prefix. Common-Lite skips floating-point vertices.
+CPU and memory run once. PocketPC queries the EGL surface and renders QVGA (320×240) then VGA (640×480) if it fits. Portrait swaps the dimensions. The viewport and scissor limit drawing and clearing. VGA cases have a `vga_` prefix. Common-Lite skips floating-point vertices.
+
+Each resolution includes four driver tests. Rates count completed workloads per second.
+
+| Cases | Work per iteration |
+| --- | --- |
+| `texture_single`, `texture_dual` | Four full-screen draws using one or two texture units. The second case requires two units. |
+| `state_*` | 64 small draws with fixed state, redundant calls, alternating textures or alternating matrices. Compare each change with `state_repeat`. |
+| `clear_*` | Clear color, depth or both. Each clear includes `glFinish`. |
+| `swap_*` | Draw 1, 4, 8 or 16 blended layers and swap once. Like `present`, this swaps the **whole surface**, even in the QVGA pass. |
 
 Each file contains five samples per case after warm-up, timer data, renderer identity and a checksum. Files are created without overwriting earlier runs. Keep the original line endings. Partial reports are diagnostic only. Compare complete runs of the same build with Python 3.10+.
 

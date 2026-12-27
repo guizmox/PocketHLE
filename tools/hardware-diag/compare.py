@@ -8,6 +8,17 @@ import re
 import sys
 
 
+DRIVER_PROBES = (
+    "texture_single", "texture_dual", "state_static", "state_repeat",
+    "state_texture", "state_matrix", "clear_color", "clear_depth", "clear_both",
+    "swap_1", "swap_4", "swap_8", "swap_16",
+)
+
+
+def gpu_count(info):
+    return 25 + len(DRIVER_PROBES) - (info["GLES"] == "CL") - (info["TEXTURE_UNITS"] == "1")
+
+
 @dataclass(frozen=True)
 class Case:
     unit: str
@@ -61,7 +72,7 @@ def check_pocketpc(info, cases):
         raise ValueError("invalid VGA viewport")
     gpu = {k for k, v in cases.items() if not k.startswith("vga_") and
            (v.unit in {"tri/s", "Kipixel/s", "frame/s"} or k == "upload_256")}
-    if len(gpu) != 25 - (info["GLES"] == "CL") or gpu != vga.keys():
+    if len(gpu) != gpu_count(info) or gpu != vga.keys():
         raise ValueError("incomplete VGA workloads")
     for name, case in vga.items():
         base = cases[name]
@@ -108,8 +119,18 @@ def read_report(path):
     lite = info["GLES"] == "CL"
     if lite != ("float_vertices" not in cases) or info.get("SKIP") != ("float_vertices" if lite else None):
         raise ValueError(f"{path}: inconsistent GLES coverage")
+    units = uint(info.get("TEXTURE_UNITS", ""))
+    if not units or str(units) != info["TEXTURE_UNITS"]:
+        raise ValueError(f"{path}: invalid texture unit count")
+    for name in DRIVER_PROBES:
+        case = cases.get(name)
+        if name == "texture_dual" and units == 1:
+            if case:
+                raise ValueError(f"{path}: dual texture on a single unit")
+        elif not case or case.unit != "frame/s" or case.work != 8:
+            raise ValueError(f"{path}: missing or invalid {name}")
     extra = check_pocketpc(info, cases) if info["PACKAGE"] == "PocketPC" else 0
-    if len(cases) != 80 - lite + extra or lines[-1] != f"END {len(cases)}":
+    if len(cases) != 55 + gpu_count(info) + extra or lines[-1] != f"END {len(cases)}":
         raise ValueError(f"{path}: incomplete report")
     return info, cases
 
@@ -120,7 +141,7 @@ def compare(reference, candidate):
     if left["BUILD"] != right["BUILD"]:
         raise ValueError("different benchmark revisions")
     # Compare the shared QVGA pass even if only one device supports VGA.
-    if {n for n in a.keys() ^ b.keys() if not n.startswith("vga_")} - {"float_vertices"}:
+    if {n for n in a.keys() ^ b.keys() if not n.startswith("vga_")} - {"float_vertices", "texture_dual"}:
         raise ValueError("different workload sets")
     rows = []
     for name in dict.fromkeys([*a, *b]):

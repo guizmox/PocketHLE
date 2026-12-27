@@ -70,10 +70,113 @@ static void test_geometry(U32 test) {
 #ifdef PROFILE_POCKETPC
 LOAD(U32,eglQuerySurface,(U32,U32,int,int*));
 LOAD(void,glScissor,(int,int,int,int));
-LOAD(void,glGetIntegerv,(U32,int*));
 #endif
+LOAD(void,glGetIntegerv,(U32,int*));
+LOAD(void,glActiveTexture,(U32));
+LOAD(void,glClientActiveTexture,(U32));
+LOAD(void,glLoadMatrixx,(const int*));
 
-static U32 run_pass(U32 texture,U32 common,int width,int height,U32 vga) {
+enum { LABEL_SIZE=48 };
+static const char *pass_name(char *label,const char *id,U32 vga) {
+    if (!vga) return id;
+    __builtin_memcpy(label,"vga_",4);
+    U32 i=4;
+    while (*id && i<LABEL_SIZE-1) label[i++]=*id++;
+    label[i]=0;
+    return label;
+}
+
+/* Paired driver workloads. Only the presentation series swaps inside the
+ * timed loop. All other cases finish the same eight-frame batch. */
+enum Probe {
+    SINGLE, DUAL, STATIC_STATE, REPEAT_STATE, SWITCH_TEXTURE, SWITCH_MATRIX,
+    CLEAR_COLOR, CLEAR_DEPTH, CLEAR_BOTH, SWAP_1, SWAP_4, SWAP_8, SWAP_16
+};
+static const char *const probes[]={
+    "texture_single","texture_dual","state_static","state_repeat",
+    "state_texture","state_matrix","clear_color","clear_depth","clear_both",
+    "swap_1","swap_4","swap_8","swap_16"
+};
+static U32 textures[2];
+
+static U32 driver_batch(U32 test) {
+    static const int matrices[2][16]={
+        {65536,0,0,0, 0,65536,0,0, 0,0,65536,0, 0,0,0,65536},
+        {65536,0,0,0, 0,65536,0,0, 0,0,65536,0, 8192,0,0,65536}
+    };
+    static const U32 masks[]={0x4000,0x0100,0x4100};
+    static const U32 layers[]={1,4,8,16};
+    for (U32 i=0;i<BATCH_FRAMES;i++) {
+        if (test>=CLEAR_COLOR && test<=CLEAR_BOTH) {
+            glClear(masks[test-CLEAR_COLOR]);
+            /* Keep consecutive clears from collapsing into the last one. */
+            glFinish();
+            continue;
+        }
+        glClear(0x4000);
+        if (test>=STATIC_STATE && test<=SWITCH_MATRIX) {
+            /* Small quads keep fill cost low. Repeat issues the same calls
+             * as both alternating cases without changing either value. */
+            for (U32 j=0;j<64;j++) {
+                if (test!=STATIC_STATE) {
+                    glBindTexture(0x0de1,textures[test==SWITCH_TEXTURE ? j&1 : 0]);
+                    glLoadMatrixx(matrices[test==SWITCH_MATRIX ? j&1 : 0]);
+                }
+                glDrawArrays(TRIANGLES,0,6);
+            }
+        } else {
+            U32 count=test>=SWAP_1 ? layers[test-SWAP_1] : 4;
+            for (U32 j=0;j<count;j++) glDrawArrays(TRIANGLES,0,6);
+            if (test>=SWAP_1 && !eglSwapBuffers(display,surface)) return 0;
+        }
+    }
+    if (test<CLEAR_COLOR || test>CLEAR_BOTH) complete_batch();
+    return glGetError()==0;
+}
+
+static void texture_unit(U32 unit) {
+    glActiveTexture(0x84c0+unit);
+    glClientActiveTexture(0x84c0+unit);
+}
+
+static U32 driver_pass(U32 vga,int units) {
+    static const int small[]={-4096,-4096,4096,-4096,-4096,4096,
+                              -4096,4096,4096,-4096,4096,4096};
+    prepare(8);
+    for (int i=1;i>=0;i--) {
+        glBindTexture(0x0de1,textures[i]);
+        glTexImage2D(0x0de1,0,0x1907,64,64,0,0x1907,0x8363,texels);
+        setup(8,textures[i]);
+    }
+    if (glGetError()) { profile_error("driver textures"); return 0; }
+    for (U32 t=0;t<sizeof(probes)/sizeof(*probes) && !profile_cancelled();t++) {
+        if (t==DUAL && units<2) continue;
+        char label[LABEL_SIZE];
+        const char *id=pass_name(label,probes[t],vga);
+        setup(t>=SWAP_1?9:8,textures[0]);
+        if (t==DUAL) {
+            texture_unit(1);
+            setup(8,textures[1]);
+            texture_unit(0);
+        }
+        if (t>=STATIC_STATE && t<=SWITCH_MATRIX)
+            glVertexPointer(2,FIXED,0,small);
+        if (glGetError()) profile_error(id);
+        else measure(id,"frame/s",BATCH_FRAMES,driver_batch,t);
+        if (t==DUAL) {
+            texture_unit(1);
+            glDisableClientState(0x8078);
+            glDisable(0x0de1);
+            texture_unit(0);
+        }
+        if (glGetError() || !eglSwapBuffers(display,surface)) {
+            profile_error("driver presentation"); return 0;
+        }
+    }
+    return 1;
+}
+
+static U32 run_pass(int units,U32 common,int width,int height,U32 vga) {
     static const char *const extra[]={
         "indexed","strip","float_vertices","light_1","light_2","depth",
         "fill_1","fill_4","texture_32","texture_256","upload_256","present","mixed","mixed_cpu","mixed_fill"
@@ -97,17 +200,13 @@ static U32 run_pass(U32 texture,U32 common,int width,int height,U32 vga) {
             if (!vga) profile_info("SKIP",id);
             continue;
         }
-        char label[48]="vga_";
-        if (vga) {
-            U32 i=0;
-            while (id[i] && i<sizeof(label)-5) { label[4+i]=id[i]; ++i; }
-            id=label;
-        }
+        char label[LABEL_SIZE];
+        id=pass_name(label,id,vga);
         U32 base=t<CASES ? t : t>=MIXED ? 9 : t>=TEX32 && t<=UPLOAD ? 8 :
                  t==FILL1 || t==FILL4 ? 6 : 0;
         U32 size=t==TEX32 ? 32 : t==TEX256 || t==UPLOAD ? 256 : 64;
         glTexImage2D(0x0de1,0,0x1907,size,size,0,0x1907,0x8363,texels);
-        prepare(base); setup(base,texture);
+        prepare(base); setup(base,textures[0]);
         if (t>=MIXED) {
             for (U32 i=0;i<12;i++) original[512*6+i]=vertices[i];
             prepare(5);
@@ -130,13 +229,15 @@ static U32 run_pass(U32 texture,U32 common,int width,int height,U32 vga) {
         else measure(id,"tri/s",triangles[base]*BATCH_FRAMES,batch,t);
         if (!eglSwapBuffers(display,surface)) { profile_error("eglSwapBuffers"); return 0; }
     }
-    return 1;
+    return !profile_cancelled() && driver_pass(vga,units);
 }
 
 void profile_graphics(U32 window) {
     static const int attrs[]={0x3024,5,0x3023,6,0x3022,5,0x3025,16,0x3033,4,0x3038};
     U32 module=LoadLibraryW(L"libGLES_CM.dll"), common=module!=0;
-    U32 context=0,config=0,texture=0;
+    U32 context=0,config=0;
+    int units=0;
+    textures[0]=textures[1]=0;
     int major=0,minor=0,count=0;
     display=surface=0;
     if (!module) module=LoadLibraryW(L"libGLES_CL.dll");
@@ -154,8 +255,11 @@ void profile_graphics(U32 window) {
 #ifdef PROFILE_POCKETPC
     RESOLVE(eglQuerySurface)
     RESOLVE(glScissor)
-    RESOLVE(glGetIntegerv)
 #endif
+    RESOLVE(glGetIntegerv)
+    RESOLVE(glActiveTexture)
+    RESOLVE(glClientActiveTexture)
+    RESOLVE(glLoadMatrixx)
 #undef RESOLVE
     display=eglGetDisplay(0);
     if (!display || !eglInitialize(display,&major,&minor)) { profile_error("eglInitialize"); goto done; }
@@ -172,8 +276,12 @@ void profile_graphics(U32 window) {
     profile_info("GL_VERSION",glGetString(0x1f02));
     profile_info("GL_EXTENSIONS",glGetString(0x1f03));
     glClearColorx(0,0,0,65536);
-    glGenTextures(1,&texture);
-    glBindTexture(0x0de1,texture);
+    glGetIntegerv(0x84e2,&units);
+    if (glGetError() || units<1) { profile_error("texture units"); goto cleanup; }
+    metadata("TEXTURE_UNITS",units);
+    glGenTextures(2,textures);
+    glBindTexture(0x0de1,textures[0]);
+    if (glGetError() || !textures[0] || !textures[1]) { profile_error("texture allocation"); goto cleanup; }
     for (U32 i=0;i<sizeof(texels);i++) texels[i]=(i&16)?255:127;
     for (U32 i=0;i<1536;i++) indices[i]=i;
 #ifdef PROFILE_POCKETPC
@@ -187,14 +295,14 @@ void profile_graphics(U32 window) {
     int portrait=h>w;
     int width=portrait?240:320, height=portrait?320:240;
     if (w<width || h<height) { profile_error("surface below QVGA"); goto cleanup; }
-    if (!run_pass(texture,common,width,height,0) || profile_cancelled()) goto cleanup;
-    if (w>=2*width && h>=2*height) run_pass(texture,common,2*width,2*height,1);
+    if (!run_pass(units,common,width,height,0) || profile_cancelled()) goto cleanup;
+    if (w>=2*width && h>=2*height) run_pass(units,common,2*width,2*height,1);
     else profile_info("VGA","unavailable");
 #else
-    run_pass(texture,common,320,240,0);
+    run_pass(units,common,320,240,0);
 #endif
 cleanup:
-    if (texture) glDeleteTextures(1,&texture);
+    if (textures[0] || textures[1]) glDeleteTextures(2,textures);
     eglMakeCurrent(display,0,0,0);
     if (context) eglDestroyContext(display,context);
     if (surface) eglDestroySurface(display,surface);

@@ -304,10 +304,10 @@ static U32 console(void) {
     struct {U32 style; void *proc; int ce,we; U32 instance,icon,cursor,brush; const W16 *menu,*name;} wc={0};
 #ifdef PROFILE_POCKETPC
     int width=GetSystemMetrics(0), height=GetSystemMetrics(1);
-    const char *prompt="Tap to start. About 10 min.";
+    const char *prompt="Tap to start. Allow 12+ min.";
 #else
     int width=320, height=240;
-    const char *prompt="Play to start. About 7 minutes.";
+    const char *prompt="Play to start. Allow 8+ min.";
     /* The battery message names are spelled this way by GTShell. */
     battery=RegisterWindowMessageW(L"LOWBATERY_MSG");
     critical=RegisterWindowMessageW(L"CRITICALBATERY_MSG");
