@@ -115,7 +115,8 @@ fn transcendental(
     f: fn(f64) -> f64,
 ) -> Result<DispatchOutcome, KernelError> {
     let result = libm_unary_d(ctx, f)?;
-    ctx.cpu.account_transcendental();
+    ctx.cpu
+        .account_math(pocket_cpu::RuntimeMath::Transcendental);
     Ok(result)
 }
 
@@ -189,12 +190,12 @@ fn m_copysign(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 fn m_atan2(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let result = libm_binary_d(c, f64::atan2)?;
-    c.cpu.account_transcendental();
+    c.cpu.account_math(pocket_cpu::RuntimeMath::Transcendental);
     Ok(result)
 }
 fn m_pow(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let result = libm_binary_d(c, f64::powf)?;
-    c.cpu.account_transcendental();
+    c.cpu.account_math(pocket_cpu::RuntimeMath::Transcendental);
     Ok(result)
 }
 fn m_fmod(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -290,7 +291,10 @@ fn m_log10f(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     libm_unary_s(c, f32::log10)
 }
 fn m_sqrtf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_s(c, f32::sqrt)
+    let result = libm_unary_s(c, f32::sqrt)?;
+    c.cpu
+        .account_math(pocket_cpu::RuntimeMath::SingleSquareRoot);
+    Ok(result)
 }
 fn m_ceilf(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     libm_unary_s(c, f32::ceil)

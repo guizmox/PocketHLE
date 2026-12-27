@@ -3115,7 +3115,7 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
         if (uc->arch != UC_ARCH_ARM || uc->nested_level) {
             err = UC_ERR_ARG;
         } else if (rw == UC_CTL_IO_WRITE) {
-            unsigned int weights = va_arg(args, unsigned int);
+            uint64_t weights = va_arg(args, uint64_t);
             if (uc->arm_weights != weights) {
                 // Mode is baked into translated code, including direct links.
                 UC_INIT(uc);

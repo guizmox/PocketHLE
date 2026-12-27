@@ -31,6 +31,13 @@ This setting selects the guest GLES driver. D3DM and Gizmondo use their own sett
 The [Compatibility dialog](FRONTENDS.md#pocket-pc-compatibility) prompts for
 ambiguous imports. Reimport preserves the saved profile.
 
+### Experimental GLES 1.x timing
+
+- **PocketPC → Emulate original GPU speed** follows the game's Intel 2700G or NVIDIA GoForce 5500 driver independently of the CPU. These models use peak rates and remain uncalibrated.
+- **Gizmondo → Gizmondo Real Hardware Speed Emulation** pairs the S3C2440 with GoForce 4500 timing. Three console runs of HARDWARE DIAG (driver 1.1.10.3200) measured about 323k triangles/s in large batches and 56.9 MPixel/s opaque or 29.3 MPixel/s blended. Geometry estimates account for strips, indices, floating-point positions, depth and lighting.
+
+Each draw queues the slower of geometry and estimated fill. Finish, readback and swap wait only for outstanding work. Timing skips sampling when disabled. GoForce 4500 also queues uncompressed texture data at 4,888 KiB/s, extrapolated from 256×256 RGB565 uploads. Padding, empty allocations and framebuffer copies do not count. Display refresh is independent.
+
 ## Internal resolution
 
 **Native**, **2×**, **3×** and **4×** control host rasterization. By default,

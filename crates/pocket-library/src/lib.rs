@@ -1566,6 +1566,8 @@ pub struct LauncherConfig {
     #[serde(default = "default_pocketpc_processor")]
     pub pocketpc_processor: String,
     #[serde(default)]
+    pub pocketpc_gpu_timing: bool,
+    #[serde(default)]
     pub gizmondo_real_speed: bool,
     #[serde(default)]
     pub pocketpc_tilt_input: TiltInput,
@@ -1922,6 +1924,7 @@ impl Default for LauncherConfig {
             frame_rate_limit: FrameRateLimit::Fps60,
             desktop_vsync: true,
             pocketpc_processor: default_pocketpc_processor(),
+            pocketpc_gpu_timing: false,
             gizmondo_real_speed: false,
             pocketpc_tilt_input: TiltInput::default(),
             recording_quality: default_recording_quality(),

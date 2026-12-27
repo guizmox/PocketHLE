@@ -115,8 +115,10 @@ exception handler itself requires a Windows build.
 
 ## ARM32 work accounting
 
-Private control `0x504D` writes four packed byte weights (block, instruction,
-extra divide, extra VFP, low byte first) or reads the engine's cumulative
+Private control `0x504D` writes a 64-bit weight word. The low four bytes
+cover block entry, instruction, divide and VFP, low byte first. An optional
+upper half carries three 10-bit costs for single divide, double arithmetic
+and double divide, in that order. The read operation returns the cumulative
 `uint64_t` through a pointer. Changing weights between runs flushes translated
 code. Zero emits no accounting code. One counts block entries for diagnostics.
 
@@ -145,11 +147,19 @@ Existing constructors and `ArmProfile::PocketHleCpu` remain unlimited.
 - `Pxa270` (624 MHz) uses [VOBenchmark results for the iPAQ hx4700 and
   Axim X50v](https://www.ixbt.com/pda/fsc-c550.shtml) at full speed. It shares
   XScale arithmetic weights with the PXA255, including the estimated libm cost.
+  The XDA Flame variant scales the core to 520 MHz and retains the same
+  estimated memory transfer rates pending device-specific measurements.
 
-The historical benchmark versions are unspecified.
+The historical benchmark versions are unspecified. The 400 MHz Gizmondo model
+uses the same block and instruction weights for ARM and Thumb, fitted to
+both HARDWARE DIAG integer loops. Three console runs gave median CRT rates
+of 182,087 KiB/s fill and 59,001 KiB/s copy.
+Software division, single-precision square root and double arithmetic use
+estimated extra cycles after accounting for loop work. Double square root
+failed its reference check on the console and is excluded.
 
 The model weights block entries, instructions, division and VFP arithmetic
-and charges completed CRT fills and copies. SA-1110 and both XScale profiles estimate
+and charges completed CRT fills and copies. SA-1110 and XScale profiles estimate
 the cost of double-precision trigonometric, exponential and logarithmic functions
 executed by the host. This estimate comes from the Whetstone workload mix,
 not individual routine timings. Pacing leaves guest clocks unchanged. The PocketPC launcher also selects the corresponding OEM processor identity.

@@ -333,8 +333,8 @@ PocketHLE estimates how long each block of ARM instructions would take on the
 selected CPU, including the cost of common math and memory operations. It uses
 [historical benchmarks](../vendor/unicorn-engine-sys/POCKETHLE.md#experimental-pacing)
 as a guide and waits briefly only when running ahead. **Unicorn ARM CPU** skips
-this accounting. Profiles approximate CPU speed without simulating caches,
-memory buses or GPU timing. The FPS limit stays separate.
+this accounting. Profiles approximate CPU speed without simulating caches
+or memory buses. GPU timing and the FPS limit are separate settings.
 
 ## Global PocketPC options
 
@@ -343,7 +343,8 @@ Android groups the layout choice under **Touch controls**.
 
 | Option | Choices and behavior |
 | --- | --- |
-| [**Processor profile**](#how-cpu-speed-profiles-work) | **Unicorn ARM CPU** (default) runs without a CPU speed limit. **StrongARM SA-1110 (206 MHz)**, **Samsung S3C2440 (400 MHz)**, **Intel PXA255 (400 MHz)** and **Intel PXA270 (624 MHz)** report the selected CPU and approximate its speed for native ARM games on next launch. MIPS games and standalone Windows CE images are unaffected. |
+| [**Processor profile**](#how-cpu-speed-profiles-work) | **Unicorn ARM CPU** (default) runs without a CPU speed limit. **StrongARM SA-1110 (206 MHz)**, **Samsung S3C2440 (400 MHz)**, **Intel PXA255 (400 MHz)** and **Intel PXA270 (520 MHz, XDA Flame or 624 MHz)** report the selected CPU and approximate its speed for native ARM games on next launch. MIPS games and standalone Windows CE images are unaffected. |
+| [**Emulate original GPU speed**](GPU.md#experimental-gles-1x-timing) | Off by default. On next launch, approximate the speed of the Intel 2700G or GoForce 5500 selected by the native game's GLES 1.x compatibility profile. Generic profiles and standalone Windows CE images are unaffected. |
 | **Tilt input (accelerometer)** | **Use physical accelerometer**, **Simulate left/right tilt with arrows**, **Simulate tilt in four directions with arrows**. Per-game PocketPC settings can override this default. |
 | **Touch layout** | Android only: **Classic** or **Controller**, default Classic. Same guest commands, different on-screen arrangement; independent of per-game Control mode. |
 
@@ -364,7 +365,7 @@ to Gizmondo entries, including imported GTShell profiles.
 | **Bluetooth hardware (Classic / RFCOMM)** | Enables the supported real Bluetooth Classic provider; does not emulate a remote peer. Requires host hardware, service and permissions. |
 | **Camera hardware (CAM1)** | Allows the game to acquire the host camera when requested. Android uses the supported device camera provider. |
 | **Maximize screen size by allowing controls to overflow it** | Android only. Allows controls to overlap the game to leave a larger image; aspect ratio is preserved. Off by default. |
-| **Gizmondo Real Hardware Speed Emulation** | Off by default. Approximates the Samsung S3C2440 CPU at 400 MHz on next launch. Uses the same [CPU timing model](#how-cpu-speed-profiles-work) independently of the PocketPC setting. |
+| **Gizmondo Real Hardware Speed Emulation** | Off by default. On next launch, approximate the 400 MHz S3C2440 CPU and [GoForce 4500 GPU](GPU.md#experimental-gles-1x-timing) for Gizmondo and GTShell. Independent of PocketPC settings. |
 
 GPS, Bluetooth and camera access default to on. The host still needs supported
 hardware and the required permissions. See the [Gizmondo service guide](GIZMONDO.md)

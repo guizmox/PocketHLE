@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use unicorn_engine::uc_error;
 
 fn count_blocks(cpu: &mut UnicornCpu, enabled: bool) -> uc_error {
-    pacing::configure(&mut cpu.uc, u32::from(enabled))
+    pacing::configure(&mut cpu.uc, u64::from(enabled))
 }
 
 fn entries(cpu: &UnicornCpu) -> u64 {
@@ -84,7 +84,10 @@ fn workloads() -> [Workload; 5] {
 
 impl Workload {
     fn engine(&self) -> UnicornCpu {
-        let mut cpu = UnicornCpu::new().unwrap();
+        self.prepare(UnicornCpu::new().unwrap())
+    }
+
+    fn prepare(&self, mut cpu: UnicornCpu) -> UnicornCpu {
         cpu.map_region(BASE, 4096, Prot::READ | Prot::EXEC).unwrap();
         cpu.map_region(DATA, 4096, Prot::READ | Prot::WRITE)
             .unwrap();
@@ -184,7 +187,7 @@ fn arm_and_thumb_charge_the_same_three_instruction_loop() {
     for case in workloads().iter().take(2) {
         let mut cpu = case.engine();
         assert_eq!(
-            pacing::configure(&mut cpu.uc, u32::from_le_bytes([2, 1, 0, 0])),
+            pacing::configure(&mut cpu.uc, u32::from_le_bytes([2, 1, 0, 0]).into()),
             uc_error::OK
         );
         case.run(&mut cpu, 31);
@@ -206,13 +209,42 @@ fn accelerated_operations_are_charged_once_and_stops_are_free() {
         let code: Vec<_> = words.iter().flat_map(|w: &u32| w.to_le_bytes()).collect();
         cpu.write_mem(BASE, &code).unwrap();
         assert_eq!(
-            pacing::configure(&mut cpu.uc, u32::from_le_bytes([3, 2, 7, 13])),
+            pacing::configure(&mut cpu.uc, u32::from_le_bytes([3, 2, 7, 13]).into()),
             uc_error::OK
         );
         cpu.uc
             .emu_start(BASE.into(), u64::from(BASE) + code.len() as u64, 0, 0)
             .unwrap();
         assert_eq!(entries(&cpu), 3 + 2 * words.len() as u64 + extra);
+    }
+}
+
+#[test]
+fn gizmondo_arm_and_thumb_charge_half_cycle_units() {
+    for case in workloads().iter().take(2) {
+        let mut cpu = case.prepare(UnicornCpu::with_profile(ArmProfile::Gizmondo).unwrap());
+        case.run(&mut cpu, 31);
+        assert_eq!(entries(&cpu), 31 * (6 + 3 * 3));
+    }
+}
+
+#[test]
+fn gizmondo_native_vfp_charges_precision_and_operation_once() {
+    for (word, cost) in [
+        (0xee80_0a20u32, 150), // vdiv.f32
+        (0xee80_0b01, 392),    // vdiv.f64
+        (0xee30_0b01, 190),    // vadd.f64
+        (0xee20_0b01, 190),    // vmul.f64
+        (0xee30_0a20, 27),     // vadd.f32
+        (0xee00_0a10, 0),      // vmov
+    ] {
+        let mut cpu = UnicornCpu::with_profile(ArmProfile::Gizmondo).unwrap();
+        cpu.map_region(BASE, 4096, Prot::READ | Prot::EXEC).unwrap();
+        cpu.write_mem(BASE, &word.to_le_bytes()).unwrap();
+        cpu.uc
+            .emu_start(BASE.into(), u64::from(BASE + 4), 0, 0)
+            .unwrap();
+        assert_eq!(entries(&cpu), 6 + 3 + 2 * cost);
     }
 }
 

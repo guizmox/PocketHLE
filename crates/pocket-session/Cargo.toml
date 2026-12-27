@@ -14,7 +14,7 @@ unicorn = ["pocket-core/unicorn"]
 snapshots = ["unicorn"]
 
 [dependencies]
-pocket-core = { path = "../pocket-core" }
+pocket-core = { path = "../pocket-core", features = ["gpu-timing"] }
 pocket-library = { path = "../pocket-library" }
 anyhow.workspace = true
 base64 = "0.22"

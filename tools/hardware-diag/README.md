@@ -1,7 +1,6 @@
 # HARDWARE DIAG
 
-One importable diagnostic application, one native ARM executable:
-`dist/HARDWARE-DIAG.zip`. Import this ZIP into PocketHLE and launch **HARDWARE DIAG**.
+Import `dist/HARDWARE-DIAG.zip` into PocketHLE and launch **HARDWARE DIAG**.
 The menu, console, all eight hardware/API suites, OpenGL ES information and both
 CPU benchmarks, the memory benchmark and the separate OpenGLES cost benchmark are linked into the same `AUTORUN.EXE`. Choosing a menu item runs
 a function on an internal worker thread, not another executable.
@@ -11,6 +10,23 @@ isolation, suspension, exit codes, handles and reclamation. They relaunch this
 **same executable** with private diagnostic arguments. Small DLLs and data files
 remain necessary for loading, dependency, paging and invalid-image tests. No
 second executable is shipped, and no commercial assets or proprietary SDK are used.
+
+## Performance benchmark
+
+- **Gizmondo** — Extract [HARDWARE-DIAG-SD.zip](dist/HARDWARE-DIAG-SD.zip) at the root of a separate writable test card. Keep any existing `AUTORUN.EXE` safe. Launch the homebrew application, press Play and leave the console powered for about seven minutes. Send the original `GIZBENCH.TXT` from the card root, or the numbered file shown on screen. The SD build contains only this benchmark.
+- **PocketHLE** — Import [HARDWARE-DIAG.zip](dist/HARDWARE-DIAG.zip), select **Run performance benchmark** (Up from the first row), then confirm. The report goes to the emulated `Flash Disk` because the virtual game card is read-only. Record the CPU, GPU and frame limit settings alongside it.
+
+Each run creates a new file. If writing fails, photograph the summary. A partial report helps diagnose errors but cannot be used for calibration. Physical launch requires a console that accepts homebrew and remains to be verified on hardware.
+
+Both packages run the same ARM workloads. They cover arithmetic and branches, memory bandwidth and dependent reads from 1 KiB to 2 MiB, GLES throughput, presentation and three mixed scenes. Each case warms up before five samples of at least one second by the CE tick clock. QPC refines elapsed time when consistent. Transfers count payload once. Fill rates count submitted pixels (1 Kipixel = 1,024 pixels). For dependent reads, the CSV also shows nanoseconds per access. Only `present` times swaps.
+
+Compare from this directory with Python 3.10 or later.
+
+```sh
+python3 compare.py console/GIZBENCH.TXT emulator/GIZBENCH.TXT > comparison.csv
+```
+
+Positive throughput deltas mean the second run is faster. A range above 10% of the median is flagged for retesting. Use the same build and check the reported renderer. Common-Lite skips floating-point vertices. Each `CASE` stores its name, unit, work per batch, five pairs of batch counts and microseconds, then minimum, median, maximum and range in thousandths of the median. Preserve line endings for the checksum.
 
 ## Use
 
@@ -147,6 +163,8 @@ from the repository root in an isolated Python environment.
 python3 -m pip install -r tools/hardware-diag/tests/requirements.txt
 python3 tools/hardware-diag/run.py --only smoke
 ```
+
+Run `python3 tools/hardware-diag/tests/test_profile.py` for SD startup and report validation.
 
 The five scripts exercise the actual ARM image using controlled API and clock
 responses. They cover the application, CPU probes, OpenGLES cost probes, memory
@@ -291,10 +309,8 @@ Touch the lower left/right corners to change pages, or the lower center to open
 the log. In the menu, B/Tab recalls the selected benchmark's last result.
 Missing/truncated reports and failed cases show FAIL, never a successful score.
 
-GitHub Actions publishes `HARDWARE-DIAG` from its independent HARDWARE DIAG job;
-the archive contains one integrated ARM executable. This job also verifies the
-archive, ARM benchmark/report wiring, and score-page navigation. Re-import the
-new diagnostic ZIP to update the executable inside PocketHLE.
+GitHub Actions publishes `HARDWARE-DIAG` and `HARDWARE-DIAG-SD` separately.
+Re-import the diagnostic ZIP to update the executable inside PocketHLE.
 
 ## GLBenchmark-style CPU series
 

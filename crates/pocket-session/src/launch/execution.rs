@@ -33,11 +33,13 @@ impl NativeLaunch<'_> {
             && self.is_cab();
         let history = watch.then(|| Capture::start(STARTUP_DIAGNOSTIC_WINDOW));
         let started = Instant::now();
-        let result = match entry {
-            EntryPoint::Fresh => emu.run_with_hook(hook),
-            #[cfg(feature = "snapshots")]
-            EntryPoint::Restored(saved) => emu.run_restored(saved, hook),
-        };
+        let profile = super::gpu_timing(self.game, self.config, self.gizmondo);
+        let (result, _) =
+            pocket_core::winceapi::gles::timing::with_profile(profile, || match entry {
+                EntryPoint::Fresh => emu.run_with_hook(hook),
+                #[cfg(feature = "snapshots")]
+                EntryPoint::Restored(saved) => emu.run_restored(saved, hook),
+            });
         RunReport {
             elapsed: started.elapsed(),
             history: history.map(Capture::finish),

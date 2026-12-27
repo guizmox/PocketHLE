@@ -90,7 +90,7 @@ __attribute__((noinline)) static U32 cpu_case_block(U32 mode) {
         case 0: value = a * 1664525u + 1013904223u; break;
         /* The ARM __rt_*div ABI returns quotient in r0, remainder in r1.
            A two-word return captures BOTH; divisor is the FIRST argument. */
-        case 1: value = ((U64 (*)(U32, U32))__rt_udiv)(d, a); break;
+        case 1: value = divide_with_remainder(d, a); break;
         case 2: value = __rt_sdiv((j & 1) ? 0u - d : d, a); break;
         case 3: value = ((b << 7) ^ (b >> 13)) + e; break;
         case 4: value = __ll_mul(b, e); break;
@@ -114,6 +114,26 @@ __attribute__((noinline)) static U32 cpu_case_block(U32 mode) {
     return h;
 }
 
+#ifdef PROFILE_CPU
+#include "profile.h"
+static U32 checked_block(U32 id) {
+    return cpu_case_block(id) == cpu_expected[id];
+}
+
+#ifdef FLOATING
+void profile_floating(void)
+#else
+void profile_integer(void)
+#endif
+{
+    for (U32 i = 0; i < CPU_CASE_COUNT; ++i)
+        measure(
+#ifndef FLOATING
+            i == 4 ? "u64_multiply_arm" :
+#endif
+            cpu_case_names[i], "iter/s", CPU_CASE_ITERATIONS, checked_block, i);
+}
+#else
 static U32 cpu_cases(void) {
     U32 c, pass, start, elapsed, blocks, value, rates[3], tmp, failed = 0;
     line("--- Additional CPU cost probes v2 ---");
@@ -180,3 +200,4 @@ static U32 cpu_cases(void) {
     line(failed ? "CPU_COST_PROBES_RESULT FAIL" : "CPU_COST_PROBES_RESULT PASS");
     return failed;
 }
+#endif

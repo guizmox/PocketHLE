@@ -59,9 +59,13 @@ def imports(names):
   data[0x400+i*4:0x404+i*4]=U32(rva+cursor);data[0x100+i*4:0x104+i*4]=U32(rva+cursor)
   cursor=align(cursor+len(raw),2)
  return bytes(data)
-def pe(path,base,entry,sections,directories,dll=False):
+def pe(path,base,entry,sections,directories,dll=False,*,ce420=False):
  headers=bytearray(0x400);headers[:2]=b'MZ';headers[0x3c:0x40]=U32(0x80);headers[0x80:0x84]=b'PE\0\0'
  headers[0x84:0x98]=struct.pack('<HHIIIHH',0x1c0,len(sections),0,0,0,224,0x102|(0x2000 if dll else 0))
+ if ce420:
+  struct.pack_into('<H',headers,0x84,0x1c2)
+  struct.pack_into('<H',headers,0x96,0x10f)
+  struct.pack_into('<HH',headers,0x98+48,4,20)
  opt=0x98;headers[opt:opt+2]=U16(0x10b)
  size_image=align(max(rva+size for _,rva,size,_,_ in sections),4096)
  for off,val in [(16,entry),(20,0x1000),(28,base),(32,4096),(36,512),(56,size_image),(60,len(headers)),(72,0x10000),(76,4096),(80,0x10000),(84,4096),(92,16)]:headers[opt+off:opt+off+4]=U32(val)

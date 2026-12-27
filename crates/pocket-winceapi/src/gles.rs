@@ -4,6 +4,8 @@
 //! in [`register`] by iterating the ordinal tables, mirroring what
 //! [`super::WinCeDispatcher::new`] does for `coredll.dll`.
 
+#[cfg(feature = "experimental-gpu-timing")]
+pub use pocket_gles::context::timing;
 mod color_capture;
 mod egl_config;
 mod snapshot;
@@ -1604,6 +1606,8 @@ fn load_texels(
     for y in 0..height as usize {
         tight.extend_from_slice(&bytes[y * stride..y * stride + row]);
     }
+    #[cfg(feature = "experimental-gpu-timing")]
+    timing::upload(tight.len());
     Ok(Some(tight))
 }
 
@@ -1941,6 +1945,10 @@ fn gl_read_pixels(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_VALUE));
         return Ok(VOID);
     }
+    #[cfg(feature = "experimental-gpu-timing")]
+    if let Some(outcome) = wait_for_gpu(ctx)? {
+        return Ok(outcome);
+    }
     let alignment = PACK_ALIGNMENT.with(Cell::get);
     let stride = (w as usize * bytes_per_pixel).div_ceil(alignment) * alignment;
     let buf = with_read_ctx(|c| {
@@ -2026,8 +2034,20 @@ fn gl_pixel_store(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
     Ok(VOID)
 }
 
+#[cfg(feature = "experimental-gpu-timing")]
+fn wait_for_gpu(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
+    match timing::deadline() {
+        Some(end) => crate::coredll::wait_display_until(ctx, end),
+        None => Ok(None),
+    }
+}
+
 /// GL completion is independent of EGL presentation and framebuffer readback.
 fn gl_finish(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    #[cfg(feature = "experimental-gpu-timing")]
+    if let Some(outcome) = wait_for_gpu(_ctx)? {
+        return Ok(outcome);
+    }
     with_ctx(|c| c.finish());
     Ok(VOID)
 }
@@ -3081,6 +3101,10 @@ pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     if !valid {
         set_egl_error(pocket_gles::EGL_BAD_SURFACE);
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
+    }
+    #[cfg(feature = "experimental-gpu-timing")]
+    if let Some(outcome) = wait_for_gpu(ctx)? {
+        return Ok(outcome);
     }
     let draw = surface;
     if !SURFACES.with(|s| s.borrow().images[&draw].window.is_some()) {
@@ -4809,6 +4833,57 @@ mod tests {
             assert_eq!(with_ctx(|c| c.textures[&0].revision), revision);
             assert_eq!(with_ctx(|c| c.textures[&0].rgba.clone()), rgba);
         }
+    }
+
+    #[cfg(feature = "experimental-gpu-timing")]
+    #[test]
+    fn upload_timing_excludes_null_storage_invalid_calls_and_row_padding() {
+        use pocket_gles::*;
+        let _g = guard();
+        reset_for_test(16, 16);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        let mut image = [
+            GL_TEXTURE_2D,
+            0,
+            GL_RGB,
+            1,
+            2,
+            0,
+            GL_RGB,
+            GL_UNSIGNED_BYTE,
+            0,
+        ];
+        let (_, work) = timing::with_profile(Some(timing::Profile::GoForce4500), || {
+            call(&mut cpu, &mut kernel, gl_tex_image_2d, &image);
+            image[8] = SCRATCH;
+            image[5] = 1;
+            call(&mut cpu, &mut kernel, gl_tex_image_2d, &image);
+            assert_eq!(
+                call(&mut cpu, &mut kernel, gl_get_error, &[]),
+                GL_INVALID_VALUE
+            );
+            assert!(timing::deadline().is_none());
+            image[5] = 0;
+            call(&mut cpu, &mut kernel, gl_tex_image_2d, &image);
+            let patch = [
+                GL_TEXTURE_2D,
+                0,
+                0,
+                0,
+                1,
+                2,
+                GL_RGB,
+                GL_UNSIGNED_BYTE,
+                SCRATCH,
+            ];
+            call(&mut cpu, &mut kernel, gl_tex_sub_image_2d, &patch);
+            assert_eq!(call(&mut cpu, &mut kernel, gl_get_error, &[]), GL_NO_ERROR);
+        });
+        assert_eq!(
+            work.busy,
+            2 * std::time::Duration::from_secs_f64(6. / (4888. * 1024.))
+        );
     }
 
     #[test]

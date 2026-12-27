@@ -105,6 +105,7 @@ class FrontendParity(unittest.TestCase):
             ("sa1110", "StrongARM SA-1110 (206 MHz)"),
             ("s3c2440", "Samsung S3C2440 (400 MHz)"),
             ("pxa255", "Intel PXA255 (400 MHz)"),
+            ("pxa270_520", "Intel PXA270 (520 MHz, XDA Flame)"),
             ("pxa270", "Intel PXA270 (624 MHz)"),
         ]
         for key, label in profiles:
@@ -113,6 +114,9 @@ class FrontendParity(unittest.TestCase):
         for source in (android, self.desktop):
             self.assertIn("Gizmondo Real Hardware Speed Emulation", source)
             self.assertIn("gizmondo_real_speed", source)
+            self.assertIn("400 MHz S3C2440 CPU and GoForce 4500 GPU", source)
+            self.assertIn("pocketpc_gpu_timing", source)
+            self.assertIn("Emulate original GPU speed", source)
 
     def test_device_and_graphics(self):
         jni = read(ROOT / "frontends/pocket-android-jni/src/lib.rs")

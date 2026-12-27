@@ -10945,7 +10945,19 @@ static bool decode_vfp_with_cost(DisasContext *s, uint32_t insn)
 #ifndef TARGET_AARCH64
     // VFP data processing (CDP), excluding register and memory transfers.
     if ((insn & 0x0f000010) == 0x0e000000) {
-        s->base.arm_work += s->uc->arm_weights >> 24;
+        uint64_t weights = s->uc->arm_weights;
+        unsigned cost = (weights >> 24) & 255;
+        if (weights >> 32) {
+            // Scalar VFP opcode excludes the D register extension (bit 22).
+            unsigned op = (insn >> 20) & 0xb;
+            bool fp64 = insn & (1u << 8);
+            if (op == 8) { // VDIV
+                cost = (weights >> (fp64 ? 52 : 32)) & 1023;
+            } else if (fp64 && (op == 2 || op == 3)) { // VMUL, VNMUL, VADD, VSUB
+                cost = (weights >> 42) & 1023;
+            }
+        }
+        s->base.arm_work += cost;
     }
 #endif
     return true;

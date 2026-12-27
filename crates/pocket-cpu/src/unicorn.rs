@@ -787,7 +787,7 @@ impl Cpu for UnicornCpu {
         }
         let operation = Rc::new(Cell::new(operation));
         let selected = operation.clone();
-        let calls = self.pacer.as_ref().map(|p| p.transcendental_calls.clone());
+        let math = self.pacer.as_ref().map(|p| p.math.clone());
         let error = self.inline_error.clone();
         let stop = self.stop_requested.clone();
         let callback = move |uc: &mut Unicorn<'_, ()>, address: u64, _size: u32| {
@@ -798,11 +798,8 @@ impl Cpu for UnicornCpu {
                     Some(format!("inline arithmetic at 0x{address:08x}: {failure:?}"));
                 *stop.borrow_mut() = true;
                 let _ = uc.emu_stop();
-            } else if let Some(count) = &calls {
-                use crate::arithmetic64::Arithmetic64::{DoubleCosine, DoubleSine};
-                if matches!(selected.get(), DoubleSine | DoubleCosine) {
-                    count.set(count.get() + 1);
-                }
+            } else if let Some(meter) = &math {
+                meter.inline(selected.get());
             }
         };
         let id = self
@@ -1446,10 +1443,9 @@ impl Cpu for UnicornCpu {
         }
     }
 
-    fn account_transcendental(&mut self) {
+    fn account_math(&mut self, operation: crate::RuntimeMath) {
         if let Some(pacer) = &self.pacer {
-            let count = &pacer.transcendental_calls;
-            count.set(count.get() + 1);
+            pacer.math.charge(operation);
         }
     }
 

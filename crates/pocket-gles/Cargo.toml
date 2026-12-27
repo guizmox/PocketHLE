@@ -8,6 +8,9 @@ repository.workspace = true
 authors.workspace = true
 description = "Clean-room OpenGL ES 1.x / EGL 1.0 implementation for PocketHLE."
 
+[features]
+experimental-gpu-timing = []
+
 [dependencies]
 crc32fast = "1"
 log.workspace = true

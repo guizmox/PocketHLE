@@ -27,7 +27,7 @@ R = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
 
 
 class Guest:
-    def __init__(self, path):
+    def __init__(self, path, ordinals=None):
         self.u = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.pe = pefile.PE(str(path))
         self.files = {}
@@ -55,7 +55,7 @@ class Guest:
         for d in self.pe.DIRECTORY_ENTRY_IMPORT:
             for i in d.imports:
                 a = 0x70000000 + len(self.apis) * 32
-                self.apis[a] = i.name.decode()
+                self.apis[a] = i.name.decode() if i.name else ordinals[str(i.ordinal)]
                 self.u.mem_write(i.address, struct.pack("<I", a))
                 self.u.mem_write(a, b"\x1e\xff\x2f\xe1")
         self.u.hook_add(UC_HOOK_CODE, self.hook, begin=0x70000000, end=0x7000FFFF)

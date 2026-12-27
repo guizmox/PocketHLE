@@ -20,6 +20,7 @@ unicorn = ["pocket-cpu/unicorn", "dep:pocket-host-fs", "dep:serde", "dep:serde_b
 # loads cpal/oboe-sys lazily) get the silent in-memory stub.
 audio-cpal = ["pocket-kernel/audio-cpal", "pocket-winceapi/audio-cpal"]
 
+gpu-timing = ["pocket-winceapi/experimental-gpu-timing"]
 video-static = ["pocket-winceapi/video-static"]
 
 [dependencies]

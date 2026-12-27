@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Build HARDWARE DIAG and its private regression fixtures (Clang/LLD, no SDK)."""
 import argparse
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -10,7 +12,7 @@ import sys
 import tempfile
 import zipfile
 
-from verify import CARD, verify
+from verify import CARD, verify, verify_sd
 
 ROOT = Path(__file__).resolve().parent
 SUITES = {'ram': 'GZRT999999', 'vfs': 'GZVT999998', 'timing': 'GZTT999995',
@@ -21,6 +23,12 @@ b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 SIG = dict(b.SIGNATURES)
 SIG.update({
+    'QueryPerformanceCounter': ('unsigned int', 'unsigned long long*'),
+    'QueryPerformanceFrequency': ('unsigned int', 'unsigned long long*'),
+    'GetVersionExW': ('unsigned int', 'void*'),
+    'GetSystemInfo': ('void', 'void*'),
+    'GetModuleHandleW': ('unsigned int', 'const unsigned short*'),
+    'ExtTextOutW': ('unsigned int', 'unsigned int,int,int,unsigned int,void*,const unsigned short*,unsigned int,void*'),
     'RegisterClassW': ('unsigned int', 'void*'),
     'CreateWindowExW': ('unsigned int', 'unsigned int,const unsigned short*,const unsigned short*,unsigned int,int,int,int,int,unsigned int,unsigned int,unsigned int,void*'),
     'DefWindowProcW': ('unsigned int', 'unsigned int,unsigned int,unsigned int,unsigned int'),
@@ -73,10 +81,24 @@ WINDOW = ['RegisterClassW', 'CreateWindowExW', 'DefWindowProcW', 'ShowWindow',
           'TranslateMessage', 'DispatchMessageW']
 
 
-def compile_integrated(args, card):
+PROFILE = dict(profile='profile.c', profile_memory='profile_memory.c',
+               profile_gpu='profile_gpu.c', profile_integer='benchmark.c',
+               profile_floating='benchmark.c')
+SD_APIS = """CreateMutexW RegisterWindowMessageW CreateEventW EventModify
+QueryPerformanceCounter QueryPerformanceFrequency GetLastError GetTickCount Sleep GetSystemInfo GetVersionExW GlobalMemoryStatus
+GetModuleHandleW RegisterClassW CreateWindowExW ShowWindow SetFocus DestroyWindow
+DefWindowProcW PostQuitMessage PeekMessageW DispatchMessageW ValidateRect GetDC ReleaseDC
+SelectObject GetStockObject PatBlt SetBkMode SetTextColor ExtTextOutW
+CreateFileW WriteFile CloseHandle VirtualAlloc VirtualFree memcpy memset
+LoadLibraryW GetProcAddressA FreeLibrary __rt_udiv __rt_sdiv __rt_udiv64by64
+__rt_sdiv64by64 __adds __subs __muls __divs __lts __nes __itos __stoi __stod __dtos
+__addd __muld __divd sqrt sqrtf""".split()
+
+
+def compile_integrated(args, card, *, sd=False):
     """Link all ordinary suites and process-test roles into ONE ARM image."""
     import struct
-    work = args.work / 'integrated'
+    work = args.work / ('console' if sd else 'integrated')
     work.mkdir(parents=True, exist_ok=True)
     modules = {}
     for suite in SUITES:
@@ -102,8 +124,13 @@ def compile_integrated(args, card):
     for module in modules.values():
         signatures.update(getattr(module, 'SIG', {}))
         signatures.update(getattr(module, 'ADDITIONAL', {}))
+    if sd:
+        signatures['EventModify'] = ('unsigned int', 'unsigned int,unsigned int')
+        table = ROOT.parents[1] / 'crates/pocket-winceapi/data/coredll-ordinals.json'
+        ordinals = {v: int(k) for k, v in json.loads(table.read_text())['ordinals'].items() if k.isdigit()}
+        dlls = {'coredll.dll': SD_APIS}
     # One PE import table, at a fixed address outside the linked code/data.
-    import_rva = 0xf0000
+    import_rva = 0xc0000 if sd else 0x180000
     data = bytearray(0x4000)
     cursor, iat, ilt, dllname = 0x2000, 0x200, 0x1000, 0x80
     addresses = {}
@@ -114,6 +141,13 @@ def compile_integrated(args, card):
         dllname += len(raw)
         for api in names:
             if api not in signatures: raise ValueError('No signature: ' + api)
+            if sd:
+                ptr = b.U32(0x80000000 | ordinals[api])
+                data[iat:iat+4] = data[ilt:ilt+4] = ptr
+                addresses[api] = 0x10000 + import_rva + iat
+                iat += 4
+                ilt += 4
+                continue
             raw = b.U16(0) + api.encode() + b'\0'
             data[cursor:cursor+len(raw)] = raw
             data[iat:iat+4] = b.U32(import_rva+cursor)
@@ -128,6 +162,8 @@ def compile_integrated(args, card):
         ret, params = signatures[api]
         macro_name = {'memcpy': 'WinCeMemcpy', 'memset': 'WinCeMemset'}.get(api, api)
         header += f'#define {macro_name} (*({ret} (**)({params}))0x{address:08x}u)\n'
+        if api == '__rt_udiv':
+            header += f'#define divide_with_remainder (*(unsigned long long (**)({params}))0x{address:08x}u)\n'
     (work / 'imports.h').write_text(header + '\n#endif\n')
     files = {'launcher': ROOT/'src/hardware_diag.c', 'integrated': ROOT/'src/integrated.c',
              'gles': ROOT/'src/gles_info.c', 'integer': ROOT/'src/benchmark.c',
@@ -138,11 +174,24 @@ def compile_integrated(args, card):
              'vfsworker': ROOT/'suites/vfs/src/vfstest.c'}
     for suite in SUITES:
         files[suite] = ROOT/'suites'/suite/'src'/({'ram':'ramtest','vfs':'vfstest','timing':'timetest','camera':'camtest','gps':'gpstest','network':'nettest','vibration':'vibtest','bluetooth':'bttest'}[suite]+'.c')
+    if sd:
+        files = {'startup': ROOT/'src/sd_start.c'}
+    files.update({k: ROOT/'src'/v for k, v in PROFILE.items()})
+    sources = sorted(set(PROFILE.values()) | {'cpu_benchmark_cases.h','gles_workloads.h','profile.h'})
+    revision = hashlib.sha256(b''.join((ROOT/'src'/f).read_bytes() for f in sources)).hexdigest()[:16]
     objects = []
     for name, source in files.items():
         obj = work / (name + '.o')
         defines = ['-DHARDWARE_DIAG', '-DHARDWARE_DIAG_MONOLITHIC']
-        if name not in ('launcher', 'integrated'):
+        if name in PROFILE or name == 'startup':
+            defines = ['-Wall', '-Wextra', '-Werror', f'-DPROFILE_BUILD="{revision}"']
+            if sd:
+                defines.append('-DPROFILE_SD')
+            if name in ('profile_integer','profile_floating'):
+                defines.append('-DPROFILE_CPU')
+            if name == 'profile_floating':
+                defines.append('-DFLOATING')
+        elif name not in ('launcher', 'integrated'):
             defines += ['-Dentry=diag_'+name+'_entry', '-include', str(ROOT/'src/diag_client.h'),
                         '-include', str(ROOT/'src/monolithic.h')]
             for helper in ('__aeabi_memclr', '__aeabi_memclr4', '__aeabi_memclr8', 'memcpy', 'memset'):
@@ -158,9 +207,10 @@ def compile_integrated(args, card):
                         '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-O1',
                         '-I', str(work), *defines, '-c', str(source), '-o', str(obj)], check=True)
         objects.append(obj)
+    reset_suites = [] if sd else list(SUITES) + ['gles','integer','floating','glesbench','memory']
     # Per-suite zero-initialized globals are isolated and reset on each run.
     # Do not silently discard future nonzero mutable initializers.
-    for name in list(SUITES) + ['gles','integer','floating','glesbench','memory']:
+    for name in reset_suites:
         blob = (work/(name+'.o')).read_bytes()
         shoff = struct.unpack_from('<I',blob,32)[0]
         shsize, shnum, shstr = struct.unpack_from('<HHH',blob,46)
@@ -171,7 +221,7 @@ def compile_integrated(args, card):
             if label.startswith(b'.data') and section[5]:
                 raise ValueError(name+': initialized writable globals need an explicit reset policy')
     script = 'ENTRY(entry)\nSECTIONS { . = 0x11000; .image : { __image_start = .; *(.text.entry) *(.text*) *(.rodata*) *(.data*)\n'
-    for name in list(SUITES) + ['gles','integer','floating','glesbench','memory']:
+    for name in reset_suites:
         script += f'. = ALIGN(4); diag_{name}_bss_start = .; "{(work/(name+".o")).as_posix()}"(.bss* COMMON) diag_{name}_bss_end = .;\n'
     script += '*((.bss*)) *(COMMON) __image_end = .; } /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) *(.note*) } }\n'
     # LLD's input section syntax, without a nested wildcard group.
@@ -182,13 +232,23 @@ def compile_integrated(args, card):
     subprocess.run([*common, '--oformat=binary', '-o', str(work/'image.bin')], check=True)
     code = (work/'image.bin').read_bytes(); syms = b.symbols(work/'image.elf')
     if len(code) >= import_rva-0x1000: raise ValueError('Integrated image overlaps imports')
+    if sd:
+        # CE 4.20 interworking image, with an ARM startup record.
+        pdata = b.U32(syms['entry']) + b.U32(0x40000100)
+        b.pe(card/'AUTORUN.EXE', 0x10000, syms['entry']-0x10000,
+             [('.image',0x1000,b.align(len(code),4096),code,0xe0000060),
+              ('.idata',import_rva,len(data),bytes(data),0xc0000040),
+              ('.pdata',import_rva+len(data),8,pdata,0x40000040)],
+             {1:(import_rva,40),12:(import_rva+0x200,iat-0x200),
+              3:(import_rva+len(data),8)}, ce420=True)
+        return
     b.pe(card/'AUTORUN.EXE', 0x10000, syms['entry']-0x10000,
          [('.image',0x1000,b.align(len(code),4096),code,0xe0000060),
           ('.idata',import_rva,len(data),bytes(data),0xc0000040)],
          {1:(import_rva,20*(len(dlls)+1)),12:(import_rva+0x200,iat-0x200)})
 
 
-def publish_card(card, out):
+def publish_card(card, out, *, sd=False):
     """Keep the previous archive if validation fails or only timestamps changed."""
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
@@ -196,14 +256,15 @@ def publish_card(card, out):
         with zipfile.ZipFile(staged, 'w') as archive:
             for file in sorted(card.rglob('*')):
                 if file.is_file():
-                    entry = zipfile.ZipInfo(file.relative_to(card.parent).as_posix())
+                    entry = zipfile.ZipInfo(file.relative_to(card if sd else card.parent).as_posix())
                     entry.create_system = 3
                     entry.external_attr = 0o100644 << 16
                     archive.writestr(entry, file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
-        contents = verify(staged)
+        validate = verify_sd if sd else verify
+        contents = validate(staged)
         if out.is_file():
             try:
-                if verify(out) == contents:
+                if validate(out) == contents:
                     return
             except (ValueError, zipfile.BadZipFile):
                 pass  # Replace a damaged old archive with the validated build.
@@ -239,6 +300,10 @@ def main():
     out = ROOT / 'dist' / 'HARDWARE-DIAG.zip'
     publish_card(card, out)
     print(out)
+    sd = args.work/'sd'
+    sd.mkdir(exist_ok=True)
+    compile_integrated(args, sd, sd=True)
+    publish_card(sd, out.with_name('HARDWARE-DIAG-SD.zip'), sd=True)
 
 
 if __name__ == '__main__':

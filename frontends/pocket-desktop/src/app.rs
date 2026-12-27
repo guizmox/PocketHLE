@@ -2201,18 +2201,19 @@ impl PocketLauncher {
         crate::controller_ui::checkbox(ui, &mut draft.camera_enabled, "Camera hardware (CAM1)")
             .on_hover_text("Allow games to use the first Windows webcam. Takes effect on the next launch.");
         crate::controller_ui::checkbox(ui, &mut draft.gizmondo_real_speed, "Gizmondo Real Hardware Speed Emulation");
-        ui.add(egui::Label::new("Approximate the original 400 MHz Gizmondo CPU speed on next launch. GPU speed is unchanged.").wrap(true));
+        ui.add(egui::Label::new("Approximate the 400 MHz S3C2440 CPU and GoForce 4500 GPU speeds on next launch.").wrap(true));
         } else if pocketpc {
         egui::Grid::new("pocketpc_options_grid").num_columns(2).show(ui, |ui| {
                 ui.label("PocketPC");
                 ui.label("Global device profile (all PocketPC games)");
                 ui.end_row();
                 ui.label("Processor profile");
-                const PROFILES: [(&str, &str); 5] = [
+                const PROFILES: [(&str, &str); 6] = [
                     ("arm", "Unicorn ARM CPU"),
                     ("sa1110", "StrongARM SA-1110 (206 MHz)"),
                     ("s3c2440", "Samsung S3C2440 (400 MHz)"),
                     ("pxa255", "Intel PXA255 (400 MHz)"),
+                    ("pxa270_520", "Intel PXA270 (520 MHz, XDA Flame)"),
                     ("pxa270", "Intel PXA270 (624 MHz)"),
                 ];
                 let selected = PROFILES.iter()
@@ -2228,6 +2229,12 @@ impl PocketLauncher {
                 ui.end_row();
                 ui.label("");
                 ui.add(egui::Label::new("Unicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed on next launch. MIPS games are unaffected.").wrap(true));
+                ui.end_row();
+                ui.label("");
+                crate::controller_ui::checkbox(ui, &mut draft.pocketpc_gpu_timing, "Emulate original GPU speed");
+                ui.end_row();
+                ui.label("");
+                ui.add(egui::Label::new("Approximate Intel 2700G or GoForce 5500 speed from the game’s GLES 1.x profile on next launch. Generic profiles are unaffected.").wrap(true));
                 ui.end_row();
                 ui.label("Tilt input (accelerometer)");
                 crate::controller_ui::ComboBox::from_id_source("pocketpc_tilt_input")

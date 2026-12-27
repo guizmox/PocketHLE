@@ -116,6 +116,7 @@ class SettingsActivity : HostKeyActivity() {
                     "sa1110" to "StrongARM SA-1110 (206 MHz)",
                     "s3c2440" to "Samsung S3C2440 (400 MHz)",
                     "pxa255" to "Intel PXA255 (400 MHz)",
+                    "pxa270_520" to "Intel PXA270 (520 MHz, XDA Flame)",
                     "pxa270" to "Intel PXA270 (624 MHz)",
                 )
                 entries = profiles.values.toTypedArray()
@@ -127,6 +128,17 @@ class SettingsActivity : HostKeyActivity() {
                 }
                 setOnPreferenceChangeListener { _, id ->
                     current = current.copy(pocketpcProcessor = id as String)
+                    writeConfig()
+                }
+            })
+            pocketpc.addPreference(SwitchPreferenceCompat(requireContext()).apply {
+                key = "pocketpc_gpu_timing"
+                title = "Emulate original GPU speed"
+                summary = "Approximate Intel 2700G or GoForce 5500 speed from the game’s GLES 1.x profile on next launch. Generic profiles are unaffected."
+                isPersistent = false
+                isChecked = current.pocketpcGpuTiming
+                setOnPreferenceChangeListener { _, enabled ->
+                    current = current.copy(pocketpcGpuTiming = enabled as Boolean)
                     writeConfig()
                 }
             })
@@ -239,7 +251,7 @@ class SettingsActivity : HostKeyActivity() {
             giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key = "gizmondo_real_speed"
                 title = "Gizmondo Real Hardware Speed Emulation"
-                summary = "Approximate the original 400 MHz Gizmondo CPU speed on next launch. GPU speed is unchanged."
+                summary = "Approximate the 400 MHz S3C2440 CPU and GoForce 4500 GPU speeds on next launch."
                 isPersistent = false
                 isChecked = current.gizmondoRealSpeed
                 setOnPreferenceChangeListener { _, enabled ->

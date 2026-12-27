@@ -312,6 +312,7 @@ data class LauncherConfig(
     val pocketpcTiltInput: TiltInput = TiltInput.ACCELEROMETER,
     val gizmondoControlsSize: String = "normal",
     val pocketpcProcessor: String = "arm",
+    val pocketpcGpuTiming: Boolean = false,
     val gizmondoRealSpeed: Boolean = false,
     val gizmondoMaximizeScreen: Boolean = false,
     /**
@@ -390,6 +391,7 @@ data class LauncherConfig(
         put("pocketpc_tilt_input", pocketpcTiltInput.id)
         put("android_gizmondo_controls_size", gizmondoControlsSize)
         put("pocketpc_processor", pocketpcProcessor)
+        put("pocketpc_gpu_timing", pocketpcGpuTiming)
         put("gizmondo_real_speed", gizmondoRealSpeed)
         put("android_gizmondo_maximize_screen", gizmondoMaximizeScreen)
         if (keybindingsJson != null) {
@@ -443,6 +445,7 @@ data class LauncherConfig(
             colorsTerminalId = obj.optString("colors_terminal_id", ""),
             colorsLanguage = obj.optString("colors_language", "english").takeIf { it in listOf("english", "french", "german", "italian", "spanish") } ?: "english",
             pocketpcProcessor = obj.optString("pocketpc_processor", "arm"),
+            pocketpcGpuTiming = obj.optBoolean("pocketpc_gpu_timing", false),
             gizmondoRealSpeed = obj.optBoolean("gizmondo_real_speed", false),
             gizmondoMaximizeScreen = obj.optBoolean("android_gizmondo_maximize_screen", false),
             gizmondoControlsSize = obj.optString("android_gizmondo_controls_size", "normal").takeIf { it == "normal" || it == "big" } ?: "normal",

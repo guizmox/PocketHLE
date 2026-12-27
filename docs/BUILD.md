@@ -376,7 +376,7 @@ device permissions or actual gameplay.
 
 ### Hardware diagnostic checks
 
-The HARDWARE DIAG job builds the guest fixtures, publishes the downloadable ZIP,
+The HARDWARE DIAG job builds the guest fixtures, publishes the PocketHLE and [SD benchmark](../tools/hardware-diag/README.md#performance-benchmark) ZIPs,
 runs both `pocket-core` integration suites, and checks the vendored Unicorn
 memory layout, allocator, hooks and translation blocks. Reproduce these checks
 on Linux with Clang, LLD, CMake, libclang, a C compiler and Rust 1.90.0:

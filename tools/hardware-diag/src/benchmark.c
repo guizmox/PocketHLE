@@ -1,6 +1,12 @@
 #include "imports.h"
 typedef unsigned int U32;
 static volatile U32 result_sink;
+#ifdef PROFILE_CPU
+/* CE 4.2 has no portable __ll_mul export. Both packages use ARM long multiply. */
+#undef __ll_mul
+#define __ll_mul(a, b) ((a) * (b))
+#include "cpu_benchmark_cases.h"
+#else
 static U32 out;
 void __aeabi_memclr4(void*p,U32 n){volatile unsigned char*b=p;while(n--)*b++=0;}
 static U32 len(const char*s){U32 n=0;while(s[n])n++;return n;}
@@ -50,3 +56,4 @@ __attribute__((section(".text.entry"))) U32 entry(void){U32 pass,blocks,start,el
  failed |= cpu_cases();
  line(failed?"BENCHMARK_RESULT FAIL":"BENCHMARK_RESULT PASS");line("PASS verifies computation; elapsed_ms/work_iterations measures performance.");CloseHandle(out);return failed?1:0;
 }
+#endif

@@ -29,7 +29,7 @@ IMAGES = {f"{CARD}/AUTORUN.EXE", *(f"{CARD}/ram/{dll}.dll" for dll in DLLS)}
 EXPECTED = IMAGES.union(DATA)
 
 
-def check_image(name, image):
+def check_image(name, image, *, sd=False):
     if len(image) < 64 or image[:2] != b"MZ":
         raise ValueError(f"Missing DOS header: {name}")
     offset = struct.unpack_from("<I", image, 60)[0]
@@ -42,10 +42,19 @@ def check_image(name, image):
         raise ValueError(f"Truncated PE optional header: {name}")
     magic = struct.unpack_from("<H", image, optional)[0]
     subsystem = struct.unpack_from("<H", image, optional + 68)[0]
-    if (machine, magic, subsystem) != (0x1C0, 0x10B, 9):
+    if (machine, magic, subsystem) != (0x1C2 if sd else 0x1C0, 0x10B, 9):
         raise ValueError(f"Expected ARM PE32 Windows CE image: {name}")
     if bool(flags & 0x2000) != name.endswith(".dll"):
         raise ValueError(f"EXE/DLL type mismatch: {name}")
+
+
+def verify_sd(path):
+    with zipfile.ZipFile(path) as archive:
+        if archive.namelist() != ['AUTORUN.EXE']:
+            raise ValueError('SD package requires exactly one root AUTORUN.EXE')
+        image = archive.read('AUTORUN.EXE')
+        check_image('AUTORUN.EXE', image, sd=True)
+        return image
 
 
 def verify(path):

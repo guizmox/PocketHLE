@@ -179,6 +179,19 @@ pub enum MemoryTransfer {
     Copy,
 }
 
+/// Software arithmetic completed by the host instead of guest instructions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeMath {
+    Transcendental,
+    SingleSquareRoot,
+    SingleDivide,
+    DoubleArithmetic,
+    DoubleDivide,
+    IntegerDivide,
+    SignedDivide64,
+    UnsignedDivide64,
+}
+
 pub trait Cpu: std::any::Any {
     /// Time still owed for completed work. Called outside the execution gate.
     fn execution_delay(&mut self) -> Result<std::time::Duration, CpuError> {
@@ -187,8 +200,7 @@ pub trait Cpu: std::any::Any {
 
     fn account_transfer(&mut self, _kind: MemoryTransfer, _bytes: u32) {}
 
-    /// One double-precision transcendental function evaluated on the host.
-    fn account_transcendental(&mut self) {}
+    fn account_math(&mut self, _operation: RuntimeMath) {}
 
     fn arch(&self) -> Arch;
 

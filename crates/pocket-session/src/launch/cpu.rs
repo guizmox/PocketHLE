@@ -3,14 +3,16 @@ use pocket_core::Emulator;
 use pocket_library::CpuBackendPref;
 
 #[cfg(feature = "unicorn")]
-fn arm_profile(processor: super::PocketPcProcessor) -> pocket_core::cpu::unicorn::ArmProfile {
+fn arm_profile(launch: &NativeLaunch<'_>) -> pocket_core::cpu::unicorn::ArmProfile {
     use super::PocketPcProcessor;
     use pocket_core::cpu::unicorn::ArmProfile;
-    match processor {
+    match launch.processor {
         PocketPcProcessor::GenericArm => ArmProfile::PocketHleCpu,
         PocketPcProcessor::Sa1110 => ArmProfile::Sa1110,
+        PocketPcProcessor::S3c2440 if launch.gizmondo => ArmProfile::Gizmondo,
         PocketPcProcessor::S3c2440 => ArmProfile::S3c2440,
         PocketPcProcessor::Pxa255 => ArmProfile::Pxa255,
+        PocketPcProcessor::Pxa270At520 => ArmProfile::Pxa270At520,
         PocketPcProcessor::Pxa270 => ArmProfile::Pxa270,
     }
 }
@@ -18,7 +20,7 @@ fn arm_profile(processor: super::PocketPcProcessor) -> pocket_core::cpu::unicorn
 #[cfg(feature = "unicorn")]
 fn unicorn(
     machine: u16,
-    processor: super::PocketPcProcessor,
+    profile: pocket_core::cpu::unicorn::ArmProfile,
     vfp: bool,
 ) -> anyhow::Result<Emulator> {
     use pocket_core::{
@@ -27,7 +29,7 @@ fn unicorn(
     };
     match machine {
         MIPS_R3000 | MIPS_R4000 => Emulator::with_unicorn_cpu_for_arch(Arch::Mips),
-        _ => Emulator::with_arm_profile(arm_profile(processor), vfp),
+        _ => Emulator::with_arm_profile(profile, vfp),
     }
 }
 
@@ -47,7 +49,7 @@ impl NativeLaunch<'_> {
             let machine = self
                 .image
                 .map_or(pocket_core::pe::machine::ARM, |pe| pe.machine);
-            unicorn(machine, self.processor, self.config.experimental_vfp)
+            unicorn(machine, arm_profile(self), self.config.experimental_vfp)
         } else {
             Err(unavailable())
         };
@@ -112,13 +114,14 @@ mod tests {
             ("s3c2440", ArmProfile::S3c2440),
             ("pxa255", ArmProfile::Pxa255),
             ("pxa270", ArmProfile::Pxa270),
+            ("pxa270_520", ArmProfile::Pxa270At520),
             ("unknown", ArmProfile::PocketHleCpu),
         ] {
             config.pocketpc_processor = id.into();
             for vfp in [false, true] {
                 config.experimental_vfp = vfp;
                 let launch = NativeLaunch::new(&game, Path::new("."), &config, None);
-                assert_eq!(arm_profile(launch.processor), expected);
+                assert_eq!(arm_profile(&launch), expected);
                 launch
                     .start_cpu(Frontend::Android, true, &mut Vec::new())
                     .unwrap();
@@ -137,10 +140,10 @@ mod tests {
             let reloaded = serde_json::from_str(&saved).unwrap();
             let profile = |platform| {
                 let game = game(platform);
-                arm_profile(NativeLaunch::new(&game, Path::new("."), &reloaded, None).processor)
+                arm_profile(&NativeLaunch::new(&game, Path::new("."), &reloaded, None))
             };
             let expected = if enabled {
-                ArmProfile::S3c2440
+                ArmProfile::Gizmondo
             } else {
                 ArmProfile::PocketHleCpu
             };

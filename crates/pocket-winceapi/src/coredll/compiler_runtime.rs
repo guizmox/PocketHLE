@@ -579,7 +579,9 @@ pub(super) fn soft_muls(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 }
 
 pub(super) fn soft_divs(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(ret_f32(read_f32(ctx, 0)? / read_f32(ctx, 1)?))
+    let result = ret_f32(read_f32(ctx, 0)? / read_f32(ctx, 1)?);
+    ctx.cpu.account_math(pocket_cpu::RuntimeMath::SingleDivide);
+    Ok(result)
 }
 
 pub(super) fn soft_negs(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -689,19 +691,30 @@ pub(super) fn soft_stod(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kernel
 }
 
 pub(super) fn soft_addd(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(ret_f64(read_f64(ctx, 0)? + read_f64(ctx, 2)?))
+    let result = ret_f64(read_f64(ctx, 0)? + read_f64(ctx, 2)?);
+    ctx.cpu
+        .account_math(pocket_cpu::RuntimeMath::DoubleArithmetic);
+    Ok(result)
 }
 
 pub(super) fn soft_subd(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(ret_f64(read_f64(ctx, 0)? - read_f64(ctx, 2)?))
+    let result = ret_f64(read_f64(ctx, 0)? - read_f64(ctx, 2)?);
+    ctx.cpu
+        .account_math(pocket_cpu::RuntimeMath::DoubleArithmetic);
+    Ok(result)
 }
 
 pub(super) fn soft_muld(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(ret_f64(read_f64(ctx, 0)? * read_f64(ctx, 2)?))
+    let result = ret_f64(read_f64(ctx, 0)? * read_f64(ctx, 2)?);
+    ctx.cpu
+        .account_math(pocket_cpu::RuntimeMath::DoubleArithmetic);
+    Ok(result)
 }
 
 pub(super) fn soft_divd(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(ret_f64(read_f64(ctx, 0)? / read_f64(ctx, 2)?))
+    let result = ret_f64(read_f64(ctx, 0)? / read_f64(ctx, 2)?);
+    ctx.cpu.account_math(pocket_cpu::RuntimeMath::DoubleDivide);
+    Ok(result)
 }
 
 pub(super) fn soft_negd(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -850,6 +863,7 @@ pub(super) fn crt_fpreset(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
 pub(super) fn rt_sdiv(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let d = ctx.arg_u32(0)? as i32;
     let n = ctx.arg_u32(1)? as i32;
+    ctx.cpu.account_math(pocket_cpu::RuntimeMath::IntegerDivide);
     if d == 0 {
         return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
     }
@@ -861,6 +875,7 @@ pub(super) fn rt_sdiv(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 pub(super) fn rt_udiv(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let d = ctx.arg_u32(0)?;
     let n = ctx.arg_u32(1)?;
+    ctx.cpu.account_math(pocket_cpu::RuntimeMath::IntegerDivide);
     if d == 0 {
         return Ok(DispatchOutcome::ReturnedR0R1(0, 0));
     }
@@ -901,6 +916,14 @@ fn divide_pair(
 ) -> Result<DispatchOutcome, KernelError> {
     let first = (u64::from(ctx.arg_u32(1)?) << 32) | u64::from(ctx.arg_u32(0)?);
     let second = (u64::from(ctx.arg_u32(3)?) << 32) | u64::from(ctx.arg_u32(2)?);
+    ctx.cpu.account_math(match operation {
+        Division::SignedQuotient | Division::SignedRemainder => {
+            pocket_cpu::RuntimeMath::SignedDivide64
+        }
+        Division::UnsignedQuotient | Division::UnsignedRemainder => {
+            pocket_cpu::RuntimeMath::UnsignedDivide64
+        }
+    });
     let value = operation.evaluate(order, first, second);
     Ok(DispatchOutcome::ReturnedR0R1(
         value as u32,

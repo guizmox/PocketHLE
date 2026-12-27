@@ -10,6 +10,8 @@
 mod es11;
 mod sharing;
 mod snapshot;
+#[cfg(feature = "experimental-gpu-timing")]
+pub mod timing;
 pub use es11::StateValue;
 pub use sharing::{ObjectReferences, SharedObjects, SharedObjectsSnapshot};
 pub use snapshot::{ContextSnapshot, SurfaceSnapshot};
@@ -3512,6 +3514,16 @@ impl Context {
                     &flat
                 };
                 let names = std::array::from_fn(|i| self.texture_units[i].bound_texture);
+                #[cfg(feature = "experimental-gpu-timing")]
+                timing::submit(self, mode, count, !sequential, |ctx, i| {
+                    let relative = if sequential {
+                        i as u32
+                    } else {
+                        u32::from(*stream.indices.get(i)?)
+                    };
+                    let index = lo.checked_add(relative)?;
+                    ctx.fetch(&mut timing::NoGuest, ctx.vertex_array, index, false)
+                });
                 let result = self.gpu.as_mut().unwrap().draw_stream_object_space(
                     &self.target,
                     &self.state,
@@ -3585,6 +3597,15 @@ impl Context {
                 }
             }
 
+            #[cfg(feature = "experimental-gpu-timing")]
+            timing::submit(self, mode, count, !sequential, |_, i| {
+                let index = if direct_indexed {
+                    usize::from(*dense.get(i)?)
+                } else {
+                    i
+                };
+                Some(verts.get(index)?.pos)
+            });
             let smooth_range = smooth.then(|| self.primitive_size_range(mode == GL_POINTS));
             if self.es11.pretransform {
                 let planes = self.clip_draw_planes();
@@ -6567,6 +6588,46 @@ mod tests {
     impl GuestMemory for NoMem {
         fn read(&mut self, _addr: u32, _len: usize, _out: &mut Vec<u8>) -> bool {
             panic!("VBO draw read guest memory");
+        }
+    }
+
+    #[cfg(feature = "experimental-gpu-timing")]
+    #[test]
+    #[ignore = "requires native GL; compare timing with software on indexed VBOs"]
+    fn timing_counts_indexed_quads_without_guest_reads() {
+        for native in [false, true] {
+            let mut c = ctx();
+            if native {
+                c.enable_gpu().unwrap();
+            }
+            let names = c.gen_buffers(2);
+            c.bind_buffer(GL_ARRAY_BUFFER, names[0]);
+            let quad = quad_floats();
+            c.buffer_data(GL_ARRAY_BUFFER, quad.len(), Some(&quad), GL_STATIC_DRAW);
+            c.vertex_array = ArrayPointer {
+                enabled: true,
+                size: 3,
+                ty: GL_FLOAT,
+                stride: 0,
+                pointer: 0,
+                buffer: names[0],
+            };
+            c.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, names[1]);
+            let indices = [0, 1, 2, 0, 2, 3];
+            c.buffer_data(
+                GL_ELEMENT_ARRAY_BUFFER,
+                indices.len(),
+                Some(&indices),
+                GL_STATIC_DRAW,
+            );
+            let (_, work) = timing::with_profile(Some(timing::Profile::Intel2700G), || {
+                c.draw_elements_from_guest(&mut NoMem, GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, 0);
+            });
+            c.sync_gpu();
+            assert_eq!(c.take_error(), GL_NO_ERROR);
+            assert_eq!(work.triangles, 2);
+            assert_eq!(work.estimated_pixels, 64 * 64);
+            assert_eq!(covered(&c), 64 * 64);
         }
     }
 

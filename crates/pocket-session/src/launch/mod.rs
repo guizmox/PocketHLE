@@ -20,6 +20,7 @@ mod tests;
 use crate::devices::{Devices, SetupError};
 use crate::input::AccelerometerKeys;
 pub use error::{Failure, Frontend, LaunchError};
+use pocket_core::winceapi::gles::timing::Profile as GpuTiming;
 use pocket_core::{
     ce_image::WindowsCeImage,
     kernel::{
@@ -30,6 +31,26 @@ use pocket_core::{
 };
 use pocket_library::{GameEntry, LauncherConfig};
 use std::path::Path;
+
+/// Resolve timing independently of CPU identity and host renderer selection.
+pub(crate) fn gpu_timing(
+    game: &GameEntry,
+    config: &LauncherConfig,
+    gizmondo: bool,
+) -> Option<GpuTiming> {
+    use pocket_library::gpu_profile::GpuCompatibilityProfile;
+    if gizmondo {
+        return config.gizmondo_real_speed.then_some(GpuTiming::GoForce4500);
+    }
+    if game.is_windows_ce() || !config.pocketpc_gpu_timing {
+        return None;
+    }
+    match game.settings.gpu_compatibility_profile {
+        GpuCompatibilityProfile::Intel2700g => Some(GpuTiming::Intel2700G),
+        GpuCompatibilityProfile::NvidiaGoforce5500 => Some(GpuTiming::GoForce5500),
+        GpuCompatibilityProfile::Generic | GpuCompatibilityProfile::Adreno200 => None,
+    }
+}
 
 /// Borrow the launcher's pinned configuration and the already decoded PE metadata.
 pub struct NativeLaunch<'a> {

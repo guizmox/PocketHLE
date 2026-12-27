@@ -18,6 +18,7 @@ default = []
 unicorn-tests = ["pocket-cpu/unicorn"]
 audio-cpal = ["pocket-kernel/audio-cpal", "dep:cpal"]
 video-static = []
+experimental-gpu-timing = ["pocket-gles/experimental-gpu-timing"]
 
 [dependencies]
 quick-xml = "0.41"

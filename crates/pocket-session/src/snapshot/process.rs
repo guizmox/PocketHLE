@@ -8,9 +8,10 @@ use std::{
 
 pub type Reply = Sender<Result<u64, String>>;
 #[derive(Clone)]
-struct CpuSettings {
+struct ExecutionSettings {
     experimental_vfp: bool,
     pocketpc_processor: String,
+    pocketpc_gpu_timing: bool,
     gizmondo_real_speed: bool,
 }
 
@@ -22,7 +23,7 @@ pub struct ProcessSnapshots {
     pub restore_group: Option<Arc<DeviceRestoreGroup>>,
     pub restore: Option<SessionSnapshot>,
     pub launch_config: Option<pocket_library::LauncherConfig>,
-    cpu_settings: Option<CpuSettings>,
+    execution_settings: Option<ExecutionSettings>,
     pub managed_restore: Option<pocket_netcf::snapshot::ManagedSnapshot>,
     pub requests: Vec<Reply>,
     pub synchronous_launch: bool,
@@ -34,25 +35,29 @@ impl ProcessSnapshots {
             .map(SessionSnapshot::program_path)
             .or_else(|| self.managed_restore.as_ref().map(|s| s.program_path()))
     }
-    /// Each process in a session must use the CPU settings selected at launch.
-    pub fn pin_cpu_settings(&mut self, config: &mut pocket_library::LauncherConfig) {
-        let cpu = self.cpu_settings.get_or_insert_with(|| CpuSettings {
-            experimental_vfp: config.experimental_vfp,
-            pocketpc_processor: config.pocketpc_processor.clone(),
-            gizmondo_real_speed: config.gizmondo_real_speed,
-        });
-        config.experimental_vfp = cpu.experimental_vfp;
+    /// Each process in a session must use the execution settings selected at launch.
+    pub fn pin_execution_settings(&mut self, config: &mut pocket_library::LauncherConfig) {
+        let settings = self
+            .execution_settings
+            .get_or_insert_with(|| ExecutionSettings {
+                experimental_vfp: config.experimental_vfp,
+                pocketpc_processor: config.pocketpc_processor.clone(),
+                pocketpc_gpu_timing: config.pocketpc_gpu_timing,
+                gizmondo_real_speed: config.gizmondo_real_speed,
+            });
+        config.experimental_vfp = settings.experimental_vfp;
         config
             .pocketpc_processor
-            .clone_from(&cpu.pocketpc_processor);
-        config.gizmondo_real_speed = cpu.gizmondo_real_speed;
+            .clone_from(&settings.pocketpc_processor);
+        config.pocketpc_gpu_timing = settings.pocketpc_gpu_timing;
+        config.gizmondo_real_speed = settings.gizmondo_real_speed;
     }
 
     pub fn child(&self) -> Self {
         let mut child = Self::default();
         child.domain = self.domain.clone();
         child.launch_config = self.launch_config.clone();
-        child.cpu_settings = self.cpu_settings.clone();
+        child.execution_settings = self.execution_settings.clone();
         child
     }
     pub fn requested(&self, pid: u32, active: bool) -> bool {
@@ -109,21 +114,23 @@ mod tests {
     use std::sync::mpsc::{channel, TryRecvError};
 
     #[test]
-    fn child_inherits_domain_and_pinned_cpu_but_not_its_parents_requests() {
+    fn child_inherits_domain_and_pinned_settings_but_not_its_parents_requests() {
         let mut parent = ProcessSnapshots::default();
         let mut config = pocket_library::LauncherConfig::default();
         config.experimental_vfp = true;
+        config.pocketpc_gpu_timing = true;
         config.gizmondo_real_speed = true;
         config.pocketpc_processor = "pxa270".into();
-        parent.pin_cpu_settings(&mut config);
+        parent.pin_execution_settings(&mut config);
         parent.register(1).unwrap();
         let (reply, rx) = channel();
         parent.requests.push(reply);
         let mut child = parent.child();
         config = Default::default();
-        child.pin_cpu_settings(&mut config);
+        child.pin_execution_settings(&mut config);
         assert!(config.experimental_vfp);
         assert!(config.gizmondo_real_speed);
+        assert!(config.pocketpc_gpu_timing);
         assert_eq!(config.pocketpc_processor, "pxa270");
         assert!(!child.requested(2, true));
         assert!(!parent.requested(1, false));

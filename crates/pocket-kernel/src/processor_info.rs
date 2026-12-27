@@ -8,10 +8,12 @@ pub enum PocketPcProcessor {
     #[default]
     GenericArm,
     S3c2440,
+    Pxa270At520,
 }
 impl PocketPcProcessor {
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
+            "pxa270_520" => Some(Self::Pxa270At520),
             "pxa270" => Some(Self::Pxa270),
             "pxa255" => Some(Self::Pxa255),
             "sa1110" => Some(Self::Sa1110),
@@ -39,7 +41,7 @@ impl PocketPcProcessor {
             ("MIPS", "MIPS", "", 0)
         } else {
             let (name, vendor) = match self {
-                Self::Pxa270 => ("PXA270", "Intel Corporation"),
+                Self::Pxa270 | Self::Pxa270At520 => ("PXA270", "Intel Corporation"),
                 Self::Pxa255 => ("PXA255", "Intel Corporation"),
                 Self::Sa1110 => ("SA-1110", "Intel Corporation"),
                 Self::S3c2440 => ("S3C2440", "Samsung Electronics"),

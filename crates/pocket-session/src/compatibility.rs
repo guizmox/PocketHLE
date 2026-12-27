@@ -72,6 +72,9 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         };
         fields.insert("Device preset".into(), preset.to_ascii_lowercase());
         fields.insert("Device platform".into(), platform.to_ascii_lowercase());
+        if crate::launch::gpu_timing(game, config, gizmondo).is_some() {
+            fields.insert("GPU timing".into(), "Enabled".into());
+        }
         if gizmondo && config.gizmondo_real_speed {
             fields.insert("Gizmondo CPU speed".into(), "S3C2440".into());
         }
@@ -192,6 +195,20 @@ mod policy_tests {
             config: Default::default(),
         }
     }
+    #[test]
+    fn snapshots_only_compare_effective_gpu_timing() {
+        use pocket_library::gpu_profile::GpuCompatibilityProfile;
+        let mut context = fixture();
+        context.game.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Generic;
+        context.config.pocketpc_gpu_timing = true;
+        assert!(!environment(&context, Engine::Arm).contains_key("GPU timing"));
+        context.game.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Intel2700g;
+        let timed = environment(&context, Engine::Arm);
+        assert!(timed.contains_key("GPU timing"));
+        context.config.pocketpc_gpu_timing = false;
+        assert!(validate(&timed, &environment(&context, Engine::Arm)).is_err());
+    }
+
     #[test]
     fn snapshots_only_compare_cpu_settings_for_the_active_platform() {
         let mut context = fixture();
