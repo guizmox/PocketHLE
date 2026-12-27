@@ -100,9 +100,19 @@ class FrontendParity(unittest.TestCase):
         ):
             self.assertIn(label, android)
             self.assertIn(label, self.desktop)
-        for option in ("pxa270", "pxa255", "sa1110", "arm"):
-            self.assertIn(f'"{option}"', android)
-            self.assertIn(f'"{option}"', self.desktop)
+        profiles = [
+            ("arm", "Unicorn ARM CPU"),
+            ("sa1110", "StrongARM SA-1110 (206 MHz)"),
+            ("s3c2440", "Samsung S3C2440 (400 MHz)"),
+            ("pxa255", "Intel PXA255 (400 MHz)"),
+            ("pxa270", "Intel PXA270 (624 MHz)"),
+        ]
+        for key, label in profiles:
+            self.assertIn(f'"{key}" to "{label}"', android)
+            self.assertIn(f'("{key}", "{label}")', self.desktop)
+        for source in (android, self.desktop):
+            self.assertIn("Gizmondo Real Hardware Speed Emulation", source)
+            self.assertIn("gizmondo_real_speed", source)
 
     def test_device_and_graphics(self):
         jni = read(ROOT / "frontends/pocket-android-jni/src/lib.rs")

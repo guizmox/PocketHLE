@@ -289,7 +289,7 @@ pub fn run<H: Host>(
     #[cfg(feature = "snapshots")]
     let (config, managed_restore) = if let Some(snapshots) = hook.checkpoints() {
         let mut config = snapshots.launch_config.clone().unwrap_or_else(load);
-        snapshots.pin_vfp_mode(&mut config);
+        snapshots.pin_cpu_settings(&mut config);
         (config, snapshots.managed_restore.is_some())
     } else {
         (load(), false)

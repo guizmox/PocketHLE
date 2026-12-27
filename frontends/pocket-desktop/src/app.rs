@@ -2200,23 +2200,34 @@ impl PocketLauncher {
         crate::controller_ui::checkbox(ui, &mut draft.bluetooth_enabled, "Bluetooth hardware (Classic / RFCOMM)");
         crate::controller_ui::checkbox(ui, &mut draft.camera_enabled, "Camera hardware (CAM1)")
             .on_hover_text("Allow games to use the first Windows webcam. Takes effect on the next launch.");
+        crate::controller_ui::checkbox(ui, &mut draft.gizmondo_real_speed, "Gizmondo Real Hardware Speed Emulation");
+        ui.add(egui::Label::new("Approximate the original 400 MHz Gizmondo CPU speed on next launch. GPU speed is unchanged.").wrap(true));
         } else if pocketpc {
         egui::Grid::new("pocketpc_options_grid").num_columns(2).show(ui, |ui| {
                 ui.label("PocketPC");
                 ui.label("Global device profile (all PocketPC games)");
                 ui.end_row();
                 ui.label("Processor profile");
+                const PROFILES: [(&str, &str); 5] = [
+                    ("arm", "Unicorn ARM CPU"),
+                    ("sa1110", "StrongARM SA-1110 (206 MHz)"),
+                    ("s3c2440", "Samsung S3C2440 (400 MHz)"),
+                    ("pxa255", "Intel PXA255 (400 MHz)"),
+                    ("pxa270", "Intel PXA270 (624 MHz)"),
+                ];
+                let selected = PROFILES.iter()
+                    .find(|(id, _)| *id == draft.pocketpc_processor)
+                    .unwrap_or(&PROFILES[0]);
                 crate::controller_ui::ComboBox::from_id_source("pocketpc_processor")
-                    .selected_text(match draft.pocketpc_processor.as_str() {
-                        "pxa255"=>"Intel PXA255", "sa1110"=>"StrongARM SA-1110", "arm"=>"Generic ARM", _=>"Intel PXA270 (Dell Axim X51v)",
-                    }).show_ui(ui, |ui| {
-                        for (id,label) in [("pxa270","Intel PXA270 (Dell Axim X51v)"),("pxa255","Intel PXA255"),("sa1110","StrongARM SA-1110"),("arm","Generic ARM")] {
-                            crate::controller_ui::selectable_value(ui,&mut draft.pocketpc_processor,id.to_owned(),label);
+                    .selected_text(selected.1)
+                    .show_ui(ui, |ui| {
+                        for (id, label) in PROFILES {
+                            crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_processor, id.to_owned(), label);
                         }
                     });
                 ui.end_row();
                 ui.label("");
-                ui.add(egui::Label::new("Identity reported to ARM PocketPC games. Applies next launch without changing CPU speed or backend. MIPS games retain MIPS identity.").wrap(true));
+                ui.add(egui::Label::new("Unicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed on next launch. MIPS games are unaffected.").wrap(true));
                 ui.end_row();
                 ui.label("Tilt input (accelerometer)");
                 crate::controller_ui::ComboBox::from_id_source("pocketpc_tilt_input")

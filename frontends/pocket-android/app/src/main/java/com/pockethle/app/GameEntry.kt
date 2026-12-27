@@ -311,6 +311,8 @@ data class LauncherConfig(
     val pocketpcTouchLayout: String = "classic",
     val pocketpcTiltInput: TiltInput = TiltInput.ACCELEROMETER,
     val gizmondoControlsSize: String = "normal",
+    val pocketpcProcessor: String = "arm",
+    val gizmondoRealSpeed: Boolean = false,
     val gizmondoMaximizeScreen: Boolean = false,
     /**
      * The keybinding list exactly as it came out of `config.json`,
@@ -387,6 +389,8 @@ data class LauncherConfig(
         put("android_pocketpc_touch_layout", pocketpcTouchLayout)
         put("pocketpc_tilt_input", pocketpcTiltInput.id)
         put("android_gizmondo_controls_size", gizmondoControlsSize)
+        put("pocketpc_processor", pocketpcProcessor)
+        put("gizmondo_real_speed", gizmondoRealSpeed)
         put("android_gizmondo_maximize_screen", gizmondoMaximizeScreen)
         if (keybindingsJson != null) {
             runCatching { put("keybindings", JSONArray(keybindingsJson)) }
@@ -438,6 +442,8 @@ data class LauncherConfig(
             colorsServerUrl = obj.optString("colors_server_url", "").ifBlank { "https://vps-50cdd0fc.vps.ovh.ca" },
             colorsTerminalId = obj.optString("colors_terminal_id", ""),
             colorsLanguage = obj.optString("colors_language", "english").takeIf { it in listOf("english", "french", "german", "italian", "spanish") } ?: "english",
+            pocketpcProcessor = obj.optString("pocketpc_processor", "arm"),
+            gizmondoRealSpeed = obj.optBoolean("gizmondo_real_speed", false),
             gizmondoMaximizeScreen = obj.optBoolean("android_gizmondo_maximize_screen", false),
             gizmondoControlsSize = obj.optString("android_gizmondo_controls_size", "normal").takeIf { it == "normal" || it == "big" } ?: "normal",
             pocketpcTiltInput = TiltInput.fromId(obj.optString("pocketpc_tilt_input")) ?: TiltInput.ACCELEROMETER,

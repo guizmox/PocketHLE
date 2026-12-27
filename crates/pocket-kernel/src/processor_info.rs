@@ -2,11 +2,12 @@
 //! Descriptive profiles do not change the CPU backend or enable extra ISA features.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PocketPcProcessor {
-    #[default]
     Pxa270,
     Pxa255,
     Sa1110,
+    #[default]
     GenericArm,
+    S3c2440,
 }
 impl PocketPcProcessor {
     pub fn from_id(id: &str) -> Option<Self> {
@@ -14,12 +15,13 @@ impl PocketPcProcessor {
             "pxa270" => Some(Self::Pxa270),
             "pxa255" => Some(Self::Pxa255),
             "sa1110" => Some(Self::Sa1110),
+            "s3c2440" => Some(Self::S3c2440),
             "arm" => Some(Self::GenericArm),
             _ => None,
         }
     }
     pub fn core_revision(self) -> u16 {
-        if self == Self::Sa1110 {
+        if matches!(self, Self::Sa1110 | Self::S3c2440) {
             4
         } else {
             5
@@ -40,6 +42,7 @@ impl PocketPcProcessor {
                 Self::Pxa270 => ("PXA270", "Intel Corporation"),
                 Self::Pxa255 => ("PXA255", "Intel Corporation"),
                 Self::Sa1110 => ("SA-1110", "Intel Corporation"),
+                Self::S3c2440 => ("S3C2440", "Samsung Electronics"),
                 Self::GenericArm => ("ARM", ""),
             };
             ("ARM", name, vendor, self.core_revision())

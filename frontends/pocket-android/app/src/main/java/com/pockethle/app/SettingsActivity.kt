@@ -108,19 +108,26 @@ class SettingsActivity : HostKeyActivity() {
             val pocketpc=androidx.preference.PreferenceCategory(requireContext()).apply { title="Global device profile (all PocketPC games)" }
             ppc.addPreference(pocketpc)
             pocketpc.addPreference(ListPreference(requireContext()).apply {
-                key="pocketpc_processor"; title="Processor profile"; isPersistent=false
-                entries=arrayOf("Intel PXA270 (Dell Axim X51v)","Intel PXA255","StrongARM SA-1110","Generic ARM")
-                entryValues=arrayOf("pxa270","pxa255","sa1110","arm")
-                value=current.toJson().optString("pocketpc_processor","pxa270")
-                // AlertDialog displays its message instead of the single-choice
-                // list when both are supplied. Keep help on the settings row.
-                dialogTitle="Processor profile"
-                summaryProvider=Preference.SummaryProvider<ListPreference> { preference ->
-                    "${preference.entry ?: "Intel PXA270 (Dell Axim X51v)"}\nIdentity reported to ARM PocketPC games. Applies next launch without changing CPU speed or backend. MIPS games retain MIPS identity."
+                key = "pocketpc_processor"
+                title = "Processor profile"
+                isPersistent = false
+                val profiles = linkedMapOf(
+                    "arm" to "Unicorn ARM CPU",
+                    "sa1110" to "StrongARM SA-1110 (206 MHz)",
+                    "s3c2440" to "Samsung S3C2440 (400 MHz)",
+                    "pxa255" to "Intel PXA255 (400 MHz)",
+                    "pxa270" to "Intel PXA270 (624 MHz)",
+                )
+                entries = profiles.values.toTypedArray()
+                entryValues = profiles.keys.toTypedArray()
+                value = current.pocketpcProcessor.takeIf { it in profiles } ?: "arm"
+                dialogTitle = title
+                summaryProvider = Preference.SummaryProvider<ListPreference> { preference ->
+                    "${preference.entry}\nUnicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed on next launch. MIPS games are unaffected."
                 }
-                setOnPreferenceChangeListener { _,v ->
-                    current=current.copy(originalJson=current.toJson().put("pocketpc_processor",v.toString()).toString())
-                    writeConfig();true
+                setOnPreferenceChangeListener { _, id ->
+                    current = current.copy(pocketpcProcessor = id as String)
+                    writeConfig()
                 }
             })
             pocketpc.addPreference(ListPreference(requireContext()).apply {
@@ -227,6 +234,17 @@ class SettingsActivity : HostKeyActivity() {
                 setOnPreferenceChangeListener { _, value ->
                     current = current.copy(gizmondoMaximizeScreen = value as Boolean)
                     writeConfig(); true
+                }
+            })
+            giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
+                key = "gizmondo_real_speed"
+                title = "Gizmondo Real Hardware Speed Emulation"
+                summary = "Approximate the original 400 MHz Gizmondo CPU speed on next launch. GPU speed is unchanged."
+                isPersistent = false
+                isChecked = current.gizmondoRealSpeed
+                setOnPreferenceChangeListener { _, enabled ->
+                    current = current.copy(gizmondoRealSpeed = enabled as Boolean)
+                    writeConfig()
                 }
             })
             input.addPreference(Preference(requireContext()).apply {
@@ -399,7 +417,7 @@ class SettingsActivity : HostKeyActivity() {
             }.getOrNull()
         }
 
-        private fun writeConfig() {
+        private fun writeConfig(): Boolean {
             val result = runCatching {
                 JSONObject(NativeBridge.writeConfigChanges(rootDir, original.toJson().toString(), current.toJson().toString()))
             }.getOrNull()
@@ -407,7 +425,7 @@ class SettingsActivity : HostKeyActivity() {
                 android.widget.Toast.makeText(context, result?.optString("error") ?: "Could not save settings", android.widget.Toast.LENGTH_LONG).show()
                 current = readConfig() ?: original
                 original = current
-                return
+                return false
             }
             val saved = runCatching { JSONObject(NativeBridge.readConfig(rootDir)) }.getOrNull()
             if (result?.optBoolean("ok", false) == true && saved?.optString("android_pocketpc_touch_layout", "") != current.pocketpcTouchLayout) {
@@ -428,6 +446,7 @@ class SettingsActivity : HostKeyActivity() {
             if (!gpuSaved) android.widget.Toast.makeText(context, "GPU setting was not saved. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
             current = saved?.let { runCatching { LauncherConfig.fromJson(it) }.getOrNull() } ?: current
             original = current
+            return true
         }
     }
 }

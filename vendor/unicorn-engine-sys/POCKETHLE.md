@@ -152,7 +152,7 @@ The model weights block entries, instructions, division and VFP arithmetic
 and charges completed CRT fills and copies. SA-1110 and both XScale profiles estimate
 the cost of double-precision trigonometric, exponential and logarithmic functions
 executed by the host. This estimate comes from the Whetstone workload mix,
-not individual routine timings. CPU identity and guest clocks stay unchanged.
+not individual routine timings. Pacing leaves guest clocks unchanged. The PocketPC launcher also selects the corresponding OEM processor identity.
 Caches, allocation, graphics and storage can differ substantially from
 hardware. A slow host limits throughput.
 

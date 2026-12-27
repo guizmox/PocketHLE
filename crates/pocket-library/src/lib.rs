@@ -1566,6 +1566,8 @@ pub struct LauncherConfig {
     #[serde(default = "default_pocketpc_processor")]
     pub pocketpc_processor: String,
     #[serde(default)]
+    pub gizmondo_real_speed: bool,
+    #[serde(default)]
     pub pocketpc_tilt_input: TiltInput,
     #[serde(default = "default_recording_format")]
     pub recording_format: String,
@@ -1906,7 +1908,7 @@ impl LauncherConfig {
 }
 
 fn default_pocketpc_processor() -> String {
-    "pxa270".into()
+    "arm".into()
 }
 
 fn default_desktop_vsync() -> bool {
@@ -1920,6 +1922,7 @@ impl Default for LauncherConfig {
             frame_rate_limit: FrameRateLimit::Fps60,
             desktop_vsync: true,
             pocketpc_processor: default_pocketpc_processor(),
+            gizmondo_real_speed: false,
             pocketpc_tilt_input: TiltInput::default(),
             recording_quality: default_recording_quality(),
             recording_format: default_recording_format(),

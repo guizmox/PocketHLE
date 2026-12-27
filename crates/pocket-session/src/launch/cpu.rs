@@ -3,14 +3,31 @@ use pocket_core::Emulator;
 use pocket_library::CpuBackendPref;
 
 #[cfg(feature = "unicorn")]
-fn unicorn(machine: u16, vfp: bool) -> anyhow::Result<Emulator> {
+fn arm_profile(processor: super::PocketPcProcessor) -> pocket_core::cpu::unicorn::ArmProfile {
+    use super::PocketPcProcessor;
+    use pocket_core::cpu::unicorn::ArmProfile;
+    match processor {
+        PocketPcProcessor::GenericArm => ArmProfile::PocketHleCpu,
+        PocketPcProcessor::Sa1110 => ArmProfile::Sa1110,
+        PocketPcProcessor::S3c2440 => ArmProfile::S3c2440,
+        PocketPcProcessor::Pxa255 => ArmProfile::Pxa255,
+        PocketPcProcessor::Pxa270 => ArmProfile::Pxa270,
+    }
+}
+
+#[cfg(feature = "unicorn")]
+fn unicorn(
+    machine: u16,
+    processor: super::PocketPcProcessor,
+    vfp: bool,
+) -> anyhow::Result<Emulator> {
     use pocket_core::{
         cpu::Arch,
         pe::machine::{MIPS_R3000, MIPS_R4000},
     };
     match machine {
         MIPS_R3000 | MIPS_R4000 => Emulator::with_unicorn_cpu_for_arch(Arch::Mips),
-        _ => Emulator::with_unicorn_vfp_mode(Arch::Arm, vfp),
+        _ => Emulator::with_arm_profile(arm_profile(processor), vfp),
     }
 }
 
@@ -30,7 +47,7 @@ impl NativeLaunch<'_> {
             let machine = self
                 .image
                 .map_or(pocket_core::pe::machine::ARM, |pe| pe.machine);
-            unicorn(machine, self.config.experimental_vfp)
+            unicorn(machine, self.processor, self.config.experimental_vfp)
         } else {
             Err(unavailable())
         };
@@ -73,5 +90,64 @@ impl NativeLaunch<'_> {
         emu.max_slices = settings.max_slices;
         emu.instruction_budget_per_slice = settings.instructions_per_slice;
         fps
+    }
+}
+
+#[cfg(all(test, feature = "unicorn"))]
+mod tests {
+    use super::*;
+    use crate::launch::tests::game;
+    use pocket_core::cpu::unicorn::ArmProfile;
+    use pocket_library::{GamePlatform, LauncherConfig};
+    use std::path::Path;
+
+    #[test]
+    fn launcher_profiles_select_the_matching_arm_engine() {
+        let game = game(GamePlatform::PocketPc);
+        let mut config = LauncherConfig::default();
+        assert_eq!(config.pocketpc_processor, "arm");
+        for (id, expected) in [
+            ("arm", ArmProfile::PocketHleCpu),
+            ("sa1110", ArmProfile::Sa1110),
+            ("s3c2440", ArmProfile::S3c2440),
+            ("pxa255", ArmProfile::Pxa255),
+            ("pxa270", ArmProfile::Pxa270),
+            ("unknown", ArmProfile::PocketHleCpu),
+        ] {
+            config.pocketpc_processor = id.into();
+            for vfp in [false, true] {
+                config.experimental_vfp = vfp;
+                let launch = NativeLaunch::new(&game, Path::new("."), &config, None);
+                assert_eq!(arm_profile(launch.processor), expected);
+                launch
+                    .start_cpu(Frontend::Android, true, &mut Vec::new())
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn platform_speed_settings_are_independent_and_survive_config_reload() {
+        let mut config = LauncherConfig::default();
+        assert!(!config.gizmondo_real_speed);
+        config.pocketpc_processor = "pxa270".into();
+        for enabled in [false, true] {
+            config.gizmondo_real_speed = enabled;
+            let saved = serde_json::to_string(&config).unwrap();
+            let reloaded = serde_json::from_str(&saved).unwrap();
+            let profile = |platform| {
+                let game = game(platform);
+                arm_profile(NativeLaunch::new(&game, Path::new("."), &reloaded, None).processor)
+            };
+            let expected = if enabled {
+                ArmProfile::S3c2440
+            } else {
+                ArmProfile::PocketHleCpu
+            };
+            assert_eq!(profile(GamePlatform::Gizmondo), expected);
+            assert_eq!(profile(GamePlatform::GizmondoShell), expected);
+            assert_eq!(profile(GamePlatform::PocketPc), ArmProfile::Pxa270);
+            assert_eq!(profile(GamePlatform::WindowsCe), ArmProfile::PocketHleCpu);
+        }
     }
 }

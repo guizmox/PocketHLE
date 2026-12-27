@@ -90,9 +90,12 @@ impl Emulator {
 
     /// Select ARM pacing independently of the processor identity reported to CE.
     #[cfg(feature = "unicorn")]
-    pub fn with_arm_profile(profile: pocket_cpu::unicorn::ArmProfile) -> Result<Self> {
+    pub fn with_arm_profile(
+        profile: pocket_cpu::unicorn::ArmProfile,
+        experimental_vfp: bool,
+    ) -> Result<Self> {
         Ok(Self::from_unicorn(
-            pocket_cpu::unicorn::UnicornCpu::with_profile(profile)?,
+            pocket_cpu::unicorn::UnicornCpu::with_profile_and_vfp(profile, experimental_vfp)?,
         ))
     }
 
@@ -400,14 +403,20 @@ impl Emulator {
     }
 
     /// Select the global PocketPC OEM processor identity for this process.
-    pub fn set_pocketpc_processor(&mut self, id: &str) -> Result<()> {
-        let profile = pocket_kernel::processor_info::PocketPcProcessor::from_id(id)
-            .ok_or_else(|| anyhow::anyhow!("Unknown PocketPC processor profile: {id}"))?;
+    pub fn set_pocketpc_processor(
+        &mut self,
+        profile: pocket_kernel::processor_info::PocketPcProcessor,
+    ) -> Result<()> {
         let process = self
             .process
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("No loaded process"))?;
-        process.state.pocketpc_processor = Some(profile);
+        // The OEM query encodes MIPS from the runtime architecture. Do not
+        // let the ARM selection change the processor level in GetSystemInfo.
+        process.state.pocketpc_processor = Some(match self.cpu.arch() {
+            pocket_cpu::Arch::Arm => profile,
+            pocket_cpu::Arch::Mips => Default::default(),
+        });
         Ok(())
     }
 

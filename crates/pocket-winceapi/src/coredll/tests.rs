@@ -11449,6 +11449,7 @@ fn processor_information_layout_and_all_arm_profiles() {
         ("pxa270", "PXA270", 5),
         ("pxa255", "PXA255", 5),
         ("sa1110", "SA-1110", 4),
+        ("s3c2440", "S3C2440", 4),
         ("arm", "ARM", 5),
     ] {
         kernel.pocketpc_processor = PocketPcProcessor::from_id(id);

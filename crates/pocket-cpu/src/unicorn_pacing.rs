@@ -129,7 +129,14 @@ pub(super) fn work(uc: &Unicorn<'_, ()>) -> Result<u64, CpuError> {
 
 impl UnicornCpu {
     pub fn with_profile(profile: ArmProfile) -> Result<Self, CpuError> {
-        let mut cpu = Self::new()?;
+        Self::with_profile_and_vfp(profile, false)
+    }
+
+    pub fn with_profile_and_vfp(
+        profile: ArmProfile,
+        experimental_vfp: bool,
+    ) -> Result<Self, CpuError> {
+        let mut cpu = Self::new_with_vfp_mode(crate::Arch::Arm, experimental_vfp)?;
         let model = match profile {
             ArmProfile::PocketHleCpu => return Ok(cpu),
             ArmProfile::S3c2440 => &S3C2440,

@@ -72,11 +72,13 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         };
         fields.insert("Device preset".into(), preset.to_ascii_lowercase());
         fields.insert("Device platform".into(), platform.to_ascii_lowercase());
+        if gizmondo && config.gizmondo_real_speed {
+            fields.insert("Gizmondo CPU speed".into(), "S3C2440".into());
+        }
         if !gizmondo {
-            fields.insert(
-                "Processor".into(),
-                config.pocketpc_processor.to_ascii_lowercase(),
-            );
+            if !game.is_windows_ce() {
+                fields.insert("Processor".into(), config.pocketpc_processor.clone());
+            }
             fields.insert(
                 "Graphics profile".into(),
                 game.settings.gpu_compatibility_profile.label().into(),
@@ -190,6 +192,23 @@ mod policy_tests {
             config: Default::default(),
         }
     }
+    #[test]
+    fn snapshots_only_compare_cpu_settings_for_the_active_platform() {
+        let mut context = fixture();
+        let pocket = environment(&context, Engine::Arm);
+        context.config.gizmondo_real_speed = true;
+        assert_eq!(pocket, environment(&context, Engine::Arm));
+        context.config.pocketpc_processor = "pxa270".into();
+        assert!(validate(&pocket, &environment(&context, Engine::Arm)).is_err());
+
+        context.game.platform = Some(pocket_library::GamePlatform::Gizmondo);
+        let giz = environment(&context, Engine::Arm);
+        context.config.pocketpc_processor = "arm".into();
+        assert_eq!(giz, environment(&context, Engine::Arm));
+        context.config.gizmondo_real_speed = false;
+        assert!(validate(&giz, &environment(&context, Engine::Arm)).is_err());
+    }
+
     #[test]
     fn snapshots_compare_the_reported_version_not_the_selector() {
         use pocket_library::windows_ce::PocketPcVersion;

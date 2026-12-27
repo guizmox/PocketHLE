@@ -22,7 +22,9 @@ use crate::input::AccelerometerKeys;
 pub use error::{Failure, Frontend, LaunchError};
 use pocket_core::{
     ce_image::WindowsCeImage,
-    kernel::{memory_division::MemoryDivision, ProcessHandleContext},
+    kernel::{
+        memory_division::MemoryDivision, processor_info::PocketPcProcessor, ProcessHandleContext,
+    },
     pe::LoadedImage,
     Emulator,
 };
@@ -36,6 +38,7 @@ pub struct NativeLaunch<'a> {
     config: &'a LauncherConfig,
     image: Option<&'a LoadedImage>,
     gizmondo: bool,
+    processor: PocketPcProcessor,
 }
 
 impl<'a> NativeLaunch<'a> {
@@ -45,12 +48,31 @@ impl<'a> NativeLaunch<'a> {
         config: &'a LauncherConfig,
         image: Option<&'a LoadedImage>,
     ) -> Self {
+        let gizmondo = pocket_library::is_gizmondo_game(game, root);
+        let processor = if gizmondo {
+            if config.gizmondo_real_speed {
+                PocketPcProcessor::S3c2440
+            } else {
+                PocketPcProcessor::GenericArm
+            }
+        } else if game.is_windows_ce() {
+            PocketPcProcessor::GenericArm
+        } else {
+            PocketPcProcessor::from_id(&config.pocketpc_processor).unwrap_or_else(|| {
+                log::warn!(
+                    "Unknown PocketPC processor {:?}, using Unicorn ARM CPU",
+                    config.pocketpc_processor
+                );
+                PocketPcProcessor::default()
+            })
+        };
         Self {
             game,
             root,
             config,
             image,
-            gizmondo: pocket_library::is_gizmondo_game(game, root),
+            gizmondo,
+            processor,
         }
     }
 
@@ -181,10 +203,8 @@ impl<'a> NativeLaunch<'a> {
             )?;
         }
         if !self.gizmondo {
-            if let Err(error) = emu.set_pocketpc_processor(&self.config.pocketpc_processor) {
-                log::warn!("{error}; using default PXA270 identity");
-                let _ = emu.set_pocketpc_processor("pxa270");
-            }
+            emu.set_pocketpc_processor(self.processor)
+                .map_err(|error| LaunchError::new(Failure::PocketPcIdentity, error.to_string()))?;
         }
         Ok(())
     }
