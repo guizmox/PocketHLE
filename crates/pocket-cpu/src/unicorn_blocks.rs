@@ -278,3 +278,99 @@ fn paced_chains_yield_before_the_next_block_and_resume_exactly_once() {
         }
     }
 }
+
+#[test]
+fn memory_timing_tracks_executed_guest_addresses_only() {
+    // ARM and Thumb LDR r0, [r2]. Leave block accounting disabled to
+    // isolate the memory charges, including a change on an already linked TB.
+    for (word, thumb) in [(0xe5920000u32, false), (0x6810, true)] {
+        let mut cpu = workloads()[0].engine();
+        cpu.write_mem(BASE, &word.to_le_bytes()).unwrap();
+        let run = |cpu: &mut UnicornCpu, addr| {
+            cpu.write_reg(ArmReg::R2, addr).unwrap();
+            cpu.uc
+                .emu_start(
+                    u64::from(BASE | u32::from(thumb)),
+                    u64::from(BASE + if thumb { 2 } else { 4 }),
+                    0,
+                    0,
+                )
+                .unwrap();
+            entries(cpu)
+        };
+        assert_eq!(run(&mut cpu, DATA), 0);
+        assert_eq!(pacing::memory_cost(&mut cpu.uc, 7, 11), uc_error::OK);
+        cpu.write_mem(DATA, &42u32.to_le_bytes()).unwrap();
+        assert_eq!(run(&mut cpu, DATA), 18);
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 42);
+        assert_eq!(run(&mut cpu, DATA + 28), 18);
+        assert_eq!(run(&mut cpu, DATA + 32), 25);
+        assert_eq!(run(&mut cpu, BASE), 43);
+        // Congruent streams can coexist until a third displaces the older one.
+        let other = DATA + 128 * 1024;
+        let third = other + 128 * 1024;
+        for addr in [other, third] {
+            cpu.map_region(addr, 4096, Prot::READ).unwrap();
+        }
+        assert_eq!(run(&mut cpu, other), 61);
+        assert_eq!(run(&mut cpu, DATA), 61);
+        assert_eq!(run(&mut cpu, third), 79);
+        assert_eq!(run(&mut cpu, other), 97);
+        assert_eq!(pacing::memory_cost(&mut cpu.uc, 0, 0), uc_error::OK);
+        assert_eq!(run(&mut cpu, DATA + 64), 97);
+    }
+}
+
+#[test]
+fn stores_do_not_fill_read_lines_and_faults_still_reach_unicorn() {
+    let mut cpu = workloads()[0].engine();
+    cpu.write_mem(BASE, &0xe5820000u32.to_le_bytes()).unwrap(); // str r0,[r2]
+    cpu.write_mem(BASE + 4, &0xe5920000u32.to_le_bytes())
+        .unwrap(); // ldr r0,[r2]
+    cpu.write_reg(ArmReg::R2, DATA).unwrap();
+    assert_eq!(pacing::memory_cost(&mut cpu.uc, 7, 11), uc_error::OK);
+    cpu.uc
+        .emu_start(BASE.into(), (BASE + 4).into(), 0, 0)
+        .unwrap();
+    assert_eq!(entries(&cpu), 11);
+    cpu.uc
+        .emu_start((BASE + 4).into(), (BASE + 8).into(), 0, 0)
+        .unwrap();
+    assert_eq!(entries(&cpu), 18);
+    cpu.write_reg(ArmReg::R2, 0).unwrap();
+    assert!(matches!(
+        cpu.run_until_hook(BASE + 4, 0),
+        Err(CpuError::GuestAccess {
+            address: 0,
+            access: crate::GuestAccess::Read,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn only_calibrated_profiles_charge_memory() {
+    let case = &workloads()[3];
+    for profile in [
+        ArmProfile::PocketHleCpu,
+        ArmProfile::Gizmondo,
+        ArmProfile::S3c2440,
+    ] {
+        let mut cpu = case.prepare(UnicornCpu::with_profile(profile).unwrap());
+        case.run(&mut cpu, 5);
+        let cold = entries(&cpu);
+        case.run(&mut cpu, 5);
+        let warm = entries(&cpu) - cold;
+        assert_eq!(
+            cold - warm,
+            if profile == ArmProfile::Gizmondo {
+                480
+            } else {
+                0
+            }
+        );
+        if profile == ArmProfile::PocketHleCpu {
+            assert_eq!(cold, 0);
+        }
+    }
+}

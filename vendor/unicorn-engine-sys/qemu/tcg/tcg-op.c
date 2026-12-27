@@ -2815,6 +2815,20 @@ static inline MemOp tcg_canonicalize_memop(MemOp op, bool is64, bool st)
     return op;
 }
 
+static inline void gen_memory_cost(TCGContext *ctx, TCGv addr, bool load)
+{
+#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
+    // Translation-time selection. Unlimited blocks emit no probe or branch.
+    if (ctx->uc->arm_memory) {
+        TCGv_ptr engine = tcg_const_ptr(ctx, ctx->uc);
+        TCGv_i32 read = tcg_const_i32(ctx, load);
+        gen_helper_arm_memory_access(ctx, engine, addr, read);
+        tcg_temp_free_i32(ctx, read);
+        tcg_temp_free_ptr(ctx, engine);
+    }
+#endif
+}
+
 static void gen_ldst_i32(TCGContext *tcg_ctx, TCGOpcode opc, TCGv_i32 val, TCGv addr,
                          MemOp memop, TCGArg idx)
 {
@@ -2902,6 +2916,7 @@ void tcg_gen_qemu_ld_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
         }
     }
 
+    gen_memory_cost(tcg_ctx, addr, true);
     gen_ldst_i32(tcg_ctx, INDEX_op_qemu_ld_i32, val, addr, memop, idx);
 
     if ((orig_memop ^ memop) & MO_BSWAP) {
@@ -2949,6 +2964,7 @@ void tcg_gen_qemu_st_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
     }
 #endif
 
+    gen_memory_cost(tcg_ctx, addr, false);
     gen_ldst_i32(tcg_ctx, INDEX_op_qemu_st_i32, val, addr, memop, idx);
 
     if (swap) {
@@ -2989,6 +3005,7 @@ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
     }
 #endif
 
+    gen_memory_cost(tcg_ctx, addr, true);
     gen_ldst_i64(tcg_ctx, INDEX_op_qemu_ld_i64, val, addr, memop, idx);
 
     if ((orig_memop ^ memop) & MO_BSWAP) {
@@ -3053,6 +3070,7 @@ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
     }
 #endif
 
+    gen_memory_cost(tcg_ctx, addr, false);
     gen_ldst_i64(tcg_ctx, INDEX_op_qemu_st_i64, val, addr, memop, idx);
 
     if (swap) {

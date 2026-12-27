@@ -132,6 +132,12 @@ yields before the next block once exhausted. Paced engines request 0.5 ms of
 modeled work per slice so the scheduler can refresh the guest tick page.
 Zero leaves only the normal host time limit.
 
+Private control `0x504F` packs line and page miss costs into the low and high
+32 bits. Zero disables probing. Only enabled ARM32 blocks emit probes for
+guest loads and stores. Each attempted access uses its starting address.
+Two-way tags track 512 read lines (32 bytes) and 64 pages (4 KiB). Stores
+only touch page tags. Tags start cold on restore and never affect guest data.
+
 ## Experimental pacing
 
 `Emulator::with_arm_profile` selects a throughput estimate for one ARM engine.
@@ -153,7 +159,9 @@ Existing constructors and `ArmProfile::PocketHleCpu` remain unlimited.
 The historical benchmark versions are unspecified. The 400 MHz Gizmondo model
 uses the same block and instruction weights for ARM and Thumb, fitted to
 both HARDWARE DIAG integer loops. Three console runs gave median CRT rates
-of 182,087 KiB/s fill and 59,001 KiB/s copy.
+of 182,087 KiB/s fill and 59,001 KiB/s copy. Only this profile adds memory
+miss costs. Large sequential reads suggest about 200 ns extra per line.
+Random dependent reads at 2 MiB suggest another 400 ns on a page miss.
 Software division, single-precision square root and double arithmetic use
 estimated extra cycles after accounting for loop work. Double square root
 failed its reference check on the console and is excluded.

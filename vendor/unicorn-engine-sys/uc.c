@@ -572,6 +572,7 @@ uc_err uc_close(uc_engine *uc)
         list_clear(&uc->hook[i]);
     }
 
+    free(uc->arm_memory);
     free(uc->mapped_blocks);
 
     g_tree_destroy(uc->ctl_exits);
@@ -3100,6 +3101,31 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
         }
         break;
     }
+
+    // Private ARM32 memory timing. Changing instrumentation invalidates TBs.
+    case 0x504F:
+        if (uc->arch != UC_ARCH_ARM || uc->nested_level || rw != UC_CTL_IO_WRITE) {
+            err = UC_ERR_ARG;
+        } else {
+            uint64_t costs = va_arg(args, uint64_t);
+            struct arm_memory_cost *next = NULL;
+            UC_INIT(uc);
+            if (costs) {
+                next = calloc(1, sizeof(*next));
+                if (!next) {
+                    err = UC_ERR_NOMEM;
+                    restore_jit_state(uc);
+                    break;
+                }
+                next->refill = (uint32_t)costs;
+                next->translation = costs >> 32;
+            }
+            uc->tb_flush(uc);
+            free(uc->arm_memory);
+            uc->arm_memory = next;
+            restore_jit_state(uc);
+        }
+        break;
 
     // A zero budget records work without preempting the guest.
     case 0x504E:

@@ -201,6 +201,35 @@ void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot)
 }
 
 #if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
+// Two ways keep parallel source and destination streams from continually
+// displacing each other. Store index + 1 so address zero also starts cold.
+static inline bool tag_miss(uint32_t *pair, uint32_t index)
+{
+    uint32_t tag = index + 1;
+    if (pair[0] == tag) {
+        return false;
+    }
+    bool miss = pair[1] != tag;
+    pair[1] = pair[0];
+    pair[0] = tag;
+    return miss;
+}
+
+// Probe attempted guest accesses before the destination can alias the address.
+void HELPER(arm_memory_access)(void *p, uint32_t addr, uint32_t load)
+{
+    uc_engine *uc = p;
+    struct arm_memory_cost *m = uc->arm_memory;
+    uint32_t page = addr >> 12, line = addr >> 5;
+    if (tag_miss(&m->pages[(2 * page) % ARRAY_SIZE(m->pages)], page)) {
+        uc->arm_work += m->translation;
+    }
+    // Buffered writes do not allocate a read line.
+    if (load && tag_miss(&m->lines[(2 * line) % ARRAY_SIZE(m->lines)], line)) {
+        uc->arm_work += m->refill;
+    }
+}
+
 void HELPER(arm_account_work)(void *p, uint32_t weight)
 {
     uc_engine *uc = p;

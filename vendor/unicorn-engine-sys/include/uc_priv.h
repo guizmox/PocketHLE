@@ -279,6 +279,12 @@ struct code_hook_cache_entry {
     struct list_item *last;
 };
 
+// Timing tags only. No guest data or host pointers are cached.
+struct arm_memory_cost {
+    uint32_t lines[512], pages[64];
+    uint32_t refill, translation;
+};
+
 struct uc_struct {
     uint64_t code_hook_generation;
     struct code_hook_cache_entry code_hook_cache[UC_CODE_HOOK_CACHE_SIZE];
@@ -461,6 +467,7 @@ struct uc_struct {
     uint32_t arm_slice_budget;
     // Private 0x504D weights, low byte first: block, instruction, DIV, VFP.
     uint64_t arm_weights;
+    struct arm_memory_cost *arm_memory;
 };
 
 /* Translation checks consecutive addresses. Group them into 4 KiB ranges

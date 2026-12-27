@@ -72,6 +72,8 @@ struct Model {
     math: MathCosts,
     fill_mb_s: u32,
     copy_mb_s: u32,
+    // Additional cycles on a data line or page miss, when measured.
+    miss_cycles: Option<(u32, u32)>,
 }
 
 // Throughput estimates, not instruction latencies. The extra weights cover
@@ -86,6 +88,7 @@ const S3C2440: Model = Model {
     math: MathCosts::ZERO,
     fill_mb_s: 227,
     copy_mb_s: 62,
+    miss_cycles: None,
 };
 
 // Three HARDWARE DIAG runs on console. Both ARM and Thumb loops need about
@@ -107,8 +110,9 @@ const GIZMONDO: Model = Model {
         unsigned_divide64: 1110,
         ..MathCosts::ZERO
     },
-    fill_mb_s: 186, // 182087 KiB/s
-    copy_mb_s: 60,  // 59001 KiB/s
+    fill_mb_s: 186,               // 182087 KiB/s
+    copy_mb_s: 60,                // 59001 KiB/s
+    miss_cycles: Some((80, 160)), // HARDWARE DIAG: ~200 ns per line, ~400 ns per page
     ..S3C2440
 };
 
@@ -126,6 +130,7 @@ const SA1110: Model = Model {
     },
     fill_mb_s: 92,
     copy_mb_s: 74,
+    miss_cycles: None,
 };
 
 // VOBenchmark arithmetic scales with the XScale clock. Bulk transfers
@@ -151,6 +156,7 @@ impl Model {
             },
             fill_mb_s,
             copy_mb_s,
+            miss_cycles: None,
         }
     }
 
@@ -184,6 +190,12 @@ impl Model {
 pub(super) fn configure(uc: &mut Unicorn<'_, ()>, weights: u64) -> uc_error {
     // SAFETY: private ARM control takes one uint64_t on a stopped engine.
     unsafe { uc_ctl(uc.get_handle(), ControlType(0x4400_504du32 as _), weights) }
+}
+
+pub(super) fn memory_cost(uc: &mut Unicorn<'_, ()>, refill: u32, translation: u32) -> uc_error {
+    let costs = u64::from(refill) | (u64::from(translation) << 32);
+    // SAFETY: private ARM control takes one uint64_t on a stopped engine.
+    unsafe { uc_ctl(uc.get_handle(), ControlType(0x4400_504fu32 as _), costs) }
 }
 
 pub(super) fn set_budget(uc: &mut Unicorn<'_, ()>, units: u32) -> Result<(), CpuError> {
@@ -237,6 +249,15 @@ impl UnicornCpu {
             return Err(CpuError::Backend(format!(
                 "configuring ARM work: {result:?}"
             )));
+        }
+        if let Some((line, page)) = model.miss_cycles {
+            let units = model.units_per_cycle;
+            let result = memory_cost(&mut cpu.uc, line * units, page * units);
+            if result != uc_error::OK {
+                return Err(CpuError::Backend(format!(
+                    "configuring ARM memory: {result:?}"
+                )));
+            }
         }
         cpu.pacer = Some(Box::new(Pacer::new(model, Instant::now())));
         Ok(cpu)

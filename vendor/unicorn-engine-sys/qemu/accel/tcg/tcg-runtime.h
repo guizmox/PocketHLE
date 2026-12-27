@@ -263,4 +263,5 @@ DEF_HELPER_FLAGS_5(gvec_bitsel, TCG_CALL_NO_RWG, void, ptr, ptr, ptr, ptr, i32)
 DEF_HELPER_2(check_exit_request, void, ptr, i32)
 #if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
 DEF_HELPER_2(arm_account_work, void, ptr, i32)
+DEF_HELPER_FLAGS_3(arm_memory_access, TCG_CALL_NO_RWG, void, ptr, i32, i32)
 #endif
