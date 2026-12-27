@@ -259,9 +259,8 @@ impl Tuner {
         let slider =
             |ui: &mut egui::Ui, p: &Parameter, values: &mut Values, action: &mut TuneAction| {
                 let mut v = p.value(values);
-                if controller_ui::add_enabled(
+                if controller_ui::slider(
                     ui,
-                    true,
                     egui::Slider::new(&mut v, p.min..=p.max)
                         .step_by(p.step as f64)
                         .drag_value_speed(p.step as f64),

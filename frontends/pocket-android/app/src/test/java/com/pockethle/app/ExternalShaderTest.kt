@@ -94,10 +94,10 @@ class ExternalShaderTest {
         }
     }
 
-    @Test fun rawGles2DescriptorRequiresArchive() {
+    @Test fun rawTextureOnlyDescriptorRequiresArchive() {
         requireHostBridge()
         val root = folder.root.canonicalPath
-        val descriptor = """{"version":1,"game":"Test","material":{"gles2":true,"unit":0,"env":"Replace",
+        val descriptor = """{"version":1,"game":"Test","material":{"texture_only":true,"unit":0,"env":"Replace",
             "alpha_test":false,"blend":false,"texture":{"width":4,"height":4,"format":6408,"crc32":1}},
             "color":[[1,0,0],[0,1,0],[0,0,1]]}""".toByteArray()
         assertEquals("Test", NativeBridge.graphicsPackTarget(descriptor))

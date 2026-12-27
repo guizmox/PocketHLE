@@ -112,13 +112,13 @@ impl StartupPrompts {
                                 &mut options.operator,
                                 "PocketHLE-Telecom",
                             );
-                            let signal = ui.add(
+                            crate::controller_ui::slider(
+                                ui,
                                 egui::Slider::new(&mut options.signal_percent, 0..=100)
                                     .step_by(1.0)
                                     .suffix("%")
                                     .text("Signal quality"),
                             );
-                            crate::controller_ui::track_focus(ui, &signal);
                             if SHOW_IMSI_FIELD {
                                 ui.label("IMSI");
                                 crate::controller_ui::text_edit(

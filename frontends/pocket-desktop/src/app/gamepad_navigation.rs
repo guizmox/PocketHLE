@@ -65,25 +65,23 @@ impl PocketLauncher {
         false
     }
 
+    pub(super) fn fullscreen_button(&self) -> &str {
+        let config = self.library.config();
+        config
+            .gamepad_fullscreen
+            .as_deref()
+            .filter(|button| config.gamepad_toggles_fullscreen(button))
+            .filter(|button| custom_fullscreen_allowed(button, self.running_is_gizmondo))
+            .unwrap_or("Select")
+    }
+
     pub(super) fn route_host_press(
         &mut self,
         ctx: &egui::Context,
         device: usize,
         control: &str,
     ) -> bool {
-        let deck_reserved = (self.screen == Screen::Library
-            && crate::deck_navigation::tab_direction(control).is_some())
-            || matches!(control, "Select" | "LeftTrigger")
-            || (self.screen == Screen::Run
-                && (matches!(control, "Start" | "Mode")
-                    || pocket_library::keybindings::steam_deck_guest_button(
-                        control,
-                        self.running_is_gizmondo,
-                    )
-                    .is_some()));
-        if self.screen == Screen::Run
-            && !deck_reserved
-            && self.library.config().gamepad_toggles_fullscreen(control)
+        if self.screen == Screen::Run && control != "Select" && self.fullscreen_button() == control
         {
             let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
             self.set_fullscreen(ctx, !fullscreen);
@@ -179,5 +177,22 @@ impl PocketLauncher {
             return true;
         }
         false
+    }
+}
+
+fn custom_fullscreen_allowed(button: &str, gizmondo: bool) -> bool {
+    !matches!(button, "Select" | "Start" | "Mode" | "LeftTrigger")
+        && pocket_library::keybindings::steam_deck_guest_button(button, gizmondo).is_none()
+}
+
+#[cfg(test)]
+mod fullscreen_tests {
+    use super::*;
+    #[test]
+    fn guest_and_host_controls_cannot_replace_view() {
+        for button in ["Select", "Start", "Mode", "LeftTrigger", "RightTrigger2"] {
+            assert!(!custom_fullscreen_allowed(button, false));
+        }
+        assert!(custom_fullscreen_allowed("RightStickUp", false));
     }
 }

@@ -497,9 +497,8 @@ fn frame_rate_slider(
         .position(|v| Some(*v) == selected)
         .map_or(0, |i| i + offset);
     let last = limits.len() - 1 + offset;
-    crate::controller_ui::add_enabled(
+    crate::controller_ui::slider(
         ui,
-        true,
         egui::Slider::new(&mut index, 0..=last)
             .integer()
             .custom_formatter(move |value, _| {
@@ -2409,11 +2408,11 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
             } else {
                 ui.label("Stylus click / mode: P by default. Double-press to switch mode; single press taps in Pointer mode. Reassign this key and stylus directions with Assign an input. Current stylus keys cannot be used in per-game grids.");
             }
-            let slider = ui.add(
+            crate::controller_ui::slider(
+                ui,
                 egui::Slider::new(&mut draft.stylus_stick.speed, 30..=1200)
                     .text("Stylus speed (pixels)"),
             );
-            crate::controller_ui::track_focus(ui, &slider);
         }
     }
     fn ui_game_settings(&mut self, ui: &mut egui::Ui) {

@@ -10,7 +10,7 @@ import org.json.JSONObject
 class GameSettingsActivity : HostKeyActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_settings)
+        setMenuContent(R.layout.activity_settings)
         setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         title = intent.getStringExtra(EXTRA_GAME_NAME)

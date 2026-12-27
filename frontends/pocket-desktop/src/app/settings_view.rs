@@ -130,8 +130,7 @@ pub(super) fn ui_diagnostics_settings(ui: &mut egui::Ui, draft: &mut LauncherCon
         .spacing(Vec2::new(12.0, 8.0))
         .show(ui, |ui| {
             ui.label("Verbosity (0..3)");
-            let slider = ui.add(egui::Slider::new(&mut draft.verbosity, 0..=3));
-            crate::controller_ui::track_focus(ui, &slider);
+            crate::controller_ui::slider(ui, egui::Slider::new(&mut draft.verbosity, 0..=3));
             ui.end_row();
         });
     ui.add_space(12.0);
@@ -398,7 +397,7 @@ pub(super) fn game_controls_grid(
                     .iter()
                     .position(|mode| *mode == draft.accelerometer_arrows)
                     .unwrap_or(0) as u8;
-                crate::controller_ui::add_enabled(ui, true, egui::Slider::new(&mut sensitivity, 0..=3).integer().custom_formatter(|value, _| pocket_library::AccelerometerArrows::ALL[value.round().clamp(0.0, 3.0) as usize].label().to_owned()))
+                crate::controller_ui::slider(ui, egui::Slider::new(&mut sensitivity, 0..=3).integer().custom_formatter(|value, _| pocket_library::AccelerometerArrows::ALL[value.round().clamp(0.0, 3.0) as usize].label().to_owned()))
                 .on_hover_text("Use a real SDL3 device or gamepad accelerometer. Hold it comfortably at launch to set neutral. Tilt input is disabled while this mode is active. Applies on the next launch.");
                 draft.accelerometer_arrows = pocket_library::AccelerometerArrows::ALL[sensitivity as usize];
                 ui.end_row();

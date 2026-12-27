@@ -2,7 +2,9 @@ package com.pockethle.app
 
 import android.content.Intent
 import android.os.Bundle
-import android.view.InputDevice
+import android.view.MotionEvent
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.view.KeyEvent
 import android.view.View
 import android.view.Window
@@ -12,6 +14,55 @@ import androidx.appcompat.app.AppCompatActivity
 /** Reserved physical host keys are handled before launcher widgets or capture dialogs. */
 abstract class HostKeyActivity : AppCompatActivity() {
     private val hostController = DeckHostTracker()
+    private val menuDirections = ControllerDirections()
+    private var footer: TextView? = null
+
+    protected fun setMenuContent(layout: Int) = setMenuContent(layoutInflater.inflate(layout, null))
+
+    protected fun setMenuContent(content: View) {
+        val visible = footer?.isShown == true
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
+        footer = TextView(this).apply {
+            visibility = View.GONE
+            gravity = android.view.Gravity.CENTER
+            textSize = 12f
+            val pad = (4 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+            root.addView(this, LinearLayout.LayoutParams(-1, -2))
+        }
+        setContentView(root)
+        if (visible) showMenuHint()
+    }
+
+    protected open fun menuHint() = "↑↓ Navigate   ←→ Adjust   {South} Select   {North} Back"
+
+    protected fun refreshMenuHint() {
+        if (footer?.isShown == true) showMenuHint()
+    }
+
+    protected fun showMenuHint() {
+        val hint = footer ?: return
+        val label = ControllerLabels.text(menuHint())
+        if (hint.text != label) hint.text = label
+        hint.visibility = View.VISIBLE
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP) footer?.visibility = View.GONE
+        return handled
+    }
+
+    protected open fun moveMenu(direction: Int) {
+        sendKey(direction) { super.dispatchKeyEvent(it) }
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean =
+        menuDirections.dispatch(event) {
+            moveMenu(it)
+            showMenuHint()
+        } || super.dispatchGenericMotionEvent(event)
 
     protected open fun hostGizmondo() = false
     protected open fun reservedInputAttempt() {}
@@ -25,9 +76,9 @@ abstract class HostKeyActivity : AppCompatActivity() {
         hostFullscreen = savedInstanceState?.getBoolean("host_fullscreen") ?: false
     }
 
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out)
-        out.putBoolean("host_fullscreen", hostFullscreen)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("host_fullscreen", hostFullscreen)
     }
 
     override fun onResume() {
@@ -61,11 +112,7 @@ abstract class HostKeyActivity : AppCompatActivity() {
 
     protected fun handleHostKeyEvent(event: KeyEvent): Boolean {
         ControllerLabels.observe(event)
-        val source = event.device?.sources ?: event.source
-        val pad =
-            source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
-                source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
-        if (pad) {
+        if (event.fromController()) {
             val control = InputBindings.controllerName(event.keyCode) ?: return false
             if (!DeckInputPolicy.reserved(control, hostGizmondo())) return false
             if (event.action == KeyEvent.ACTION_DOWN) {
@@ -128,8 +175,18 @@ abstract class HostKeyActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        handleHostKeyEvent(event) ||
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val pad = event.fromController()
+        if (pad && event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
+            ControllerLabels.observe(event)
+            if (event.action == KeyEvent.ACTION_DOWN) moveMenu(event.keyCode)
+            showMenuHint()
+            return true
+        }
+        val handled = handleHostKeyEvent(event) ||
             menuButtons.handle(event, ::menuAction) ||
             super.dispatchKeyEvent(event)
+        if (pad) showMenuHint()
+        return handled
+    }
 }

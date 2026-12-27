@@ -17,6 +17,8 @@ struct Widgets {
     collecting: Option<Vec<(Id, bool)>>,
     page: Option<Id>,
     page_items: Vec<Id>,
+    sliders: Vec<Id>,
+    grid: Option<GridFocus>,
     page_collecting: bool,
     page_seen: bool,
     toolbar_items: Vec<Id>,
@@ -27,6 +29,36 @@ struct Widgets {
     modal_input: bool,
     navigation_focus: bool,
 }
+/// Row-major cells followed by the optional action below the grid.
+#[derive(Clone, Copy)]
+struct GridFocus {
+    columns: usize,
+    cells: usize,
+    last_cell: usize,
+}
+
+impl GridFocus {
+    fn step(self, current: usize, count: usize, control: &str) -> usize {
+        if current >= self.cells {
+            return match control {
+                "DPadUp" | "LeftStickUp" => self.last_cell,
+                _ => current,
+            };
+        }
+        let column = current % self.columns;
+        match control {
+            "DPadLeft" | "LeftStickLeft" if column > 0 => current - 1,
+            "DPadRight" | "LeftStickRight" if column + 1 < self.columns => current + 1,
+            "DPadUp" | "LeftStickUp" if current >= self.columns => current - self.columns,
+            "DPadDown" | "LeftStickDown" if current + self.columns < self.cells => {
+                current + self.columns
+            }
+            "DPadDown" | "LeftStickDown" if count > self.cells => self.cells,
+            _ => current,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Popup {
     owner: Id,
@@ -238,6 +270,31 @@ impl Navigation {
                     continue;
                 }
                 let items = &w.page_items;
+                // A horizontal pad step must not move focus to a neighbouring button.
+                if w.grid.is_none()
+                    && matches!(
+                        control.as_str(),
+                        "DPadLeft" | "LeftStickLeft" | "DPadRight" | "LeftStickRight"
+                    )
+                    && focused.is_some_and(|id| items.contains(&id) && !w.sliders.contains(&id))
+                {
+                    self.held = None;
+                    continue;
+                }
+                if let Some(grid) = w
+                    .grid
+                    .filter(|_| crate::deck_navigation::is_direction(&control))
+                {
+                    if let Some(index) =
+                        focused.and_then(|id| items.iter().position(|item| *item == id))
+                    {
+                        let next = grid.step(index, items.len(), &control);
+                        if let Some(&target) = items.get(next) {
+                            request_focus(ctx, target);
+                        }
+                    }
+                    continue;
+                }
                 let next = crate::deck_navigation::menu_index(
                     focused
                         .and_then(|id| items.iter().position(|item| *item == id))
@@ -323,6 +380,8 @@ impl Navigation {
         edit_widgets(ctx, |w| {
             if !w.page_seen {
                 w.page = None;
+                w.grid = None;
+                w.sliders.clear();
                 w.page_items.clear();
             }
             if !w.toolbar_seen {
@@ -669,7 +728,9 @@ pub fn page_scope<R>(ui: &mut Ui, id: impl Hash, contents: impl FnOnce(&mut Ui) 
     edit_widgets(ui.ctx(), |w| {
         w.page = Some(id);
         w.page_seen = true;
+        w.sliders.clear();
         w.page_collecting = true;
+        w.grid = None;
         w.page_items.clear();
         if entering {
             w.popup = None;
@@ -698,6 +759,32 @@ pub fn page_scope<R>(ui: &mut Ui, id: impl Hash, contents: impl FnOnce(&mut Ui) 
         }
     });
     result
+}
+
+/// Size and Resume have dedicated shortcuts. Keep their mouse and keyboard focus
+/// independent of the controller path from the cells to Clear.
+pub fn grid_layout(
+    ctx: &egui::Context,
+    columns: usize,
+    rows: usize,
+    last_cell: usize,
+    clear: &Response,
+) {
+    let cells = columns * rows;
+    edit_widgets(ctx, |w| {
+        if !w.page_collecting || cells == 0 || w.page_items.len() < cells {
+            return;
+        }
+        w.page_items.truncate(cells);
+        if clear.enabled() {
+            w.page_items.push(clear.id);
+        }
+        w.grid = Some(GridFocus {
+            columns,
+            cells,
+            last_cell: last_cell.min(cells - 1),
+        });
+    });
 }
 
 fn register_page_widget(ui: &Ui, response: &Response) {
@@ -1369,6 +1456,15 @@ pub fn add_sized_enabled(
     register(ui, &response, true);
     response
 }
+pub fn slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
+    let response = ui.add(slider);
+    track_focus(ui, &response);
+    if response.enabled() {
+        edit_widgets(ui.ctx(), |w| w.sliders.push(response.id));
+    }
+    response
+}
+
 pub fn checkbox(ui: &mut Ui, value: &mut bool, text: impl Into<WidgetText>) -> Response {
     let r = ui.checkbox(value, text);
     register(ui, &r, true);
@@ -1383,4 +1479,130 @@ pub fn hyperlink_to(ui: &mut Ui, text: impl Into<WidgetText>, url: impl ToString
     let r = ui.hyperlink_to(text, url);
     register(ui, &r, true);
     r
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+    #[test]
+    fn spatial_grid_clamps_edges_and_returns_to_the_same_column() {
+        let grid = GridFocus {
+            columns: 4,
+            cells: 12,
+            last_cell: 9,
+        };
+        for source in ["DPad", "LeftStick"] {
+            let step = |at, dir| grid.step(at, 13, &format!("{source}{dir}"));
+            assert_eq!(step(3, "Right"), 3);
+            assert_eq!(step(4, "Left"), 4);
+            assert_eq!(step(1, "Up"), 1);
+            assert_eq!(step(5, "Down"), 9);
+            assert_eq!(step(9, "Down"), 12);
+            assert_eq!(step(12, "Up"), 9);
+            assert_eq!(grid.step(9, 12, &format!("{source}Down")), 9);
+        }
+    }
+}
+
+#[cfg(test)]
+mod mixed_input_tests {
+    use super::*;
+    use egui::{Modifiers, PointerButton, RawInput, TouchDeviceId, TouchId, TouchPhase};
+    fn run(touch: bool) {
+        let ctx = egui::Context::default();
+        let mut nav = Navigation::default();
+        let mut enabled = false;
+        let mut gain = 3u8;
+        let mut frame = |control: &str, events: Vec<Event>| {
+            if !control.is_empty() {
+                nav.press(control);
+                nav.release(control);
+            }
+            let mut raw = RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640., 480.),
+                )),
+                ..Default::default()
+            };
+            nav.prepare_input(&ctx, &mut raw, true);
+            let mut rect = egui::Rect::NOTHING;
+            let _ = ctx.run(raw, |ctx| {
+                begin_frame(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page_scope(ui, "mixed", |ui| {
+                        rect = checkbox(ui, &mut enabled, "Enable").rect;
+                        slider(ui, egui::Slider::new(&mut gain, 0..=10));
+                    });
+                });
+                nav.show(ctx);
+            });
+            (rect, enabled, gain)
+        };
+        let pos = frame("", vec![]).0.center();
+        let owner = ctx.memory(|m| m.focused());
+        frame("DPadRight", vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), owner);
+        frame("DPadDown", vec![]);
+        assert_eq!(frame("DPadRight", vec![]).2, 4);
+        for pressed in [true, false] {
+            let mut events = vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+            if touch {
+                events.push(Event::Touch {
+                    device_id: TouchDeviceId(1),
+                    id: TouchId(1),
+                    pos,
+                    phase: if pressed {
+                        TouchPhase::Start
+                    } else {
+                        TouchPhase::End
+                    },
+                    force: None,
+                });
+            }
+            let (_, checked, value) = frame("", events);
+            assert_eq!(checked, !pressed);
+            assert_eq!(value, 4);
+        }
+        let key = |key, pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame("", vec![key(Key::Tab, true), key(Key::Tab, false)]);
+        frame("", vec![]);
+        let focus = ctx.memory(|m| m.focused()).unwrap();
+        let r = ctx.read_response(focus).unwrap();
+        if r.rect.contains(pos) {
+            assert!(!frame("", vec![key(Key::Enter, true), key(Key::Enter, false)]).1);
+        } else {
+            assert_eq!(
+                frame(
+                    "",
+                    vec![key(Key::ArrowLeft, true), key(Key::ArrowLeft, false)]
+                )
+                .2,
+                3
+            );
+        }
+    }
+    #[test]
+    fn mouse_after_controller() {
+        run(false);
+    }
+    #[test]
+    fn touch_after_controller() {
+        run(true);
+    }
 }

@@ -12,10 +12,14 @@ impl PocketLauncher {
         } else if let Some(dialog) = &self.file_dialog {
             dialog.controller_hint()
         } else if self.imports.demo().is_some() {
-            "{South}: separate games   {North}: keep launcher"
-        } else if self.remove_game.is_some() || self.release_prompt_ready() {
+            "↑↓: choose   {South}: select   {North}: keep launcher"
+        } else if self.remove_game.is_some() {
+            crate::remove_game::DELETE_HINT
+        } else if self.release_prompt_ready() {
             "{South}: confirm   {North}: cancel"
-        } else if self.library_busy && self.imports.pending().is_none() && !self.dialog_open() {
+        } else if self.imports.pending().is_some() {
+            "↑↓: choose   {South}: select   {North}: cancel import"
+        } else if self.library_busy && !self.dialog_open() {
             return None;
         } else if self.imports.setup_active() {
             "↑↓: navigate   {South}: select   {North}: keep current settings"
@@ -30,7 +34,7 @@ impl PocketLauncher {
             && self.shader_library.tuner.is_some()
             && self.file_dialog.is_none()
         {
-            "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: select   {North}: cancel"
+            "D-pad / left stick ↑↓: navigate   ←→: adjust   {South}: select   {North}: cancel   Left/right trigger: toolbar"
         } else if self.dialog_open()
             || self.library_busy
             || self.rename_draft.is_some()
@@ -45,7 +49,7 @@ impl PocketLauncher {
             {
                 "Press an input to assign it   Escape: cancel"
             } else {
-                "↑↓: navigate   {South}: select   {North}: resume   L1 + R1: grid size   L3 + R3: clear selection"
+                "D-pad / left stick: move   {South}: select   {North}: resume   L1 + R1: grid size   L3 + R3: clear selection"
             }
         } else if self.screen == Screen::Run {
             return None;

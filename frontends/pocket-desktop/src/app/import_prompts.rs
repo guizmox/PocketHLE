@@ -120,9 +120,8 @@ impl PocketLauncher {
             return;
         };
         let actions = std::mem::take(&mut self.deck_library_actions);
-        let mut split = actions.iter().any(|action| action == "South");
+        let mut split = false;
         let mut keep = actions.iter().any(|action| action == "North");
-        crate::controller_ui::claim_modal_input(ctx);
         egui::Window::new("Import demo card")
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
@@ -130,14 +129,10 @@ impl PocketLauncher {
             .show(ctx, |ui| {
                 ui.label("Keep the original launcher or create a separate library entry for each game?");
                 ui.label("Separate games each have their own directory. Shared card resources are copied.");
-                keep |= crate::controller_ui::button(
-                    ui,
-                    crate::controller_labels::text(ctx, "Keep launcher ({North})"),
-                ).clicked();
-                split |= crate::controller_ui::button(
-                    ui,
-                    crate::controller_labels::text(ctx, "Separate games ({South})"),
-                ).clicked();
+                crate::controller_ui::page_scope(ui, "demo_import", |ui| {
+                    keep |= crate::controller_ui::button(ui, "Keep launcher").clicked();
+                    split = crate::controller_ui::button(ui, "Separate games").clicked();
+                });
             });
         if keep {
             self.imports.dismiss_demo();

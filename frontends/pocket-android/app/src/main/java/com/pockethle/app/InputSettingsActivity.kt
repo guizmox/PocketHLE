@@ -94,14 +94,8 @@ class InputSettingsActivity : HostKeyActivity() {
         }
     }
 
-    private fun controllerEvent(event: KeyEvent): Boolean {
-        val sources = event.device?.sources ?: event.source
-        return sources and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
-            sources and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
-    }
-
     private fun inputName(event: KeyEvent): String? {
-        val pad = controllerEvent(event)
+        val pad = event.fromController()
         return if (pad) InputBindings.controllerName(event.keyCode)
         else
             when (event.keyCode) {
@@ -122,7 +116,7 @@ class InputSettingsActivity : HostKeyActivity() {
     }
 
     private fun recordKey(event: KeyEvent): Boolean {
-        val pad = controllerEvent(event)
+        val pad = event.fromController()
         ControllerLabels.observe(event)
         val name = inputName(event)
         if (
@@ -161,13 +155,7 @@ class InputSettingsActivity : HostKeyActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val recognized = recordKey(event)
-        if (controllerEvent(event)) {
-            if (event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
-                if (event.action == KeyEvent.ACTION_DOWN) navigateMenu(event.keyCode)
-                return true
-            }
-            return super.dispatchKeyEvent(event)
-        }
+        if (event.fromController()) return super.dispatchKeyEvent(event)
         if (handleHostKeyEvent(event)) return true
         if (event.keyCode == KeyEvent.KEYCODE_BACK)
             return super.dispatchKeyEvent(event)
@@ -234,23 +222,24 @@ class InputSettingsActivity : HostKeyActivity() {
     }
 
     // Traverse every control, including the horizontal profile and input tabs.
-    private fun navigateMenu(key: Int) {
+    override fun menuHint() = super.menuHint() + if (controllerOnly) "   L3 + R3 Assign" else ""
+
+    override fun moveMenu(direction: Int) {
+        val key = direction
         if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
             if (currentFocus is android.widget.SeekBar) sendKey(key) { super.dispatchKeyEvent(it) }
             return
         }
-        val direction = if (key == KeyEvent.KEYCODE_DPAD_UP) View.FOCUS_BACKWARD else View.FOCUS_FORWARD
+        val order = if (key == KeyEvent.KEYCODE_DPAD_UP) View.FOCUS_BACKWARD else View.FOCUS_FORWARD
         val current = currentFocus
-        val next = current?.focusSearch(direction) ?: window.decorView.getFocusables(direction).firstOrNull()
+        val next = current?.focusSearch(order) ?: window.decorView.getFocusables(order).firstOrNull()
         next?.requestFocusFromTouch()
     }
 
-    private val directions = ControllerDirections()
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) {
             recordMotion(event)
-            return directions.dispatch(event, ::navigateMenu)
         }
         return super.dispatchGenericMotionEvent(event)
     }
@@ -390,17 +379,17 @@ class InputSettingsActivity : HostKeyActivity() {
         render()
     }
 
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
         if (::state.isInitialized) {
-            out.putString("originalConfig", originalConfig)
-            out.putString("draft", state.json.toString())
+            outState.putString("originalConfig", originalConfig)
+            outState.putString("draft", state.json.toString())
         }
-        out.putBoolean("controller", controllerOnly)
-        out.putBoolean("gizmondo", gizmondo)
-        out.putBoolean("zoom", zoomKeyboard)
-        out.putString("key", selected[false])
-        out.putString("control", selected[true])
+        outState.putBoolean("controller", controllerOnly)
+        outState.putBoolean("gizmondo", gizmondo)
+        outState.putBoolean("zoom", zoomKeyboard)
+        outState.putString("key", selected[false])
+        outState.putString("control", selected[true])
     }
 
     private fun tabs(first: String, second: String, selected: Boolean, change: (Boolean) -> Unit) =
@@ -503,7 +492,7 @@ class InputSettingsActivity : HostKeyActivity() {
                 addView(body)
             }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
+        setMenuContent(root)
         val vertical = scroll ?: return
         val horizontal = keyboardScroll
         // Structural changes still rebuild views. Restore offsets after layout
@@ -706,6 +695,7 @@ class InputSettingsActivity : HostKeyActivity() {
                 val targets: List<String?>
                     get() = state.targets(pad, input, long, gizmondo)
 
+                private val captureButtons = MenuButtons()
                 var stage = 0 // capture, choose guest action, then continue/save
                 var input: String? = null
                 var started = 0L
@@ -875,9 +865,9 @@ class InputSettingsActivity : HostKeyActivity() {
                         if (!shortcuts.awaitingRelease) draw()
                         return true
                     }
-                    if (event.keyCode == KeyEvent.KEYCODE_BACK && !controllerEvent(event))
+                    if (event.keyCode == KeyEvent.KEYCODE_BACK && !event.fromController())
                         return super.dispatchKeyEvent(event)
-                    val fromPad = controllerEvent(event)
+                    val fromPad = event.fromController()
                     val name =
                         if (fromPad) InputBindings.controllerName(event.keyCode)
                         else InputBindings.keyName(event)
@@ -888,6 +878,10 @@ class InputSettingsActivity : HostKeyActivity() {
                                 name != null
                         )
                             navigate(name)
+                        return true
+                    }
+                    if (fromPad && !pad) {
+                        captureButtons.handle(event) { if (it == KeyEvent.KEYCODE_BUTTON_Y) dismiss() }
                         return true
                     }
                     if (fromPad != pad || name == null) return true

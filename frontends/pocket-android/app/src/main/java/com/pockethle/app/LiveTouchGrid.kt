@@ -60,7 +60,7 @@ internal class LiveTouchGrid(
             for (cell in 0 until grid.columns * grid.rows) {
                 val x = gameDisplayRect.left + cell % grid.columns * width
                 val y = gameDisplayRect.top + cell / grid.columns * height
-                paint.color = if (editing && cell == selected) Color.CYAN else 0x99ffffff.toInt()
+                paint.color = if (editing && !clear.hasFocus() && cell == selected) Color.CYAN else 0x99ffffff.toInt()
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = if (editing && cell == selected) 3f else 1f
                 canvas.drawRect(x, y, x + width, y + height, paint)
@@ -93,6 +93,7 @@ internal class LiveTouchGrid(
     }
 
     init {
+        overlay.isFocusableInTouchMode = true
         area.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -115,6 +116,7 @@ internal class LiveTouchGrid(
             grid.bindings.clear()
             dirty = true
             waiting = false
+            overlay.requestFocusFromTouch()
             status.text = "Grid cleared."
             overlay.invalidate()
         }
@@ -179,6 +181,7 @@ internal class LiveTouchGrid(
         if (editing && !saveChanges()) return
         if (!editing) releaseGameInput()
         editing = !editing
+        overlay.isFocusable = editing
         toggle.clearFocus()
         clear.clearFocus()
         clear.visibility = if (editing) View.VISIBLE else View.GONE
@@ -237,8 +240,7 @@ internal class LiveTouchGrid(
 
     fun key(event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
-        val controller = event.isFromSource(android.view.InputDevice.SOURCE_GAMEPAD) ||
-            event.isFromSource(android.view.InputDevice.SOURCE_JOYSTICK)
+        val controller = event.fromController()
         val name = if (controller) gridControllerName(event.keyCode)?.let {
             GridInput("controller", it).canonical().name
         } else gridKeyName(event)
@@ -258,19 +260,25 @@ internal class LiveTouchGrid(
             }
         }
         if (!editing) return false
-        if (!waiting && (toggle.hasFocus() || clear.hasFocus())) {
+        if (!waiting && controller) {
+            if (event.keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (down) moveController(event.keyCode)
+                return true
+            }
+            if (event.keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+                if (down && event.repeatCount == 0) {
+                    if (clear.hasFocus()) clear.performClick() else waitForInput()
+                }
+                return true
+            }
+        }
+        if (!waiting && !controller && (toggle.hasFocus() || clear.hasFocus())) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> {
                     if (down) {
                         toggle.clearFocus()
                         clear.clearFocus()
                         overlay.invalidate()
-                    }
-                    return true
-                }
-                KeyEvent.KEYCODE_BUTTON_A -> {
-                    if (down && event.repeatCount == 0) {
-                        (if (clear.hasFocus()) clear else toggle).performClick()
                     }
                     return true
                 }
@@ -298,6 +306,20 @@ internal class LiveTouchGrid(
             overlay.invalidate()
         }
         return true
+    }
+
+    private fun moveController(key: Int) {
+        if (clear.hasFocus()) {
+            if (key == KeyEvent.KEYCODE_DPAD_UP) overlay.requestFocusFromTouch()
+        } else if (key == KeyEvent.KEYCODE_DPAD_DOWN && selected / grid.columns == grid.rows - 1) {
+            if (grid.bindings.isNotEmpty()) clear.requestFocusFromTouch()
+        } else {
+            gridStep(selected, grid.rows * grid.columns, grid.columns, key)?.let {
+                selected = it
+                overlay.requestFocusFromTouch()
+            }
+        }
+        overlay.invalidate()
     }
 
     private fun moveSelection(x: Int, y: Int) {
@@ -333,14 +355,7 @@ internal class LiveTouchGrid(
                 ?.let { assign(GridInput("controller", it.first)) }
         }
         if (editing && !wasWaiting && before) {
-            directions.dispatch(event) { key ->
-                when (key) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> moveSelection(-1, 0)
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> moveSelection(1, 0)
-                    KeyEvent.KEYCODE_DPAD_UP -> moveSelection(0, -1)
-                    KeyEvent.KEYCODE_DPAD_DOWN -> moveSelection(0, 1)
-                }
-            }
+            directions.dispatch(event, ::moveController)
         }
         return before || editing
     }

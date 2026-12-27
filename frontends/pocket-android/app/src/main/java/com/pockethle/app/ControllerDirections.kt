@@ -71,3 +71,16 @@ internal class ToolbarTriggers {
         axes.clear()
     }
 }
+
+/** Spatial movement never wraps horizontally or leaves the grid implicitly. */
+internal fun gridStep(index: Int, count: Int, columns: Int, key: Int): Int? {
+    if (index !in 0 until count || columns <= 0) return null
+    return when (key) {
+        KeyEvent.KEYCODE_DPAD_LEFT -> if (index % columns > 0) index - 1 else null
+        KeyEvent.KEYCODE_DPAD_RIGHT -> if (index % columns < columns - 1 && index + 1 < count) index + 1 else null
+        KeyEvent.KEYCODE_DPAD_UP -> if (index >= columns) index - columns else null
+        KeyEvent.KEYCODE_DPAD_DOWN -> if (index / columns < (count - 1) / columns)
+            (index + columns).coerceAtMost(count - 1) else null
+        else -> null
+    }
+}

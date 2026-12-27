@@ -168,7 +168,9 @@ class MainActivity : HostKeyActivity() {
         dialog.show()
         applyHostFullscreen(dialog.window!!)
         if (step is AddDataModel.Step.NewFolder) return
-        dialog.getButton(if (step is AddDataModel.Step.Overwrite) android.content.DialogInterface.BUTTON_NEGATIVE else android.content.DialogInterface.BUTTON_POSITIVE)?.requestFocus()
+        if (step is AddDataModel.Step.Overwrite) {
+            dialog.configureDecision(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEUTRAL)
+        } else dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
     }
 
 
@@ -234,8 +236,8 @@ class MainActivity : HostKeyActivity() {
     private val restoreBackup = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Restore library backup")
-                .setItems(arrayOf("Merge (no overwrite)", "Merge (overwrite)", "Replace — remove existing files", "Cancel")) { _, mode ->
-                    if (mode < 3) runLibraryBackup("Validating and restoring backup…") {
+                .setItems(arrayOf("Merge (no overwrite)", "Merge (overwrite)", "Replace — remove existing files")) { _, mode ->
+                    runLibraryBackup("Validating and restoring backup…") {
                         LibraryBackup.restore(this@MainActivity, rootDir, uri, mode)
                         "Library restored."
                     }
@@ -274,7 +276,7 @@ class MainActivity : HostKeyActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
+        setMenuContent(R.layout.activity_main)
         libraryQuery = savedInstanceState?.getString("library_query").orEmpty()
         setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
 
@@ -439,14 +441,51 @@ class MainActivity : HostKeyActivity() {
         return true
     }
 
-    // A hardware keyboard can start a search without tapping the toolbar.
-    // Once focused, SearchView handles editing and the IME itself.
     private val triggers = ToolbarTriggers()
+    override fun menuHint(): String {
+        val common = "L/R Tabs   ZL/ZR Toolbar"
+        if (currentFocus in toolbarActions()) return "$common   {South} Open   {North} Content"
+        val back = if (searchItem?.isActionViewExpanded == true) "Close search" else "Back"
+        val items = when {
+            recycler.isShown -> "D-pad / stick Move   {South} Play   {East} Options"
+            libraryQuery.isBlank() -> "{South} Import"
+            else -> ""
+        }
+        return "$items   {West} Search   {North} $back   $common"
+    }
+
+    private var toolbarOrigin = RecyclerView.NO_POSITION
+
+    private fun focusContent() {
+        val card = recycler.focusedChild ?: recycler.layoutManager?.findViewByPosition(toolbarOrigin)
+            ?: recycler.getChildAt(0)
+        toolbarOrigin = RecyclerView.NO_POSITION
+        if (!recycler.isShown || card?.requestFocusFromTouch() != true) {
+            emptyState.isFocusable = true
+            emptyState.requestFocusFromTouch()
+        }
+    }
+
+    override fun moveMenu(direction: Int) {
+        if (currentFocus in toolbarActions() || libraryBusy || firstImportActive) return
+        val child = recycler.focusedChild ?: return focusContent()
+        val current = recycler.getChildAdapterPosition(child)
+        val layout = recycler.layoutManager as? GridLayoutManager ?: return
+        val target = gridStep(current, layout.itemCount, layout.spanCount, direction) ?: return
+        val card = layout.findViewByPosition(target)
+        if (card != null) card.requestFocusFromTouch() else {
+            recycler.scrollToPosition(target)
+            recycler.postOnAnimation {
+                if (currentFocus !in toolbarActions() && !libraryBusy && hasWindowFocus())
+                    layout.findViewByPosition(target)?.requestFocusFromTouch()
+            }
+        }
+    }
 
     private fun toolbarActions(): List<View> {
         val toolbar = findViewById<Toolbar>(R.id.toolbar)
         return (toolbar.getFocusables(View.FOCUS_FORWARD) + findViewById<View>(R.id.fab_import))
-            .filter { it.isShown && it.isEnabled && it.isClickable && it.isFocusable }
+            .filter { it.isShown && it.isEnabled && it.isClickable && it.isFocusable && it !is android.widget.EditText }
     }
 
     private fun stepToolbar(forward: Boolean) {
@@ -454,16 +493,31 @@ class MainActivity : HostKeyActivity() {
         val items = toolbarActions()
         if (items.isEmpty()) return
         val current = items.indexOf(currentFocus)
+        if (current < 0) {
+            toolbarOrigin = recycler.focusedChild?.let(recycler::getChildAdapterPosition)
+                ?: RecyclerView.NO_POSITION
+        }
         val index = if (forward) (current + 1) % items.size else if (current <= 0) items.lastIndex else current - 1
         items[index].requestFocusFromTouch()
+        showMenuHint()
     }
 
     override fun menuAction(code: Int) {
         val inToolbar = currentFocus in toolbarActions()
         when {
-            code == KeyEvent.KEYCODE_BUTTON_Y && searchItem?.isActionViewExpanded == true ->
-                searchItem?.collapseActionView()
-            code == KeyEvent.KEYCODE_BUTTON_Y && inToolbar -> recycler.requestFocusFromTouch()
+            code == KeyEvent.KEYCODE_BUTTON_Y -> when (libraryBack(inToolbar, searchItem?.isActionViewExpanded == true)) {
+                LibraryBack.CONTENT -> focusContent()
+                LibraryBack.CLOSE_SEARCH -> searchItem?.collapseActionView()
+                LibraryBack.SYSTEM -> super.menuAction(code)
+            }
+            code == KeyEvent.KEYCODE_BUTTON_A && !inToolbar && recycler.isShown -> {
+                val child = recycler.focusedChild
+                if (child == null) focusContent()
+                else if (child != currentFocus) child.requestFocusFromTouch()
+                else child.performClick()
+            }
+            code == KeyEvent.KEYCODE_BUTTON_A && !inToolbar && emptyState.isShown && libraryQuery.isBlank() ->
+                findViewById<View>(R.id.fab_import).performClick()
             code == KeyEvent.KEYCODE_BUTTON_B && !inToolbar -> {
                 val child = recycler.focusedChild ?: return
                 (recycler.getChildViewHolder(child) as? GameAdapter.ViewHolder)?.controllerOptions()
@@ -483,6 +537,7 @@ class MainActivity : HostKeyActivity() {
                     val tabs = findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs)
                     val delta = if (event.keyCode == KeyEvent.KEYCODE_BUTTON_R1) 1 else -1
                     if (tabs.tabCount > 0) tabs.getTabAt((tabs.selectedTabPosition + delta + tabs.tabCount) % tabs.tabCount)?.select()
+                    showMenuHint()
                 }
                 return true
             }
@@ -555,15 +610,16 @@ class MainActivity : HostKeyActivity() {
         return (widthDp / 164).coerceAtLeast(2)
     }
 
-    override fun onSaveInstanceState(out: Bundle) {
-        out.putString("first_import_queue", JSONArray(firstImportQueue.toList()).toString())
-        out.putString("first_import_draft", (firstImportDialog?.snapshot() ?: restoredFirstImport)?.toString())
-        out.putString("import_options_queue", JSONArray(importOptionsQueue.toList()).toString())
-        out.putBoolean("waiting_import_settings", waitingForImportSettings)
-        out.putString("add_data_game_id", pendingDataGameId)
-        out.putString("library_query", libraryQuery)
-        out.putBoolean("ce_tab", ceTab)
-        out.putBoolean("gizmondo_tab", gizmondoTab); super.onSaveInstanceState(out)
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("first_import_queue", JSONArray(firstImportQueue.toList()).toString())
+        outState.putString("first_import_draft", (firstImportDialog?.snapshot() ?: restoredFirstImport)?.toString())
+        outState.putString("import_options_queue", JSONArray(importOptionsQueue.toList()).toString())
+        outState.putBoolean("waiting_import_settings", waitingForImportSettings)
+        outState.putString("add_data_game_id", pendingDataGameId)
+        outState.putString("library_query", libraryQuery)
+        outState.putBoolean("ce_tab", ceTab)
+        outState.putBoolean("gizmondo_tab", gizmondoTab)
+        super.onSaveInstanceState(outState)
     }
 
     private fun showInformation(entry: GameEntry) {
@@ -645,8 +701,10 @@ class MainActivity : HostKeyActivity() {
         val visible = libraryGames.libraryResults(ceTab, gizmondoTab, libraryQuery)
         emptyState.setText(if (libraryQuery.isBlank()) R.string.empty_library else R.string.no_matching_games)
         adapter.submit(visible)
+        toolbarOrigin = RecyclerView.NO_POSITION
         recycler.visibility = if (visible.isEmpty()) View.GONE else View.VISIBLE
         emptyState.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+        refreshMenuHint()
     }
 
     private fun setLibraryBusy(message: String?) {
@@ -785,7 +843,7 @@ class MainActivity : HostKeyActivity() {
             val c = cabinets.getJSONObject(it)
             "${c.getString("name")} — ${c.getString("architecture") }"
         }.toTypedArray()
-        AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Choose installer cabinet")
+        AlertDialog.Builder(this).setTitle("Choose installer cabinet")
             .setCancelable(false)
             .setItems(labels) { _, which ->
                 setLibraryBusy("Preparing selected cabinet…")
@@ -810,7 +868,7 @@ class MainActivity : HostKeyActivity() {
                 NativeBridge.cancelPreparedImport(rootDir, token)
                 pendingImportToken = null
                 setLibraryBusy(null)
-            }.show()
+            }.showDecision()
     }
 
     private fun reviewPlatform(token: Long, game: JSONObject) {
@@ -913,7 +971,7 @@ class MainActivity : HostKeyActivity() {
         val message = "Already installed:\n" + names.joinToString("\n") +
             "\n\nReplace their files and keep saves, names and settings?" +
             if (newCount > 0) "\nAdditional applications to import: $newCount." else ""
-        AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Update existing applications?")
+        AlertDialog.Builder(this).setTitle("Update existing applications?")
             .setMessage(message).setCancelable(false)
             .setNegativeButton("Cancel import") { _, _ ->
                 NativeBridge.cancelPreparedImport(rootDir, token)
@@ -921,7 +979,7 @@ class MainActivity : HostKeyActivity() {
                 setLibraryBusy(null)
             }
             .setPositiveButton("Update applications") { _, _ -> commitPreparedImport(token, true, obj.optBoolean("gizmondo_shell")) }
-            .show()
+            .showDecision(AlertDialog.BUTTON_POSITIVE)
     }
 
     private fun commitPreparedImport(token: Long, allowUpdates: Boolean, gizmondoShell: Boolean) {
@@ -1032,8 +1090,7 @@ class MainActivity : HostKeyActivity() {
         var profile = entry.optString("draft_profile", currentProfile)
         val dialog = ControllerDialog(this, ::handleHostKeyEvent).apply {
             setTitle("Compatibility")
-            setCancelable(false)
-            controllerCancel = false
+            setCanceledOnTouchOutside(false)
         }
         val content = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
@@ -1115,6 +1172,8 @@ class MainActivity : HostKeyActivity() {
             }
             val confirm = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
             val more = dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)
+            dialog.setCancelable(false)
+            dialog.controllerCancel = false
             confirm.isEnabled = false
             more.isEnabled = false
             lifecycleScope.launch {
@@ -1133,6 +1192,8 @@ class MainActivity : HostKeyActivity() {
                     if (settings) openSettings()
                     dialog.dismiss()
                 }.onFailure { error ->
+                    dialog.setCancelable(true)
+                    dialog.controllerCancel = true
                     confirm.isEnabled = true
                     more.isEnabled = true
                     AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys())
@@ -1207,7 +1268,7 @@ class MainActivity : HostKeyActivity() {
             val id = obj.getString("id")
             val imported = listOf(obj)
             if (!updated && NativeBridge.isDemoCard(rootDir, id)) {
-                AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys()).setTitle("Import demo card")
+                AlertDialog.Builder(this).setTitle("Import demo card")
                     .setMessage("Keep the original launcher or create a separate directory and library entry for each game?")
                     .setCancelable(false)
                     .setNegativeButton("Keep launcher") { _, _ -> confirmImportedNames(imported) { enqueueImportOptions(imported) } }
@@ -1237,7 +1298,7 @@ class MainActivity : HostKeyActivity() {
                                 Snackbar.make(recycler,"Could not split card: ${e.message}",Snackbar.LENGTH_LONG).show()
                             })
                         }
-                    }.show()
+                    }.showDecision(AlertDialog.BUTTON_POSITIVE)
             } else confirmImportedNames(imported) { enqueueImportOptions(imported) }
             Snackbar.make(
                 recycler,
@@ -1257,7 +1318,7 @@ class MainActivity : HostKeyActivity() {
     }
 
     private fun confirmRemove(entry: GameEntry) {
-        AlertDialog.Builder(this).setOnKeyListener(DialogMenuKeys())
+        AlertDialog.Builder(this)
             .setTitle(R.string.remove_title)
             .setMessage(getString(R.string.remove_message, entry.displayName))
             .setPositiveButton(R.string.remove) { _, _ ->
@@ -1292,7 +1353,7 @@ class MainActivity : HostKeyActivity() {
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showDecision(AlertDialog.BUTTON_POSITIVE)
     }
 
     private var launchPending = false

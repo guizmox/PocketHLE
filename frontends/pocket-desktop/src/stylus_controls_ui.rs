@@ -547,6 +547,13 @@ impl PocketLauncher {
                                 cell_rect.size(),
                                 egui::Button::new(" ").frame(false),
                             );
+                            if response.has_focus() {
+                                if let Some(editor) = self.stylus.editor_mut() {
+                                    if editor.waiting.is_none() {
+                                        editor.selected = Some(cell);
+                                    }
+                                }
+                            }
                             if response.has_focus()
                                 || self
                                     .stylus
@@ -601,14 +608,23 @@ impl PocketLauncher {
                         if crate::controller_ui::button(ui, label).clicked() {
                             self.toggle_live_grid();
                         }
-                        if editing
-                            && crate::controller_ui::add_enabled(
-                                ui,
-                                !self.running_stylus_grid.bindings.is_empty(),
-                                egui::Button::new("Clear Grid"),
-                            )
-                            .clicked()
-                        {
+                        if !editing {
+                            return;
+                        }
+                        let clear = crate::controller_ui::add_enabled(
+                            ui,
+                            !self.running_stylus_grid.bindings.is_empty(),
+                            egui::Button::new("Clear Grid"),
+                        );
+                        let selected = self.stylus.editor().and_then(|e| e.selected).unwrap_or(0);
+                        crate::controller_ui::grid_layout(
+                            ui.ctx(),
+                            columns.into(),
+                            rows.into(),
+                            selected,
+                            &clear,
+                        );
+                        if clear.clicked() {
                             self.running_stylus_grid.bindings.clear();
                             self.grid.mark_dirty();
                             if let Some(editor) = self.stylus.editor_mut() {

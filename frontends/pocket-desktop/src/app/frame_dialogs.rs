@@ -252,15 +252,15 @@ impl PocketLauncher {
             });
         });
         self.ui_import_update(ctx);
-        self.controller_ui.show(ctx);
         if !self.library_busy {
             self.ui_demo_import(ctx);
         }
+        self.controller_ui.show(ctx);
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 
     fn ui_remove_game(&mut self, ctx: &egui::Context) {
-        if let Some(prompt) = self.remove_game.as_ref() {
+        if let Some(prompt) = self.remove_game.as_mut() {
             self.deck_nav_repeat = None;
             self.controller_ui.stop_repeat();
             let actions = std::mem::take(&mut self.deck_library_actions);

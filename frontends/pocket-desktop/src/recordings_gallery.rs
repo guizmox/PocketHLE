@@ -148,8 +148,10 @@ impl Gallery {
         if self.player.is_some() {
             "←→: seek   {South}: toggle fullscreen   {North}: back"
         } else if self.delete.is_some() {
-            "↑↓: choose   {South}: confirm   {North}: cancel"
-        } else if self.refresh_selected || self.entries.is_empty() {
+            crate::remove_game::DELETE_HINT
+        } else if self.entries.is_empty() {
+            "{South}: refresh   Shoulders: tabs   Left/right trigger: toolbar"
+        } else if self.refresh_selected {
             "{South}: refresh   ↓: captures   Shoulders: tabs   Left/right trigger: toolbar"
         } else if self.share.available() {
             "D-pad / left stick: navigate   {South}: open   {North}: back   {East}: share   {West}: delete   Shoulders: tabs   Left/right trigger: toolbar"
@@ -204,7 +206,7 @@ impl Gallery {
                     ctx,
                     "Up / down: choose · {South}: confirm · {North}: cancel",
                 ));
-                ui.horizontal(|ui| {
+                ui.vertical(|ui| {
                     cancel = ui
                         .selectable_label(!self.delete_confirm, "Cancel")
                         .clicked();
@@ -225,21 +227,12 @@ impl Gallery {
             return;
         }
         if self.delete.is_some() {
-            for action in std::mem::take(&mut actions) {
-                match action.as_str() {
-                    "North" => self.delete = None,
-                    "DPadUp" | "LeftStickUp" => self.delete_confirm = false,
-                    "DPadDown" | "LeftStickDown" => self.delete_confirm = true,
-                    "South" => {
-                        if self.delete_confirm {
-                            self.delete_capture();
-                        } else {
-                            self.delete = None;
-                        }
-                    }
-                    _ => {}
-                }
+            match crate::remove_game::deletion_choice(&mut self.delete_confirm, &actions) {
+                Some(true) => self.delete_capture(),
+                Some(false) => self.delete = None,
+                None => {}
             }
+            actions.clear();
         }
         self.show_delete_confirmation(ui.ctx());
         if self.delete.is_some() {
@@ -594,6 +587,14 @@ mod tests {
             .all(|a| a.image.is_none() && a.error.is_none()));
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn empty_gallery_only_offers_refresh_and_navigation() {
+        let mut gallery = Gallery::default();
+        gallery.refresh_selected = true;
+        let hint = gallery.controller_hint();
+        assert!(hint.contains("refresh") && !hint.contains("↓"));
+    }
+
     #[test]
     fn deleting_a_capture_preserves_other_files_and_clears_cached_selection() {
         let root = std::env::temp_dir().join(format!("pockethle-delete-{}", std::process::id()));

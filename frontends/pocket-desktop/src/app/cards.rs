@@ -129,6 +129,7 @@ impl PocketLauncher {
             },
             CardAction::Remove => {
                 self.remove_game = Some(crate::remove_game::Prompt {
+                    selected_remove: false,
                     id: game.id.clone(),
                     name: game.display_name.clone(),
                 });

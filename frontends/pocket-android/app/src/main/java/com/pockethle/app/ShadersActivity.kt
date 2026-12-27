@@ -23,7 +23,7 @@ class ShadersActivity : HostKeyActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Shaders"
-        setContentView(R.layout.activity_settings)
+        setMenuContent(R.layout.activity_settings)
         setSupportActionBar(findViewById<Toolbar>(R.id.toolbar))
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
         if (savedInstanceState == null) {
@@ -159,7 +159,7 @@ class ShadersActivity : HostKeyActivity() {
                         summary = if (ExternalShader.isPack(file.name)) "Graphics pack · Export or remove…" else "Shader · Export or remove…"
                         isPersistent = false
                         setOnPreferenceClickListener {
-                            AlertDialog.Builder(requireContext()).setOnKeyListener(DialogMenuKeys())
+                            AlertDialog.Builder(requireContext())
                                 .setTitle(file.name)
                                 .setMessage("Export a ZIP or remove this copy for all games. Original files are kept.")
                                 .setNegativeButton("Cancel", null)
@@ -168,7 +168,7 @@ class ShadersActivity : HostKeyActivity() {
                                     exportPicker.launch("${file.name}.zip")
                                 }
                                 .setPositiveButton("Remove") { _, _ -> removeShader(file.name) }
-                                .show()
+                                .showDecision(AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_POSITIVE)
                             true
                         }
                     })

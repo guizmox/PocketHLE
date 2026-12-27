@@ -459,27 +459,20 @@ impl PocketLauncher {
             return true;
         }
         if self.remove_game.is_some() {
-            if down && matches!(control, "South" | "North") {
+            if down
+                && (matches!(control, "South" | "North")
+                    || crate::deck_navigation::is_direction(control))
+            {
                 self.deck_library_actions.push(control.to_owned());
                 ctx.request_repaint();
             }
             return true;
         }
-        if self.imports.demo().is_some() && !self.library_busy {
+        if (self.imports.demo().is_some() && !self.library_busy) || self.imports.pending().is_some()
+        {
             if !down {
                 self.controller_ui.release(control);
-            } else if matches!(control, "South" | "North") {
-                self.deck_library_actions.push(control.to_owned());
-                ctx.request_repaint();
-            }
-            return true;
-        }
-        if let Some(pending) = self.imports.pending() {
-            let confirming_update =
-                matches!(pending.next_review(), pocket_library::ImportReview::Update);
-            if !down {
-                self.controller_ui.release(control);
-            } else if control == "North" || (control == "South" && confirming_update) {
+            } else if control == "North" {
                 self.deck_library_actions.push(control.to_owned());
             } else {
                 self.controller_ui.press(control);
@@ -646,14 +639,16 @@ impl PocketLauncher {
         released: bool,
     ) {
         match crate::deck_navigation::view_action(elapsed, released) {
-            Some(crate::deck_navigation::ViewAction::ToggleFullscreen) => {
+            Some(crate::deck_navigation::ViewAction::ToggleFullscreen)
+                if self.screen != Screen::Run || self.fullscreen_button() == "Select" =>
+            {
                 let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 self.set_fullscreen(ctx, !fullscreen);
             }
             Some(crate::deck_navigation::ViewAction::ReturnToLibrary) => {
                 self.return_to_library(ctx)
             }
-            None => {}
+            Some(crate::deck_navigation::ViewAction::ToggleFullscreen) | None => {}
         }
     }
 

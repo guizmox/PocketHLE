@@ -151,6 +151,7 @@ impl DataPrompt {
                             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                                 for path in pending.conflicts() { ui.label(path); }
                             });
+                            cancel |= crate::controller_ui::button(ui, "Cancel").clicked();
                             if crate::controller_ui::button(ui, "Merge").clicked() { choice = Some(true); }
                             if pending.can_replace_folder() {
                                 replace_folder = crate::controller_ui::button(ui, "Clear folder and import").clicked();
@@ -161,7 +162,7 @@ impl DataPrompt {
                         }
                     }
                     let label = if matches!(self, DataPrompt::Notice { .. }) { "Close" } else { "Cancel" };
-                    if crate::controller_ui::button(ui, label).clicked() { cancel = true; }
+                    if !matches!(self, DataPrompt::Overwrite(_)) && crate::controller_ui::button(ui, label).clicked() { cancel = true; }
                 };
                 // The first Window pass only measures disabled contents. Do not
                 // consume initial page focus until the buttons are interactive.

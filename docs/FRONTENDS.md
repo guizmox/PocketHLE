@@ -334,7 +334,9 @@ Additions are unavailable while a game is running or stopping.
 
 **Remove** asks for confirmation and deletes installed files, saves and per-game
 settings. It is unavailable while a game session is running or stopping.
-South/Enter confirms. North/Escape cancels on Desktop.
+Game and capture deletion start on **Cancel**. Press down to select removal,
+then South to confirm. North cancels. On Desktop, Enter confirms game removal
+and Escape cancels.
 
 ## Library tile metadata
 
@@ -426,7 +428,9 @@ for SDL3 labels.
 
 In PocketHLE menus, the bottom button activates and the top button goes back.
 In the library, use L/R for tabs, ZL/ZR for toolbar actions, the right button
-for game options and the left button for search. Android controls system file
+for game options and the left button for search. Back leaves the toolbar before
+closing a search. Controller hints appear in the launcher and settings during
+controller use. Android controls system file
 pickers and the on-screen keyboard. In Input, up/down moves between controls
 and left/right adjusts the selected slider.
 
@@ -447,6 +451,7 @@ To change an assignment:
 During controller capture, the next button is the input to assign.
 Once the command list opens, use up/down to browse and Enter/South to accept.
 Use North to cancel, Escape on Desktop or system Back on Android.
+North also cancels while waiting for a keyboard key.
 **Back to overview** leaves the draft unsaved. Reset restores that input device's
 factory bindings for both profiles; it still requires Save. Android loads bindings
 at game launch, so restart a running game after saving.
@@ -464,12 +469,13 @@ amber long presses, gray unassigned inputs and red reserved controls. Cyan/teal
 feedback shows physically held inputs. **Unassigned commands** lists commands
 without bindings, including Save/Load Snapshot.
 
-View/Select and Menu/Start are immutable on both platforms:
+View/Select and Menu/Start are reserved. On Desktop, a valid custom fullscreen
+binding replaces the short View press during gameplay. Holding View still works.
 
 | Input | Short press | Hold (650 ms) |
 | --- | --- | --- |
 | View/Select | Fullscreen | Return to library |
-| Menu/Start | Next scaling filter for the running application | Toggle recording on Desktop; consumed without action on Android |
+| Menu/Start | Next scaling filter, or capture actions during Desktop texture capture | Toggle recording on Desktop; consumed without action on Android |
 
 Host shortcuts take priority over assignments and touch grids. Desktop reserves
 physical F3–F12; Android reserves F3–F4 and F7–F12. In this table, unqualified actions
@@ -520,8 +526,10 @@ with a live overlay and these controls below the image:
 | Configure Grid | L2 + R2 | Enter editing |
 | Resume Game | North | Save and return to play |
 | Clear selected assignment | L3 + R3 | Remove the selected cell's binding |
-| Clear Grid | — | Remove all bindings, retaining dimensions |
+| Clear Grid | Down from the last row, then South | Remove all bindings, retaining dimensions |
 
+Navigate cells in four directions. With bindings present, Down from the last
+row reaches **Clear Grid**. Up returns to the same cell.
 These chords apply only during the grid-configuration session. Editing dims the
 image and captures input while the game continues running. Select a cell, then
 press a keyboard key, controller input or Android virtual control to bind it.

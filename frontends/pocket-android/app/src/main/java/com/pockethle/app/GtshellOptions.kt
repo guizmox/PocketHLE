@@ -178,6 +178,7 @@ internal class GtshellOptions(
                             }
                         }
                         confirmation.show()
+                        confirmation.configureDecision(AlertDialog.BUTTON_POSITIVE)
                     }
                 }
             } catch (error: RuntimeException) {

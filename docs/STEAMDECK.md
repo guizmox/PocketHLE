@@ -60,7 +60,7 @@ list, browse with up/down, then press A to accept or Y to cancel.
 - **L2/R2** move to the previous or next enabled toolbar button.
 - **Y** returns from the toolbar to the page. **X** opens game search.
 - On a game card, **A** launches and **B** opens the game menu. Y returns
-  from a submenu. Removal requires A/Enter to confirm or Y/Escape to cancel.
+  from a submenu. Removal starts on Cancel. Press down then A to remove, or Y to cancel.
 - In the file browser, **L1** goes up one folder, **R1** changes
   zones, **X** jumps to files and **B** refreshes.
 - A on a text field opens the virtual keyboard. **B** switches symbols,
@@ -88,7 +88,7 @@ physical feedback and the complete workflow are maintained in
 [the shared input-editor reference](FRONTENDS.md#visual-input-editor--desktop-and-android).
 
 The [settings reference](OPTIONS.md) lists shared and Desktop-specific options.
-Directions follow the toolbar's two-row layout. Finger scrolling and mouse/trackpad
+L2/R2 skip disabled toolbar buttons. Finger scrolling and mouse/trackpad
 selection retain the page offset. Controller navigation reveals its target. In [Compatibility](FRONTENDS.md#pocket-pc-compatibility), use the D-pad or
 stick to navigate and A to choose a value, confirm or open game settings. See
 [toolbar behavior](FRONTENDS.md#desktop-button-toolbar) and

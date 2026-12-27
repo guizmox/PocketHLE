@@ -24,9 +24,7 @@ impl PocketLauncher {
             ImportReview::Platform { id, name } => self.review_platform(ctx, id, name),
             ImportReview::CeProfile { id, name } => self.review_profile(ctx, id, name),
             ImportReview::Executable => self.review_executable(ctx),
-            ImportReview::Update => {
-                self.review_update(ctx, actions.iter().any(|action| action == "South"))
-            }
+            ImportReview::Update => self.review_update(ctx),
             ImportReview::Ready => self.apply_import(false),
         }
     }
@@ -182,7 +180,8 @@ impl PocketLauncher {
         }
     }
 
-    fn review_update(&mut self, ctx: &egui::Context, mut update: bool) {
+    fn review_update(&mut self, ctx: &egui::Context) {
+        let mut update = false;
         let Some(pending) = self.imports.pending() else {
             return;
         };
@@ -210,9 +209,9 @@ impl PocketLauncher {
                     }
                     ui.weak(crate::controller_labels::text(
                         ctx,
-                        "{South}: update · {North}: cancel",
+                        crate::remove_game::DELETE_HINT,
                     ));
-                    ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
                         cancel = crate::controller_ui::button(ui, "Cancel import").clicked();
                         update |= crate::controller_ui::button(ui, "Update applications").clicked();
                     });
