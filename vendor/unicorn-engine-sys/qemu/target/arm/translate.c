@@ -10262,6 +10262,9 @@ static bool op_div(DisasContext *s, arg_rrr *a, bool u)
 
     t1 = load_reg(s, a->rn);
     t2 = load_reg(s, a->rm);
+#ifndef TARGET_AARCH64
+    s->base.arm_work += (s->uc->arm_weights >> 16) & 255;
+#endif
     if (u) {
         gen_helper_udiv(tcg_ctx, t1, t1, t2);
     } else {
@@ -10934,6 +10937,20 @@ static bool trans_IT(DisasContext *s, arg_IT *a)
  * Legacy decoder.
  */
 
+static bool decode_vfp_with_cost(DisasContext *s, uint32_t insn)
+{
+    if (!disas_vfp(s, insn)) {
+        return false;
+    }
+#ifndef TARGET_AARCH64
+    // VFP data processing (CDP), excluding register and memory transfers.
+    if ((insn & 0x0f000010) == 0x0e000000) {
+        s->base.arm_work += s->uc->arm_weights >> 24;
+    }
+#endif
+    return true;
+}
+
 static void disas_arm_insn(DisasContext *s, unsigned int insn)
 {
     unsigned int cond = insn >> 28;
@@ -11029,7 +11046,7 @@ static void disas_arm_insn(DisasContext *s, unsigned int insn)
 
     /* TODO: Perhaps merge these into one decodetree output file.  */
     if (disas_a32(s, insn) ||
-        disas_vfp(s, insn)) {
+        decode_vfp_with_cost(s, insn)) {
         return;
     }
     /* fall back to legacy decoder */
@@ -11139,7 +11156,7 @@ static void disas_thumb2_insn(DisasContext *s, uint32_t insn)
      */
     if (disas_t32(s, insn) ||
         disas_vfp_uncond(s, insn) ||
-        ((insn >> 28) == 0xe && disas_vfp(s, insn))) {
+        ((insn >> 28) == 0xe && decode_vfp_with_cost(s, insn))) {
         return;
     }
     /* fall back to legacy decoder */
@@ -11452,6 +11469,11 @@ static void arm_post_translate_insn(DisasContext *dc)
         gen_set_label(tcg_ctx, dc->condlabel);
         dc->condjmp = 0;
     }
+#ifndef TARGET_AARCH64
+    // Charge decoded instructions only. A synthetic stop at the end of an
+    // otherwise valid block also increments num_insns in translator_loop.
+    dc->base.arm_work += (dc->uc->arm_weights >> 8) & 255;
+#endif
     translator_loop_temp_check(&dc->base);
 }
 

@@ -71,6 +71,9 @@ typedef struct DisasContextBase {
     target_ulong pc_next;
     DisasJumpType is_jmp;
     int num_insns;
+#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
+    unsigned int arm_work;
+#endif
     int max_insns;
     bool singlestep_enabled;
 } DisasContextBase;

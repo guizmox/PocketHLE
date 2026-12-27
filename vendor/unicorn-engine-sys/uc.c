@@ -1203,6 +1203,7 @@ uc_err uc_emu_start(uc_engine *uc, uint64_t begin, uint64_t until,
     uc->skip_sync_pc_on_exit = false;
     uc->stop_request = false;
 
+    uc->arm_slice_start = uc->arm_work;
     uc->emu_count = count;
     // remove count hook if counting isn't necessary
     if (count <= 0 && uc->count_hook != 0) {
@@ -3099,6 +3100,40 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
         }
         break;
     }
+
+    // A zero budget records work without preempting the guest.
+    case 0x504E:
+        if (uc->arch != UC_ARCH_ARM || uc->nested_level || rw != UC_CTL_IO_WRITE) {
+            err = UC_ERR_ARG;
+        } else {
+            uc->arm_slice_budget = va_arg(args, unsigned int);
+        }
+        break;
+
+    // Private ARM32 block telemetry. Only stopped engines may change mode.
+    case 0x504D:
+        if (uc->arch != UC_ARCH_ARM || uc->nested_level) {
+            err = UC_ERR_ARG;
+        } else if (rw == UC_CTL_IO_WRITE) {
+            unsigned int weights = va_arg(args, unsigned int);
+            if (uc->arm_weights != weights) {
+                // Mode is baked into translated code, including direct links.
+                UC_INIT(uc);
+                uc->tb_flush(uc);
+                uc->arm_weights = weights;
+                restore_jit_state(uc);
+            }
+        } else if (rw == UC_CTL_IO_READ) {
+            uint64_t *out = va_arg(args, uint64_t *);
+            if (out) {
+                *out = uc->arm_work;
+            } else {
+                err = UC_ERR_ARG;
+            }
+        } else {
+            err = UC_ERR_ARG;
+        }
+        break;
 
     case UC_CTL_CONTEXT_MODE:
 

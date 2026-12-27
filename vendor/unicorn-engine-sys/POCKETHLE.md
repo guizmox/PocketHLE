@@ -112,3 +112,50 @@ Run `python3 tools/hardware-diag/build.py` followed by
 guest code rewrites, shared mappings, cache recycling and VFP transfers.
 Windows allocation boundaries are checked portably. Exercising the Windows
 exception handler itself requires a Windows build.
+
+## ARM32 work accounting
+
+Private control `0x504D` writes four packed byte weights (block, instruction,
+extra divide, extra VFP, low byte first) or reads the engine's cumulative
+`uint64_t` through a pointer. Changing weights between runs flushes translated
+code. Zero emits no accounting code. One counts block entries for diagnostics.
+
+The ARM and Thumb decoders resolve one cost per block at translation time.
+Directly chained entries count too. Faults and skipped conditional instructions
+can overestimate work because the entire block is charged at entry. The counter
+is host telemetry and stays outside guest snapshots.
+
+Private write control `0x504E` sets a work budget per run. A nonzero budget
+yields before the next block once exhausted. Paced engines request 0.5 ms of
+modeled work per slice so the scheduler can refresh the guest tick page.
+Zero leaves only the normal host time limit.
+
+## Experimental pacing
+
+`Emulator::with_arm_profile` selects a throughput estimate for one ARM engine.
+Existing constructors and `ArmProfile::PocketHleCpu` remain unlimited.
+
+- `S3c2440` (400 MHz) uses [iPAQ rx3715 measurements](https://www.ixbt.com/pda/hp-ipaq-rx3715.shtml).
+- `Sa1110` (206 MHz) targets PocketPCMark 1.03 Dhrystone and Whetstone.
+  The [iPAQ H3870](https://www.ixbt.com/pda/hp-1910.shtml) provides a separate
+  VOBenchmark comparison for arithmetic and bulk transfers.
+- `Pxa255` (400 MHz) uses the iPAQ h2210, cross-checked against the h5550
+  in Pocket PC Mark (CHIP Indonesia, September 2003) and the
+  [Pocket LOOX 420 in VOBenchmark](https://www.ixbt.com/pda/fsc-420.shtml).
+- `Pxa270` (624 MHz) uses [VOBenchmark results for the iPAQ hx4700 and
+  Axim X50v](https://www.ixbt.com/pda/fsc-c550.shtml) at full speed. It shares
+  XScale arithmetic weights with the PXA255, including the estimated libm cost.
+
+The historical benchmark versions are unspecified.
+
+The model weights block entries, instructions, division and VFP arithmetic
+and charges completed CRT fills and copies. SA-1110 and both XScale profiles estimate
+the cost of double-precision trigonometric, exponential and logarithmic functions
+executed by the host. This estimate comes from the Whetstone workload mix,
+not individual routine timings. CPU identity and guest clocks stay unchanged.
+Caches, allocation, graphics and storage can differ substantially from
+hardware. A slow host limits throughput.
+
+Run `cargo test --release -p pocket-cpu --features unicorn` for correctness.
+Run the ignored `benchmark_unlimited` and `benchmark_counted` tests separately
+with `-- --ignored --nocapture` to compare uninstrumented and block-only times.

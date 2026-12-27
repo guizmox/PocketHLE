@@ -455,6 +455,12 @@ struct uc_struct {
         uint64_t page;
         bool covered;
     } code_hook_pages[UC_CODE_HOOK_CACHE_SIZE];
+    // PocketHLE: engine-local telemetry, outside guest snapshots.
+    uint64_t arm_work;
+    uint64_t arm_slice_start;
+    uint32_t arm_slice_budget;
+    // Private 0x504D weights, low byte first: block, instruction, DIV, VFP.
+    uint32_t arm_weights;
 };
 
 /* Translation checks consecutive addresses. Group them into 4 KiB ranges

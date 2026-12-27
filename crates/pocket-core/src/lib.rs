@@ -85,7 +85,20 @@ impl Emulator {
     pub fn with_unicorn_vfp_mode(arch: pocket_cpu::Arch, experimental_vfp: bool) -> Result<Self> {
         let cpu = pocket_cpu::unicorn::UnicornCpu::new_with_vfp_mode(arch, experimental_vfp)
             .context("creating unicorn-engine CPU instance")?;
-        Ok(Self {
+        Ok(Self::from_unicorn(cpu))
+    }
+
+    /// Select ARM pacing independently of the processor identity reported to CE.
+    #[cfg(feature = "unicorn")]
+    pub fn with_arm_profile(profile: pocket_cpu::unicorn::ArmProfile) -> Result<Self> {
+        Ok(Self::from_unicorn(
+            pocket_cpu::unicorn::UnicornCpu::with_profile(profile)?,
+        ))
+    }
+
+    #[cfg(feature = "unicorn")]
+    fn from_unicorn(cpu: pocket_cpu::unicorn::UnicornCpu) -> Self {
+        Self {
             cpu: Box::new(cpu),
             process: None,
             dispatcher: WinCeDispatcher::new(),
@@ -94,7 +107,7 @@ impl Emulator {
             requested_frame_rate_limit: None,
             instruction_budget_per_slice: 1_000_000,
             max_slices: 1024,
-        })
+        }
     }
 
     /// Select the Pocket PC physical action key after loading a process.

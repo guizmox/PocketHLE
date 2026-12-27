@@ -79,7 +79,19 @@ pub fn resume_main_loop(
                 continue;
             }
         }
-        match slices.execute(cpu, process, dispatcher, pc)? {
+        // Never pace inside the process gate. Large transfers still allow
+        // frontend polling and control requests between short waits.
+        let delay = cpu.execution_delay()?;
+        let quantum = Duration::from_millis(5);
+        if !delay.is_zero() {
+            std::thread::sleep(delay.min(quantum));
+        }
+        let step = if delay > quantum {
+            Step::Present(pc)
+        } else {
+            slices.execute(cpu, process, dispatcher, pc)?
+        };
+        match step {
             Step::Stop => return Ok(()),
             Step::Resume(next) => {
                 pc = next;

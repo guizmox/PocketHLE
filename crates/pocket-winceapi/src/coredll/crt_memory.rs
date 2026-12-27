@@ -9,6 +9,8 @@ pub(super) fn memset(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     let len = ctx.arg_u32(2)?;
     ctx.cpu
         .fill_mem(dst, val, len, &mut ctx.kernel.mem_op_scratch)?;
+    ctx.cpu
+        .account_transfer(pocket_cpu::MemoryTransfer::Fill, len);
     Ok(DispatchOutcome::ReturnedR0(dst))
 }
 
@@ -39,6 +41,8 @@ pub(super) fn ce_safe_copy_memory(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         ctx.cpu.write_mem(dest + offset, bytes)?;
         copied += chunk;
     }
+    ctx.cpu
+        .account_transfer(pocket_cpu::MemoryTransfer::Copy, len);
     sync_direct_framebuffer_write(ctx, dest, len as usize)?;
     Ok(DispatchOutcome::ReturnedR0(1))
 }
@@ -76,6 +80,8 @@ pub(super) fn memcpy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         }
     }
     ctx.cpu.write_mem(dst, &ctx.kernel.mem_op_scratch[..len])?;
+    ctx.cpu
+        .account_transfer(pocket_cpu::MemoryTransfer::Copy, len as u32);
     sync_direct_framebuffer_write(ctx, dst, len)?;
     Ok(DispatchOutcome::ReturnedR0(dst))
 }

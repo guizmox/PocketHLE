@@ -172,7 +172,24 @@ fn fill_buffer(scratch: &mut Vec<u8>, value: u8, len: usize) -> &[u8] {
     &scratch[..len]
 }
 
+/// Guest CRT transfers implemented by the host rather than guest instructions.
+#[derive(Clone, Copy, Debug)]
+pub enum MemoryTransfer {
+    Fill,
+    Copy,
+}
+
 pub trait Cpu: std::any::Any {
+    /// Time still owed for completed work. Called outside the execution gate.
+    fn execution_delay(&mut self) -> Result<std::time::Duration, CpuError> {
+        Ok(std::time::Duration::ZERO)
+    }
+
+    fn account_transfer(&mut self, _kind: MemoryTransfer, _bytes: u32) {}
+
+    /// One double-precision transcendental function evaluated on the host.
+    fn account_transcendental(&mut self) {}
+
     fn arch(&self) -> Arch;
 
     /// Optional ARM register-only helper, handled inside the CPU run loop.

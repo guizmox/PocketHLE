@@ -913,6 +913,11 @@ fn invoke(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         "??_9@$BME@AA" => Some(49),
         "??_9@$BMI@AA" => Some(50),
         "??_9@$BOM@AA" => Some(59),
+        // The native toolbar owns the client area, including its background.
+        // Forward the original message through the subclass default procedure.
+        "?OnPaint@CToolBar@@IAAXXZ" | "?OnEraseBkgnd@CToolBar@@IAAHPAVCDC@@@Z" => {
+            return super::window_dispatch::last_message_default(ctx);
+        }
         _ => None,
     };
     if let Some(slot) = slot {
@@ -940,6 +945,41 @@ mod tests {
     use crate::bluetooth::tests::call;
     use pocket_cpu::{regs::ArmReg, Cpu};
     use pocket_kernel::DispatchOutcome;
+    #[test]
+    fn toolbar_paint_messages_reach_the_original_control_procedure() {
+        let (mut cpu, mut k, mut d) = framework_setup();
+        let thread = result(call(
+            &mut cpu,
+            &mut k,
+            &mut d,
+            "mfcce300.dll",
+            "?AfxGetThreadState@@YAPAV_AFX_THREAD_STATE@@XZ",
+            &[],
+        ));
+        cpu.write_mem(0x2000, &0x2400u32.to_le_bytes()).unwrap();
+        cpu.write_mem(0x2400 + 40 * 4, &0x6000u32.to_le_bytes())
+            .unwrap();
+        for entry in super::CTOOLBAR {
+            let message = entry.fields[0];
+            let dc = if message == 20 { 0x1234u32 } else { 0 };
+            cpu.write_mem(thread + 0x40, &message.to_le_bytes())
+                .unwrap();
+            cpu.write_mem(thread + 0x44, &dc.to_le_bytes()).unwrap();
+            let name = format!("{}{}", super::ENTRY, entry.method);
+            let jump = call(&mut cpu, &mut k, &mut d, "coredll.dll", &name, &[0x2000]);
+            assert!(matches!(jump, DispatchOutcome::JumpTo(0x6000)));
+            assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 0x2000);
+            assert_eq!(cpu.read_reg(ArmReg::R1).unwrap(), message);
+            assert_eq!(cpu.read_reg(ArmReg::R2).unwrap(), dc);
+            cpu.write_reg(ArmReg::R0, 1).unwrap();
+            super::super::callbacks::return_from_callback(&mut cpu, &mut k, &mut d);
+            assert_eq!(
+                result(call(&mut cpu, &mut k, &mut d, "coredll.dll", &name, &[])),
+                1
+            );
+        }
+    }
+
     #[test]
     fn dialog_command_entries_call_the_live_virtual_override_and_release_their_continuation() {
         let (mut cpu, mut k, mut d) = framework_setup();

@@ -39,6 +39,10 @@ void translator_loop(const TranslatorOps *ops, DisasContextBase *db,
     struct uc_struct *uc = (struct uc_struct *)cpu->uc;
     TCGContext *tcg_ctx = uc->tcg_ctx;
     TCGOp *prev_op = NULL;
+#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
+    TCGOp *work_op = NULL;
+    db->arm_work = uc->arm_weights & 255;
+#endif
     bool block_hook = false;
 
     /* Initialize DisasContext */
@@ -83,7 +87,22 @@ void translator_loop(const TranslatorOps *ops, DisasContextBase *db,
     // tcg_dump_ops(tcg_ctx, false, "translator loop");
 
     /* Start translating.  */
-    gen_tb_start(tcg_ctx, db->tb);
+#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
+    // ARM has no delay slots. Fold accounting into the block exit check
+    // so chained blocks still make just one helper call.
+    if (uc->arm_weights) {
+        TCGv_ptr ptr = tcg_const_ptr(tcg_ctx, uc);
+        TCGv_i32 weight = tcg_temp_new_i32(tcg_ctx);
+        tcg_gen_movi_i32(tcg_ctx, weight, 0);
+        work_op = tcg_last_op(tcg_ctx);
+        gen_helper_arm_account_work(tcg_ctx, ptr, weight);
+        tcg_temp_free_i32(tcg_ctx, weight);
+        tcg_temp_free_ptr(tcg_ctx, ptr);
+    } else
+#endif
+    {
+        gen_tb_start(tcg_ctx, db->tb);
+    }
     // tcg_dump_ops(tcg_ctx, false, "tb start");
 
     ops->tb_start(db, cpu);
@@ -142,6 +161,13 @@ _end_loop:
     /* Emit code to exit the TB, as indicated by db->is_jmp.  */
     ops->tb_stop(db, cpu);
     gen_tb_end(tcg_ctx, db->tb, db->num_insns - bp_insn);
+#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
+    // Resolve the immediate once, before TCG optimization. Early faults
+    // and predicated instructions are charged at whole-block granularity.
+    if (work_op) {
+        tcg_set_insn_param(work_op, 1, db->arm_work);
+    }
+#endif
     // tcg_dump_ops(tcg_ctx, false, "tb end");
 
     /* The disas_log hook may use these values rather than recompute.  */

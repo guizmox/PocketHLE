@@ -27,6 +27,13 @@ use execution_snapshot::HookKind;
 mod memory_snapshot;
 pub use memory_snapshot::ArmMemorySnapshot;
 
+#[cfg(test)]
+#[path = "unicorn_blocks.rs"]
+mod blocks;
+#[path = "unicorn_pacing.rs"]
+mod pacing;
+pub use pacing::ArmProfile;
+
 #[path = "slice_timer.rs"]
 mod slice_timer;
 
@@ -142,6 +149,7 @@ pub struct UnicornCpu {
     inline_error: Rc<RefCell<Option<String>>>,
     #[cfg(test)]
     backend_runs: u64,
+    pacer: Option<Box<pacing::Pacer>>,
     // Keep alternating operands (for example CRT buffer comparisons) from
     // enumerating every Unicorn mapping on each permission probe.
     guest_access_regions: [Cell<Option<GuestAccessRegion>>; 4],
@@ -288,6 +296,7 @@ impl UnicornCpu {
             inline_error: Rc::new(RefCell::new(None)),
             #[cfg(test)]
             backend_runs: 0,
+            pacer: None,
             guest_access_regions: Default::default(),
             next_guest_access_region: Cell::new(0),
             images,
@@ -778,6 +787,7 @@ impl Cpu for UnicornCpu {
         }
         let operation = Rc::new(Cell::new(operation));
         let selected = operation.clone();
+        let calls = self.pacer.as_ref().map(|p| p.transcendental_calls.clone());
         let error = self.inline_error.clone();
         let stop = self.stop_requested.clone();
         let callback = move |uc: &mut Unicorn<'_, ()>, address: u64, _size: u32| {
@@ -788,6 +798,11 @@ impl Cpu for UnicornCpu {
                     Some(format!("inline arithmetic at 0x{address:08x}: {failure:?}"));
                 *stop.borrow_mut() = true;
                 let _ = uc.emu_stop();
+            } else if let Some(count) = &calls {
+                use crate::arithmetic64::Arithmetic64::{DoubleCosine, DoubleSine};
+                if matches!(selected.get(), DoubleSine | DoubleCosine) {
+                    count.set(count.get() + 1);
+                }
             }
         };
         let id = self
@@ -1424,9 +1439,45 @@ impl Cpu for UnicornCpu {
         Ok(())
     }
 
+    fn execution_delay(&mut self) -> Result<std::time::Duration, CpuError> {
+        match &mut self.pacer {
+            Some(pacer) => pacer.delay(&self.uc),
+            None => Ok(std::time::Duration::ZERO),
+        }
+    }
+
+    fn account_transcendental(&mut self) {
+        if let Some(pacer) = &self.pacer {
+            let count = &pacer.transcendental_calls;
+            count.set(count.get() + 1);
+        }
+    }
+
+    fn account_transfer(&mut self, kind: crate::MemoryTransfer, bytes: u32) {
+        if let Some(pacer) = &mut self.pacer {
+            pacer.transfer(kind, bytes);
+        }
+    }
+
     fn set_slice_timeout_us(&mut self, timeout_us: u64) -> Result<(), CpuError> {
+        // Limit bursts between observations, including API-free guest loops.
+        let timeout_us = if self.pacer.is_some() {
+            timeout_us.min(1000)
+        } else {
+            timeout_us
+        };
         if timeout_us == self.scheduler_timeout_us {
             return Ok(());
+        }
+        if let Some(pacer) = &self.pacer {
+            pacing::set_budget(
+                &mut self.uc,
+                if timeout_us == 0 {
+                    0
+                } else {
+                    pacer.slice_budget()
+                },
+            )?;
         }
         if timeout_us != 0 && self.scheduler_timer.is_none() {
             self.scheduler_timer = Some(

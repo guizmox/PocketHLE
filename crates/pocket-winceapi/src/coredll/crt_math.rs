@@ -110,41 +110,50 @@ fn libm_binary_s<F: FnOnce(f32, f32) -> f32>(
     Ok(ret_f32(f(a, b)))
 }
 
+fn transcendental(
+    ctx: &mut CallCtx<'_>,
+    f: fn(f64) -> f64,
+) -> Result<DispatchOutcome, KernelError> {
+    let result = libm_unary_d(ctx, f)?;
+    ctx.cpu.account_transcendental();
+    Ok(result)
+}
+
 fn m_sin(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::sin)
+    transcendental(c, f64::sin)
 }
 fn m_cos(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::cos)
+    transcendental(c, f64::cos)
 }
 fn m_tan(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::tan)
+    transcendental(c, f64::tan)
 }
 fn m_asin(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::asin)
+    transcendental(c, f64::asin)
 }
 fn m_acos(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::acos)
+    transcendental(c, f64::acos)
 }
 fn m_atan(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::atan)
+    transcendental(c, f64::atan)
 }
 fn m_sinh(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::sinh)
+    transcendental(c, f64::sinh)
 }
 fn m_cosh(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::cosh)
+    transcendental(c, f64::cosh)
 }
 fn m_tanh(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::tanh)
+    transcendental(c, f64::tanh)
 }
 fn m_exp(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::exp)
+    transcendental(c, f64::exp)
 }
 fn m_log(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::ln)
+    transcendental(c, f64::ln)
 }
 fn m_log10(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_unary_d(c, f64::log10)
+    transcendental(c, f64::log10)
 }
 fn m_sqrt(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     libm_unary_d(c, f64::sqrt)
@@ -179,10 +188,14 @@ fn m_copysign(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 }
 
 fn m_atan2(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_d(c, f64::atan2)
+    let result = libm_binary_d(c, f64::atan2)?;
+    c.cpu.account_transcendental();
+    Ok(result)
 }
 fn m_pow(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    libm_binary_d(c, f64::powf)
+    let result = libm_binary_d(c, f64::powf)?;
+    c.cpu.account_transcendental();
+    Ok(result)
 }
 fn m_fmod(c: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     libm_binary_d(c, |a, b| a % b)

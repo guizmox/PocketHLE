@@ -182,18 +182,38 @@ static QEMU_NOINLINE void check_exit_request_slow(uc_engine *uc,
     }
 }
 
-void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot)
+static inline bool block_stop_requested(uc_engine *uc)
 {
-    uc_engine *uc = p;
-
     /* A PC redirect restarts cpu_exec and clears the CPU-local exit flag.
      * A concurrent timeout can already have set stop_request at that point.
      * Honor that persistent request too: otherwise a code hook can be skipped
      * by helper_uc_tracecode while the intercepted instruction still runs. */
-    if (unlikely((cpu_loop_exit_requested(uc->cpu) || uc->stop_request) &&
-                 !in_delay_slot)) {
+    return cpu_loop_exit_requested(uc->cpu) || uc->stop_request;
+}
+
+void HELPER(check_exit_request)(void *p, uint32_t in_delay_slot)
+{
+    uc_engine *uc = p;
+    if (unlikely(block_stop_requested(uc) && !in_delay_slot)) {
         /* Capture the translated caller's PC before entering the slow path. */
         check_exit_request_slow(uc, GETPC());
     }
 }
 
+#if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
+void HELPER(arm_account_work)(void *p, uint32_t weight)
+{
+    uc_engine *uc = p;
+    if (unlikely(block_stop_requested(uc))) {
+        check_exit_request_slow(uc, GETPC());
+    }
+    // Yield before charging the next block. On resume it is entered once.
+    if (uc->arm_slice_budget &&
+        uc->arm_work - uc->arm_slice_start >= uc->arm_slice_budget) {
+        uc->stop_request = true;
+        cpu_exit(uc->cpu);
+        check_exit_request_slow(uc, GETPC());
+    }
+    uc->arm_work += weight;
+}
+#endif
