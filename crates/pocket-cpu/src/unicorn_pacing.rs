@@ -69,8 +69,8 @@ struct Model {
     instruction: u8,
     divide_extra: u8,
     float_extra: u8,
-    // Optional operation-specific weights in cycles, in addition to the instruction.
-    single_ops: [u8; 4],
+    // Extra cycles for F32 add/sub, multiply, integer and precision conversion, compare.
+    single_ops: [u8; 5],
     math: MathCosts,
     fill_mb_s: u32,
     copy_mb_s: u32,
@@ -103,7 +103,7 @@ const S3C2440: Model = Model {
     write_allocate: false,
     mixed_pair_cycles: 0,
     measured_miss_cycles: None,
-    single_ops: [0; 4],
+    single_ops: [0; 5],
     page_switch_cycles: 0,
 };
 
@@ -129,8 +129,8 @@ const GIZMONDO: Model = Model {
     fill_mb_s: 186,                        // 182087 KiB/s
     copy_mb_s: 60,                         // 59001 KiB/s
     measured_miss_cycles: Some((80, 160)), // HARDWARE DIAG: ~200 ns per line, ~400 ns per page
-    // HARDWARE DIAG single add, multiply, integer and precision conversions.
-    single_ops: [42, 36, 50, 16],
+    // Estimate comparison cost from the two comparisons in the reciprocal series.
+    single_ops: [42, 36, 50, 16, 88],
     page_switch_cycles: 32,
     ..S3C2440
 };
@@ -152,7 +152,7 @@ const SA1110: Model = Model {
     mixed_pair_cycles: 7_200,
     write_allocate: false,
     measured_miss_cycles: None,
-    single_ops: [0; 4],
+    single_ops: [0; 5],
     page_switch_cycles: 0,
 };
 
@@ -182,7 +182,7 @@ impl Model {
             write_allocate: true,
             mixed_pair_cycles: 6_400,
             measured_miss_cycles: None,
-            single_ops: [0; 4],
+            single_ops: [0; 5],
             page_switch_cycles: 0,
         }
     }
@@ -225,8 +225,8 @@ impl Model {
     }
 }
 
-pub(super) fn configure(uc: &mut Unicorn<'_, ()>, weights: u64, scalar: u32) -> uc_error {
-    // SAFETY: stopped engine, one uint64_t followed by an unsigned int.
+pub(super) fn configure(uc: &mut Unicorn<'_, ()>, weights: u64, scalar: u64) -> uc_error {
+    // SAFETY: stopped engine, two uint64_t arguments.
     unsafe {
         uc_ctl(
             uc.get_handle(),
@@ -307,11 +307,12 @@ impl UnicornCpu {
             ArmProfile::Pxa270 => &PXA270,
             ArmProfile::Pxa270At520 => &PXA270_520,
         };
-        let scalar = model.single_ops.map(|cycles| {
-            u8::try_from(u32::from(cycles) * model.units_per_cycle)
-                .expect("scalar weight exceeds one byte")
-        });
-        let result = configure(&mut cpu.uc, model.weights(), u32::from_le_bytes(scalar));
+        let mut scalar = [0; 8];
+        for (byte, cycles) in scalar.iter_mut().zip(model.single_ops) {
+            *byte = u8::try_from(u32::from(cycles) * model.units_per_cycle)
+                .expect("scalar weight exceeds one byte");
+        }
+        let result = configure(&mut cpu.uc, model.weights(), u64::from_le_bytes(scalar));
         if result != uc_error::OK {
             return Err(CpuError::Backend(format!(
                 "configuring ARM work: {result:?}"

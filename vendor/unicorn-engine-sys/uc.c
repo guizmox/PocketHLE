@@ -3154,7 +3154,7 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
             err = UC_ERR_ARG;
         } else if (control == UC_CTL_WRITE(0x504D, 2)) {
             uint64_t weights = va_arg(args, uint64_t);
-            unsigned scalar = va_arg(args, unsigned);
+            uint64_t scalar = va_arg(args, uint64_t);
             if (uc->arm_weights != weights || uc->arm_scalar_weights != scalar) {
                 // Mode is baked into translated code, including direct links.
                 UC_INIT(uc);

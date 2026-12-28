@@ -172,6 +172,9 @@ about 200 ns extra per line. Random reads suggest a further 400 ns on a page
 miss or 80 ns when a refill switches to a resident page (64–256 KiB tests).
 These are alternative charges. Single-precision add and multiply use the
 individual loop timings. Conversion costs split each round trip equally.
+The F32 comparison weight (88 cycles) splits the residual cost of the
+reciprocal series between its two comparisons. This is a throughput estimate.
+The model misses the fall in random read throughput at 16 KiB.
 Software math estimates exclude loop work. Double square root
 failed its reference check on the console and is excluded.
 

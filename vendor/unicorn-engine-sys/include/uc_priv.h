@@ -478,7 +478,8 @@ struct uc_struct {
     bool arm_track_code;
     // Private 0x504D weights, low byte first: block, instruction, DIV, VFP.
     uint64_t arm_weights;
-    uint32_t arm_scalar_weights;
+    // F32 bytes, low first: add/sub, multiply, integer conversion, precision, compare.
+    uint64_t arm_scalar_weights;
     struct arm_memory_cost *arm_memory;
 };
 

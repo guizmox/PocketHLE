@@ -10947,7 +10947,7 @@ static bool decode_vfp_with_cost(DisasContext *s, uint32_t insn)
     if ((insn & 0x0f000010) == 0x0e000000) {
         uint64_t weights = s->uc->arm_weights;
         unsigned cost = (weights >> 24) & 255;
-        uint32_t scalar = s->uc->arm_scalar_weights;
+        uint64_t scalar = s->uc->arm_scalar_weights;
         if ((weights >> 32) || scalar) {
             // Scalar VFP opcode excludes the D register extension (bit 22).
             unsigned op = (insn >> 20) & 0xb;
@@ -10956,8 +10956,10 @@ static bool decode_vfp_with_cost(DisasContext *s, uint32_t insn)
             if (scalar && !fp64 && (op == 2 || op == 3)) {
                 cost = (scalar >> (op == 3 ? 0 : 8)) & 255;
             } else if (scalar && op == 11 && (insn & 0x40)) {
-                if (sub == 7) { // VCVT between single and double
-                    cost = scalar >> 24;
+                if (!fp64 && (sub == 4 || sub == 5)) { // VCMP/VCMPE, register or zero
+                    cost = (scalar >> 32) & 255;
+                } else if (sub == 7) { // VCVT between single and double
+                    cost = (scalar >> 24) & 255;
                 } else if (!fp64 && (sub == 8 || sub == 12 || sub == 13)) {
                     cost = (scalar >> 16) & 255; // VCVT between integer and single
                 }

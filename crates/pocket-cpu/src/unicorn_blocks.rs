@@ -242,7 +242,13 @@ fn gizmondo_native_vfp_charges_precision_and_operation_once() {
         (0xeebd_0ac0, 50),     // vcvt.s32.f32
         (0xeeb7_0ac0, 16),     // vcvt.f64.f32
         (0xeeb7_0bc0, 16),     // vcvt.f32.f64
-        (0xeeb4_0a40, 27),     // vcmp.f32 retains the default cost
+        (0xeeb4_0a60, 88),     // vcmp.f32 s0, s1
+        (0xeeb4_0ae0, 88),     // vcmpe.f32 s0, s1
+        (0xeeb5_0a40, 88),     // vcmp.f32 s0, #0
+        (0xeeb5_0ac0, 88),     // vcmpe.f32 s0, #0
+        (0xeeb4_0b41, 27),     // vcmp.f64
+        (0xeeb0_0ac0, 27),     // vabs.f32
+        (0xeef1_fa10, 0),      // vmrs
         (0xee00_0a10, 0),      // vmov
     ] {
         let mut cpu = UnicornCpu::with_profile(ArmProfile::Gizmondo).unwrap();
@@ -270,6 +276,33 @@ fn changing_scalar_costs_invalidates_translated_blocks() {
             .emu_start(BASE.into(), (BASE + 4).into(), 0, 0)
             .unwrap();
         assert_eq!(entries(&cpu) - before, expected);
+    }
+}
+
+#[test]
+fn thumb_comparison_uses_the_high_weight_byte_only_while_paced() {
+    let mut cpu = workloads()[0].engine();
+    // Thumb-2 VCMP.F32 s0, s1 followed by VMRS r0, FPSCR.
+    let code = [0xeeb4_0a60u32, 0xeef1_0a10]
+        .into_iter()
+        .flat_map(|op| op.rotate_left(16).to_le_bytes())
+        .collect::<Vec<_>>();
+    cpu.write_mem(BASE, &code).unwrap();
+    let weights = u64::from(u32::from_le_bytes([1, 2, 0, 3]));
+    for (base, scalar, expected) in [
+        (0, 0, 0),
+        (weights, 0, 8),
+        (weights, 176u64 << 32, 181),
+        (weights, 0, 8),
+        (0, 0, 0),
+    ] {
+        assert_eq!(pacing::configure(&mut cpu.uc, base, scalar), uc_error::OK);
+        let before = entries(&cpu);
+        cpu.uc
+            .emu_start(u64::from(BASE | 1), u64::from(BASE + 8), 0, 0)
+            .unwrap();
+        assert_eq!(entries(&cpu) - before, expected);
+        assert_eq!(cpu.read_reg(ArmReg::R0).unwrap() >> 28, 0b0110);
     }
 }
 
