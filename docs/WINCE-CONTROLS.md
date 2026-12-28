@@ -171,6 +171,10 @@ the existing control state representation. Dropdown combo GetWindowRect excludes
 height; CBS_SIMPLE retains its full rectangle, since its list is always visible.
 The requested dropdown height is retained for popup layout.
 
+Standalone PocketPC/WinMobile dialogs requesting `System` use the emulated
+system grid (7 × 14) and Tahoma for text. Actual ROM metrics may vary. Empty margins
+can be clipped without scaling the controls. Named fonts retain their own metrics.
+
 A live template-dialog panel takes precedence over the legacy implicit canvas
 handle. Client-origin queries and backing-layer composition both use its actual
 position, border and caption, including after a move. A panel-only window does

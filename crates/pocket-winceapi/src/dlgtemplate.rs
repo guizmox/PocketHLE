@@ -73,9 +73,8 @@ pub struct DialogTemplate {
 ///
 /// `MapDialogRect` scales by the dialog's base units: a quarter of the
 /// average character width horizontally, an eighth of the character
-/// height vertically. Those come from the dialog's font, and a template
-/// without `DS_SETFONT` — Solitaire's panel is one — uses the system
-/// font, so a single pair of constants covers every dialog we see.
+/// height vertically. Templates without a font and Pocket PC dialogs
+/// requesting the System alias use the device's default units.
 ///
 /// The pair below is fitted to the Windows CE 4.0 shell font: it
 /// reproduces Solitaire's reference layout exactly, with its 44x13 DLU

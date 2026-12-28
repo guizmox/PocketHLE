@@ -4502,3 +4502,74 @@ fn true_colour_dib_accepts_fixed_palette_storage_only_for_rgb() {
     assert_eq!(call(&mut ctx, create_dib_section, args), 0);
     assert_eq!(ctx.cpu.read_u32_le(0x2100).unwrap(), 0);
 }
+
+#[test]
+fn handheld_system_dialog_keeps_the_device_grid_when_only_margins_overflow() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    kernel.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
+    kernel.framebuffer =
+        pocket_kernel::framebuffer::deferred::DeferredFramebuffer::new(Framebuffer::new(240, 320))
+            .unwrap();
+    // Standard DLGTEMPLATE with one button, in dialog units.
+    let mut words = vec![0x40u16, 0x8000, 0, 0, 1, 0, 0, 150, 180, 0, 0, 0, 8];
+    words.extend("sYsTeM".encode_utf16());
+    words.push(0);
+    words.extend([0, 0x5000, 0, 0, 2, 4, 134, 16, 42, 0xffff, 0x80, 0, 0]);
+    cpu.write_mem(
+        0x2000,
+        &words
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let thunk = thunk_at(0x70000100);
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    build_dialog_from_template_for(&mut ctx, 0x2000, FAKE_DIALOG_HWND, true).unwrap();
+    let panel = ctx.kernel.controls.panel(FAKE_DIALOG_HWND).unwrap();
+    assert_eq!((panel.x, panel.w), (0, 240));
+    assert!(panel.y >= 0 && panel.y + panel.h <= 320);
+    assert_eq!(
+        ctx.kernel.window_aux.dialog_units[&FAKE_DIALOG_HWND],
+        [7, 14]
+    );
+    let child = ctx.kernel.controls.children_of(FAKE_DIALOG_HWND)[0];
+    let button = ctx.kernel.controls.get(child).unwrap();
+    assert_eq!((button.x, button.y, button.w, button.h), (3, 7, 234, 28));
+    let font = pocket_kernel::text::selected(&ctx.kernel.gdi, button.font).unwrap();
+    assert_eq!((font.face_name().as_str(), font.height), ("Tahoma", -11));
+
+    let mut template = read_dialog_template(&mut ctx, 0x2000).unwrap();
+    template.items[0].cx = 150;
+    let (_, fitted) = fitted_dialog_units(&mut ctx, &template, FAKE_DIALOG_HWND, true);
+    assert!(fitted.x_to_px(152) <= 240);
+}
+
+#[test]
+fn handheld_dialog_alias_does_not_override_named_fonts_or_other_devices() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let thunk = thunk_at(0x70000100);
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    let mut template = crate::dlgtemplate::parse(&[0; 24]).unwrap();
+    for (action, name) in [
+        (pocket_kernel::gapi::VK_RETURN, "Arial"),
+        (pocket_kernel::gapi::VK_A, "System"),
+    ] {
+        ctx.kernel.gapi_action_key = action;
+        template.font = Some((16, name.into()));
+        let (handle, units) = dialog_units(&mut ctx, &template);
+        let font = pocket_kernel::text::selected(&ctx.kernel.gdi, handle.unwrap()).unwrap();
+        assert_eq!(font.face_name(), name);
+        assert!(units.base_y > 14);
+    }
+}

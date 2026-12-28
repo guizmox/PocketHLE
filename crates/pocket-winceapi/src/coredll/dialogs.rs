@@ -836,29 +836,21 @@ pub(crate) fn read_dialog_template(
     Some(tmpl)
 }
 
-/// Create the panel and controls a `DLGTEMPLATE` describes.
-///
-/// On a device `USER` walks the template and creates every child before
-/// `WM_INITDIALOG` is delivered, so the `DialogProc` can already reach
-/// them with `GetDlgItem` — which is exactly what Solitaire does, calling
-/// `GetDlgItem` ten times and `SetDlgItemTextW` four times for its Time
-/// and Score readouts. Ignoring the template left the dialog an empty
-/// rectangle and those calls addressing nothing.
+fn pocket_pc_system_font(kernel: &KernelState, tmpl: &crate::dlgtemplate::DialogTemplate) -> bool {
+    kernel.standalone_pocket_pc()
+        && tmpl
+            .font
+            .as_ref()
+            .is_some_and(|(_, face)| face.eq_ignore_ascii_case("System"))
+}
 
-/// Materialise a `DLGTEMPLATE` as a panel owned by `owner_hwnd`.
-///
-/// `modal` marks a `DialogBox*` dialog rather than a `CreateDialog*`
-/// one, which changes three things. It is centred on screen: a modal
-/// dialog is authored against the screen it was designed for, and unlike
-/// Solitaire's docked button strip it has no code of its own to
-/// reposition itself afterwards. It is shown whether or not the template
-/// says `WS_VISIBLE`. And it gets the Windows CE caption bar, with the
-/// OK box that is the only way to dismiss a dialog on that shell.
 pub(crate) fn dialog_units(
     ctx: &mut CallCtx<'_>,
     tmpl: &crate::dlgtemplate::DialogTemplate,
 ) -> (Option<u32>, crate::dlgtemplate::Dlu) {
+    let system = pocket_pc_system_font(ctx.kernel, tmpl);
     let dialog_font = tmpl.font.as_ref().map(|(points, name)| {
+        let name = if system { "Tahoma" } else { name.as_str() };
         let mut raw = [0u8; 92];
         // WinCE reports 96 logical DPI. A dialog point size specifies EM height.
         let height = -((i32::from(*points).clamp(1, 192) * 96 + 36) / 72);
@@ -871,6 +863,11 @@ pub(crate) fn dialog_units(
         let font = pocket_kernel::gdi::Font::from_logfont(raw);
         ctx.kernel.gdi.create_dialog_font(font)
     });
+    // System denotes the device dialog grid (GetDialogBaseUnits). The
+    // requested point size still applies to text drawn by the controls.
+    if system {
+        return (dialog_font, crate::dlgtemplate::Dlu::default());
+    }
     let dlu = dialog_font
         .and_then(|handle| pocket_kernel::text::selected(&ctx.kernel.gdi, handle))
         .map_or_else(crate::dlgtemplate::Dlu::default, |font| {
@@ -902,6 +899,17 @@ pub(crate) fn fitted_dialog_units(
     let caption_height =
         i32::from(tmpl.style & 0x00c0_0000 == 0x00c0_0000) * DialogPanel::CAPTION_H;
     let border = 2 * i32::from(tmpl.style & WS_BORDER != 0);
+    // Pocket PC shell dialogs can be resized during WM_INITDIALOG. Spare
+    // template margins outside the work area must not shrink every child.
+    if ctx.kernel.standalone_pocket_pc()
+        && tmpl.items.iter().all(|item| {
+            let (x, y, w, h) =
+                units.to_px(item.x.into(), item.y.into(), item.cx.into(), item.cy.into());
+            x + w <= width as i32 && y + h <= height as i32 - reserved_top
+        })
+    {
+        return (font, units);
+    }
     let fitted = units.fit(
         tmpl.cx.into(),
         tmpl.cy.into(),
@@ -922,6 +930,7 @@ pub(crate) fn fitted_dialog_units(
     (Some(ctx.kernel.gdi.create_dialog_font(font)), fitted)
 }
 
+/// Materialise the panel and its built-in children before WM_INITDIALOG.
 pub(super) fn build_dialog_from_template_for(
     ctx: &mut CallCtx<'_>,
     lp_template: u32,
@@ -970,6 +979,15 @@ pub(super) fn build_dialog_from_template_for(
     // if an app never does that.
     let (screen_w, screen_h) = screen_dims(ctx);
     let top = dialog_work_area_top(ctx.kernel, owner_hwnd).unwrap_or(0);
+    let (win_w, win_h) =
+        if ctx.kernel.standalone_pocket_pc() && (modal || tmpl.style & 0x4000_0000 == 0) {
+            (
+                win_w.min(screen_w as i32),
+                win_h.min((screen_h as i32 - top).max(0)),
+            )
+        } else {
+            (win_w, win_h)
+        };
     let (x, y) = if !modal && ctx.kernel.window_aux.classic.enabled && tmpl.style & 0x4000_0000 != 0
     {
         (px, py)
