@@ -42,7 +42,7 @@ use jni::sys::{jbyteArray, jint, jlong, jshortArray, jstring};
 use jni::JNIEnv;
 
 use pocket_core::kernel::InputEvent;
-use pocket_library::{GameSettings, Library};
+use pocket_library::{gpu_profile::initialize_profiles, GameSettings, Library};
 
 use crate::runner::{InputCommand, Session};
 
@@ -178,6 +178,55 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_colorsLanguages<'loca
         Ok(body) => new_jstring(&env, body),
         Err(error) => new_jstring(&env, error_json(&format!("colorsLanguages: {error:#}"))),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_pockethle_app_NativeBridge_hardwareProfiles<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    library_root: JString<'local>,
+    action: JString<'local>,
+    kind: JString<'local>,
+    id: JString<'local>,
+    data: jni::objects::JByteArray<'local>,
+) -> jstring {
+    use pocket_library::gpu_profile::{
+        delete_profile, export_profile, import_profile, profile_files, MAX_PROFILE_BYTES,
+    };
+    use serde_json::json;
+
+    init_logger();
+    let result = (|| -> Result<_, String> {
+        let root = jstring_to_path(&mut env, library_root).ok_or("Missing library root")?;
+        let warnings = initialize_profiles(&root);
+        let action = jstring_to_string(&mut env, action).ok_or("Missing action")?;
+        let kind = jstring_to_string(&mut env, kind).ok_or("Missing profile type")?;
+        let id = jstring_to_string(&mut env, id).ok_or("Missing profile id")?;
+        match action.as_str() {
+            "initialize" => return Ok(json!({"warnings": warnings.join("\n\n")})),
+            "list" => return Ok(json!({"files": profile_files(&root)?})),
+            "import" => {
+                if data.is_null()
+                    || env.get_array_length(&data).map_err(|e| e.to_string())? as usize
+                        > MAX_PROFILE_BYTES
+                {
+                    return Err("Missing or oversized profile document".into());
+                }
+                let bytes = env.convert_byte_array(&data).map_err(|e| e.to_string())?;
+                import_profile(&root, &kind, &bytes)?;
+            }
+            "export" => {
+                let bytes = export_profile(&root, &kind, &id)?;
+                let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+                return Ok(json!({"text": text}));
+            }
+            "delete" => delete_profile(&root, &kind, &id)?,
+            _ => return Err("Unknown hardware profile action".into()),
+        }
+        Ok(json!({}))
+    })();
+    let value = result.unwrap_or_else(|error| json!({"error": error}));
+    new_jstring(&env, value.to_string())
 }
 
 #[no_mangle]
@@ -369,6 +418,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_prepareImport<'local>
     let result = (|| -> anyhow::Result<String> {
         let root = jstring_to_path(&mut env, library_root).context("missing library root")?;
         let path = jstring_to_path(&mut env, source).context("missing import source")?;
+        initialize_profiles(&root);
         let pending = Library::open(&root)?.prepare_import(path)?;
         let token = NEXT_IMPORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let json = prepared_import_json(token, &pending);
@@ -792,8 +842,7 @@ fn processor_profiles(supported: bool) -> Vec<serde_json::Value> {
     if !supported {
         return Vec::new();
     }
-    pocket_library::gpu_profile::PocketPcProfile::ALL
-        .into_iter()
+    pocket_library::gpu_profile::PocketPcProfile::all()
         .map(|profile| {
             serde_json::json!({
                 "id": profile,
@@ -812,10 +861,10 @@ fn processor_choices_hide_unsupported_titles_and_keep_unicorn_first() {
 
     assert!(processor_profiles(false).is_empty());
     let choices = processor_profiles(true);
-    assert_eq!(choices.len(), PocketPcProfile::ALL.len());
+    assert_eq!(choices.len(), PocketPcProfile::all().len());
     assert_eq!(choices[0]["id"], "unicorn");
     assert_eq!(choices[0]["allows_driver_choice"], true);
-    for (choice, profile) in choices.iter().zip(PocketPcProfile::ALL) {
+    for (choice, profile) in choices.iter().zip(PocketPcProfile::all()) {
         assert_eq!(choice["id"], serde_json::to_value(profile).unwrap());
         assert_eq!(choice["label"], profile.label());
         assert_eq!(choice["description"], profile.description());
@@ -939,6 +988,8 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGameSettings<'loc
         None => return new_jstring(&env, error_json("missing game id")),
     };
     let result = (|| -> anyhow::Result<String> {
+        // Android can restore a game or settings activity before the launcher.
+        initialize_profiles(&root);
         let lib = Library::open(&root)?;
         let entry = lib
             .get(&id)
@@ -1365,6 +1416,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_nativeStartGameWithDi
             }
         };
         let mut sessions = LIBRARY_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        initialize_profiles(&root);
         match runner::start_with_presentation(root, id, graphics::get(presentation)) {
             Ok(session) => {
                 *sessions += 1;

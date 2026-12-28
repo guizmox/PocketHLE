@@ -39,52 +39,66 @@ impl GpuCompatibilityProfile {
     }
 }
 
-/// A single stored choice prevents mixing historical CPUs with unrelated GPUs.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PocketPcProfile {
-    #[default]
-    Unicorn,
-    Sa1110,
-    S3c2440,
-    Pxa255,
-    #[serde(rename = "pxa270_520")]
-    Pxa270At520,
-    #[serde(rename = "pxa270_520_goforce5500")]
-    XdaFlame,
-    #[serde(rename = "pxa270_624")]
-    Pxa270At624,
-    #[serde(rename = "pxa270_624_intel2700g")]
-    Axim,
+use pocket_profiles::{catalog, gpu::Driver, Id};
+mod management;
+pub use management::{
+    delete_profile, export_profile, export_profile_to, import_profile, initialize_profiles,
+    profile_files,
+};
+pub use pocket_profiles::{read_profile, ProfileFile, MAX_PROFILE_BYTES};
+
+/// A game persists only this stable device ID, never a menu index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PocketPcProfile(Id);
+
+impl Default for PocketPcProfile {
+    fn default() -> Self {
+        Self::UNICORN
+    }
 }
 
 impl PocketPcProfile {
-    pub const ALL: [Self; 8] = [
-        Self::Unicorn,
-        Self::Sa1110,
-        Self::S3c2440,
-        Self::Pxa255,
-        Self::Pxa270At520,
-        Self::XdaFlame,
-        Self::Pxa270At624,
-        Self::Axim,
-    ];
+    pub const UNICORN: Self = Self(pocket_profiles::UNICORN);
+    pub const SA1110: Self = Self(Id::new("sa1110"));
+    pub const S3C2440: Self = Self(Id::new("s3c2440"));
+    pub const PXA255: Self = Self(Id::new("pxa255"));
+    pub const PXA270_520: Self = Self(Id::new("pxa270_520"));
+    pub const PXA270_624: Self = Self(Id::new("pxa270_624"));
+    pub const AXIM: Self = Self(Id::new("pxa270_624_intel2700g"));
+    pub const XDA_FLAME: Self = Self(Id::new("pxa270_520_goforce5500"));
+
+    pub fn all() -> impl ExactSizeIterator<Item = Self> {
+        management::choices().into_iter()
+    }
+
+    pub fn id(self) -> Id {
+        self.0
+    }
+
+    pub fn device(self) -> Option<&'static pocket_profiles::Device> {
+        if self == Self::UNICORN || self.0 == pocket_profiles::GIZMONDO {
+            return None;
+        }
+        catalog().device(self.0)
+    }
+
+    pub fn is_available(self) -> bool {
+        self == Self::UNICORN || (self.device().is_some() && !management::removed(self))
+    }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Unicorn => "Unicorn ARM CPU",
-            Self::Sa1110 => "StrongARM SA-1110 (206 MHz)",
-            Self::S3c2440 => "Samsung S3C2440 (400 MHz)",
-            Self::Pxa255 => "Intel PXA255 (400 MHz)",
-            Self::Pxa270At520 => "Intel PXA270 (520 MHz)",
-            Self::XdaFlame => "Intel PXA270 (520 MHz) + GoForce 5500 (O₂ XDA Flame)",
-            Self::Pxa270At624 => "Intel PXA270 (624 MHz)",
-            Self::Axim => "Intel PXA270 (624 MHz) + Intel 2700G (Dell Axim X50v/X51v)",
+        if self == Self::UNICORN {
+            "Unicorn ARM CPU"
+        } else {
+            self.device().map_or("Unavailable profile", |d| &d.name)
         }
     }
 
     pub fn description(self) -> &'static str {
-        if self.allows_driver_choice() {
+        if !self.is_available() {
+            "This device is unavailable. Select another one or restore its profile and restart."
+        } else if self.allows_driver_choice() {
             "Unicorn runs at full speed. Other profiles approximate the original CPU speed at native resolution."
         } else if self.has_3d() {
             "Emulates the original CPU and GPU speeds at native resolution and selects the matching graphics driver."
@@ -94,7 +108,7 @@ impl PocketPcProfile {
     }
 
     pub fn allows_driver_choice(self) -> bool {
-        self == Self::Unicorn
+        self == Self::UNICORN
     }
 
     pub fn has_3d(self) -> bool {
@@ -103,13 +117,13 @@ impl PocketPcProfile {
 
     /// The saved manual choice survives switching to a fixed device and back.
     pub fn driver(self, manual: GpuCompatibilityProfile) -> Option<GpuCompatibilityProfile> {
-        match self {
-            Self::Unicorn => Some(manual),
-            Self::XdaFlame => Some(GpuCompatibilityProfile::NvidiaGoforce5500),
-            Self::Axim => Some(GpuCompatibilityProfile::Intel2700g),
-            Self::Sa1110 | Self::S3c2440 | Self::Pxa255 | Self::Pxa270At520 | Self::Pxa270At624 => {
-                None
-            }
+        if self == Self::UNICORN {
+            return Some(manual);
+        }
+        match catalog().gpu(self.device()?.gpu?.as_str())?.driver {
+            Driver::Intel2700G => Some(GpuCompatibilityProfile::Intel2700g),
+            Driver::GoForce5500 => Some(GpuCompatibilityProfile::NvidiaGoforce5500),
+            Driver::GoForce4500 => None,
         }
     }
 }
@@ -126,10 +140,10 @@ impl crate::GameEntry {
 
     pub fn effective_pocketpc_profile(&self, root: &std::path::Path) -> PocketPcProfile {
         let saved = self.settings.pocketpc_profile;
-        if saved == PocketPcProfile::Unicorn || self.supports_arm_profile(root) {
+        if saved == PocketPcProfile::UNICORN || self.supports_arm_profile(root) {
             saved
         } else {
-            PocketPcProfile::Unicorn
+            PocketPcProfile::UNICORN
         }
     }
 }
@@ -229,15 +243,18 @@ mod tests {
     fn processor_profiles_are_per_game_and_keep_the_manual_driver() {
         let config = crate::LauncherConfig::default();
         let defaults: crate::GameSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(defaults.pocketpc_profile, PocketPcProfile::Unicorn);
-        assert_eq!(PocketPcProfile::ALL[0], defaults.pocketpc_profile);
+        assert_eq!(defaults.pocketpc_profile, PocketPcProfile::UNICORN);
+        assert_eq!(
+            PocketPcProfile::all().next().unwrap(),
+            defaults.pocketpc_profile
+        );
         let mut settings = defaults.clone();
         let mut ids = std::collections::BTreeSet::new();
-        for profile in PocketPcProfile::ALL {
+        for profile in PocketPcProfile::all() {
             settings.pocketpc_profile = profile;
             assert_eq!(
                 settings.has_custom_settings(&config),
-                profile != PocketPcProfile::Unicorn
+                profile != PocketPcProfile::UNICORN
             );
             let mut selected = settings.clone();
             selected.gpu_compatibility_profile = GpuCompatibilityProfile::Adreno200;
@@ -247,7 +264,7 @@ mod tests {
             assert_eq!(saved, selected);
             assert_eq!(
                 saved.pocketpc_profile.allows_driver_choice(),
-                profile == PocketPcProfile::Unicorn
+                profile == PocketPcProfile::UNICORN
             );
         }
     }
@@ -261,7 +278,7 @@ mod tests {
             "source_cab": "test.cab", "platform": "pocket_pc"
         }))
         .unwrap();
-        game.settings.pocketpc_profile = PocketPcProfile::Axim;
+        game.settings.pocketpc_profile = PocketPcProfile::AXIM;
         for (name, machine, managed, supported) in [
             ("arm.exe", ARM, false, true),
             ("mips.exe", MIPS_R4000, false, false),
@@ -294,9 +311,9 @@ mod tests {
             let advice = ImportAdvice::for_game(&game, root.path()).unwrap();
             assert_eq!(advice.display.supports_arm_profile, supported, "{name}");
             let expected = if supported {
-                PocketPcProfile::Axim
+                PocketPcProfile::AXIM
             } else {
-                PocketPcProfile::Unicorn
+                PocketPcProfile::UNICORN
             };
             assert_eq!(game.effective_pocketpc_profile(root.path()), expected);
         }

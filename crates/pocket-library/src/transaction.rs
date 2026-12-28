@@ -110,11 +110,17 @@ impl Undo {
             validate_path(root, to)?;
         }
         for (file, _) in &self.files {
-            if !matches!(
-                file.to_str(),
-                Some("library.json" | "config.json" | "config-steamdeck.json")
-            ) && !(file.file_name().is_some_and(|name| name == "game.json")
-                && file.parent().is_some_and(game_dir))
+            let device = file.parent() == Some(Path::new("profiles/devices"))
+                && file
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
+            if !device
+                && !matches!(
+                    file.to_str(),
+                    Some("library.json" | "config.json" | "config-steamdeck.json")
+                )
+                && !(file.file_name().is_some_and(|name| name == "game.json")
+                    && file.parent().is_some_and(game_dir))
             {
                 return Err(invalid_journal());
             }

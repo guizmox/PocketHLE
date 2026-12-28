@@ -2,93 +2,30 @@
 //! block, with separate accounting for completed host-side CRT transfers.
 use super::{CpuError, Unicorn, UnicornCpu};
 use crate::{MemoryTransfer, RuntimeMath};
+use pocket_profiles::{
+    cpu::{MathCosts, Model},
+    Id,
+};
 use std::time::{Duration, Instant};
 use std::{cell::Cell, rc::Rc};
 use unicorn_engine::{uc_ctl, uc_error, ControlType};
 
+/// A validated profile is resolved once, before the first block is translated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ArmProfile {
-    #[default]
-    PocketHleCpu,
-    /// Estimated from the HP iPAQ rx3715. Not cycle accurate.
-    S3c2440,
-    /// S3C2440 with the console memory system.
-    Gizmondo,
-    /// StrongARM SA-1110 at 206 MHz. Throughput only, not processor identity.
-    Sa1110,
-    /// Intel XScale PXA255 at 400 MHz, estimated from Pocket PC measurements.
-    Pxa255,
-    /// Intel XScale PXA270 at 624 MHz in maximum performance mode.
-    Pxa270,
-    /// Same XScale core at the XDA Flame clock.
-    Pxa270At520,
-}
+pub struct ArmProfile(Option<Id>);
 
-#[derive(Clone, Copy)]
-struct MathCosts {
-    transcendental: u32,
-    single_sqrt: u32,
-    single_divide: u32,
-    double_arithmetic: u32,
-    double_divide: u32,
-    integer_divide: u32,
-    signed_divide64: u32,
-    unsigned_divide64: u32,
-}
+impl ArmProfile {
+    pub const UNLIMITED: Self = Self(None);
+    pub const S3C2440: Self = Self::from_id(Id::new("s3c2440"));
+    pub const GIZMONDO: Self = Self::from_id(Id::new("gizmondo"));
+    pub const SA1110: Self = Self::from_id(Id::new("sa1110"));
+    pub const PXA255: Self = Self::from_id(Id::new("pxa255"));
+    pub const PXA270: Self = Self::from_id(Id::new("pxa270_624"));
+    pub const PXA270_520: Self = Self::from_id(Id::new("pxa270_520"));
 
-impl MathCosts {
-    const ZERO: Self = Self {
-        transcendental: 0,
-        single_sqrt: 0,
-        single_divide: 0,
-        double_arithmetic: 0,
-        double_divide: 0,
-        integer_divide: 0,
-        signed_divide64: 0,
-        unsigned_divide64: 0,
-    };
-    fn cycles(&self, op: RuntimeMath) -> u32 {
-        match op {
-            RuntimeMath::Transcendental => self.transcendental,
-            RuntimeMath::SingleSquareRoot => self.single_sqrt,
-            RuntimeMath::SingleDivide => self.single_divide,
-            RuntimeMath::DoubleArithmetic => self.double_arithmetic,
-            RuntimeMath::DoubleDivide => self.double_divide,
-            RuntimeMath::IntegerDivide => self.integer_divide,
-            RuntimeMath::SignedDivide64 => self.signed_divide64,
-            RuntimeMath::UnsignedDivide64 => self.unsigned_divide64,
-        }
+    pub const fn from_id(id: Id) -> Self {
+        Self(Some(id))
     }
-}
-
-struct Model {
-    mhz: u32,
-    // Integer fixed-point weights keep fractional costs out of the JIT.
-    units_per_cycle: u32,
-    block: u8,
-    instruction: u8,
-    divide_extra: u8,
-    float_extra: u8,
-    // Extra cycles for F32 add/sub, multiply, integer and precision conversion, compare.
-    single_ops: [u8; 5],
-    math: MathCosts,
-    fill_mb_s: u32,
-    copy_mb_s: u32,
-    cache: DataCache,
-    // Empirical cost of concurrent code and data turnover, in cycles.
-    mixed_pair_cycles: u32,
-    // Measured extra cycles per line and page miss, if available.
-    measured_miss_cycles: Option<(u32, u32)>,
-    page_switch_cycles: u32,
-}
-
-// All three families use 32-byte lines. XScale assumes normal
-// write-allocating pages. Read-allocate cores buffer misses instead.
-#[derive(Clone, Copy)]
-enum DataCache {
-    StrongArm,
-    Arm920T,
-    XScale,
 }
 
 // Private Unicorn control 0x504F. Keep in sync with arm_memory_config.
@@ -109,174 +46,62 @@ pub(super) struct MemoryCosts {
     pub word_cost: u32,
 }
 
-// Shared PocketPC estimate from mixed workloads. This is a throughput
-// correction, not the physical latency of a line refill.
-const WINDOW_CYCLES: u32 = 32_768;
-
-// Throughput estimates, not instruction latencies. The extra weights cover
-// software arithmetic replaced by ARM divide and VFP in native CE thunks.
-const S3C2440: Model = Model {
-    mhz: 400,
-    units_per_cycle: 1,
-    block: 2,
-    instruction: 1,
-    divide_extra: 24,
-    float_extra: 27,
-    math: MathCosts::ZERO,
-    fill_mb_s: 227,
-    copy_mb_s: 62,
-    cache: DataCache::Arm920T,
-    mixed_pair_cycles: 0,
-    measured_miss_cycles: None,
-    single_ops: [0; 5],
-    page_switch_cycles: 0,
-};
-
-// Three HARDWARE DIAG runs on console. Both ARM and Thumb loops need about
-// 1.5 cycles per unit of baseline work. Half-cycle units retain integer JIT
-// weights. Runtime helpers pay only the remainder after loop overhead.
-const GIZMONDO: Model = Model {
-    units_per_cycle: 2,
-    block: 6,
-    instruction: 3,
-    divide_extra: 2 * 84,
-    float_extra: 2 * 27,
-    math: MathCosts {
-        single_sqrt: 4425,
-        single_divide: 150,
-        double_arithmetic: 190,
-        double_divide: 392,
-        integer_divide: 84,
-        signed_divide64: 940,
-        unsigned_divide64: 1110,
-        ..MathCosts::ZERO
-    },
-    fill_mb_s: 186,                        // 182087 KiB/s
-    copy_mb_s: 60,                         // 59001 KiB/s
-    measured_miss_cycles: Some((80, 160)), // HARDWARE DIAG: ~200 ns per line, ~400 ns per page
-    // Estimate comparison cost from the two comparisons in the reciprocal series.
-    single_ops: [42, 36, 50, 16, 88],
-    page_switch_cycles: 32,
-    ..S3C2440
-};
-
-const SA1110: Model = Model {
-    mhz: 206,
-    units_per_cycle: 4,
-    block: 10,
-    instruction: 4,
-    divide_extra: 72,
-    float_extra: 84,
-    // Aggregate software libm estimate, not the latency of a hardware opcode.
-    math: MathCosts {
-        transcendental: 11_400,
-        ..MathCosts::ZERO
-    },
-    fill_mb_s: 92,
-    copy_mb_s: 74,
-    mixed_pair_cycles: 7_200,
-    cache: DataCache::StrongArm,
-    measured_miss_cycles: None,
-    single_ops: [0; 5],
-    page_switch_cycles: 0,
-};
-
-// VOBenchmark arithmetic scales with the XScale clock. Bulk transfers
-// depend on the device memory system and use separate measured rates.
-const PXA255: Model = Model::xscale(400, 335, 105);
-const PXA270: Model = Model::xscale(624, 351, 115);
-// Keep the transfer estimates independent of the CPU clock.
-const PXA270_520: Model = Model { mhz: 520, ..PXA270 };
-
-impl Model {
-    const fn xscale(mhz: u32, fill_mb_s: u32, copy_mb_s: u32) -> Self {
-        Self {
-            mhz,
-            units_per_cycle: 1,
-            block: 2,
-            instruction: 1,
-            divide_extra: 23,
-            float_extra: 30,
-            // Family estimate from PXA255 Whetstone, not individual latencies.
-            math: MathCosts {
-                transcendental: 11_300,
-                ..MathCosts::ZERO
-            },
-            fill_mb_s,
-            copy_mb_s,
-            cache: DataCache::XScale,
-            mixed_pair_cycles: 6_400,
-            measured_miss_cycles: None,
-            single_ops: [0; 5],
-            page_switch_cycles: 0,
-        }
-    }
-
-    fn units_per_us(&self) -> u32 {
-        self.mhz * self.units_per_cycle
-    }
-
-    fn memory_units(&self) -> (u32, u32) {
-        if let Some((line, page)) = self.measured_miss_cycles {
-            return (line * self.units_per_cycle, page * self.units_per_cycle);
-        }
-
-        // Provisional estimate: split a 32-byte copy equally between read
-        // and write. Use the console's 2:1 page/line ratio until measured.
-        let line = (16 * self.units_per_us()).div_ceil(self.copy_mb_s);
-        (line, 2 * line)
-    }
-
-    fn memory_costs(&self) -> MemoryCosts {
-        let (sets, ways, write_slots, multi_setup) = match self.cache {
-            DataCache::StrongArm => (8, 32, 8, 0),
-            DataCache::Arm920T => (8, 64, 4, 0),
-            DataCache::XScale => (32, 32, 0, 2),
+impl From<&Model> for MemoryCosts {
+    fn from(model: &Model) -> Self {
+        let c = &model.cache;
+        let scale = model.units_per_cycle;
+        let (refill, translation) = match c.measured_miss_cycles {
+            Some((line, page)) => (line * scale, page * scale),
+            None => {
+                // Approximate a line as half a 32-byte copy and a page as two lines.
+                let line = (16 * model.units_per_us()).div_ceil(model.copy_mb_s);
+                (line, 2 * line)
+            }
         };
-        let (refill, translation) = self.memory_units();
-        let scale = self.units_per_cycle;
-        MemoryCosts {
+        Self {
             refill,
             translation,
-            page_switch: self.page_switch_cycles * scale,
-            window: if self.mixed_pair_cycles == 0 {
-                0
-            } else {
-                WINDOW_CYCLES * scale
-            },
-            pair_cost: self.mixed_pair_cycles * scale,
-            sets,
-            ways,
-            random_replace: u32::from(matches!(self.cache, DataCache::Arm920T)),
+            page_switch: c.page_switch_cycles * scale,
+            window: c.window_cycles * scale,
+            pair_cost: c.mixed_pair_cycles * scale,
+            sets: c.sets,
+            ways: c.ways,
+            random_replace: u32::from(c.random_replace),
             cycle: scale,
-            multi_setup,
-            write_slots,
+            multi_setup: c.multi_setup,
+            write_slots: c.write_slots,
             // Estimate the service time of a 32-bit bus beat from bulk fills.
-            word_cost: (4 * self.units_per_us()).div_ceil(self.fill_mb_s),
+            word_cost: c.word_cycles.map_or_else(
+                || (4 * model.units_per_us()).div_ceil(model.fill_mb_s),
+                |cycles| cycles * scale,
+            ),
         }
     }
+}
 
-    fn weights(&self) -> u64 {
-        let base = u32::from_le_bytes([
-            self.block,
-            self.instruction,
-            self.divide_extra,
-            self.float_extra,
-        ]);
-        // Native VFP thunks replace the same CE helpers as the dispatcher.
-        let costs = [
-            self.math.single_divide,
-            self.math.double_arithmetic,
-            self.math.double_divide,
-        ];
-        let mut weights = u64::from(base);
-        for (i, cost) in costs.into_iter().enumerate() {
-            let cost = cost * self.units_per_cycle;
-            assert!(cost < 1024);
-            weights |= u64::from(cost) << (32 + 10 * i);
-        }
-        weights
+/// The catalogue checks the 10-bit VFP and 8-bit scalar lanes before use.
+fn jit_weights(model: &Model) -> (u64, u64) {
+    let base = u32::from_le_bytes([
+        model.block,
+        model.instruction,
+        model.divide_extra,
+        model.float_extra,
+    ]);
+    // Native VFP thunks replace the same CE helpers as the dispatcher.
+    let costs = [
+        model.math.single_divide,
+        model.math.double_arithmetic,
+        model.math.double_divide,
+    ];
+    let mut weights = u64::from(base);
+    for (i, cost) in costs.into_iter().enumerate() {
+        weights |= u64::from(u32::from(cost) * model.units_per_cycle) << (32 + 10 * i);
     }
+    let mut scalar = [0; 8];
+    for (byte, cycles) in scalar.iter_mut().zip(model.single_ops) {
+        *byte = (u32::from(cycles) * model.units_per_cycle) as u8;
+    }
+    (weights, u64::from_le_bytes(scalar))
 }
 
 pub(super) fn configure(uc: &mut Unicorn<'_, ()>, weights: u64, scalar: u64) -> uc_error {
@@ -334,27 +159,20 @@ impl UnicornCpu {
         experimental_vfp: bool,
     ) -> Result<Self, CpuError> {
         let mut cpu = Self::new_with_vfp_mode(crate::Arch::Arm, experimental_vfp)?;
-        let model = match profile {
-            ArmProfile::PocketHleCpu => return Ok(cpu),
-            ArmProfile::S3c2440 => &S3C2440,
-            ArmProfile::Gizmondo => &GIZMONDO,
-            ArmProfile::Sa1110 => &SA1110,
-            ArmProfile::Pxa255 => &PXA255,
-            ArmProfile::Pxa270 => &PXA270,
-            ArmProfile::Pxa270At520 => &PXA270_520,
+        let Some(id) = profile.0 else {
+            return Ok(cpu);
         };
-        let mut scalar = [0; 8];
-        for (byte, cycles) in scalar.iter_mut().zip(model.single_ops) {
-            *byte = u8::try_from(u32::from(cycles) * model.units_per_cycle)
-                .expect("scalar weight exceeds one byte");
-        }
-        let result = configure(&mut cpu.uc, model.weights(), u64::from_le_bytes(scalar));
+        let model = pocket_profiles::catalog()
+            .cpu(id.as_str())
+            .ok_or_else(|| CpuError::Backend(format!("unknown ARM profile {}", id.as_str())))?;
+        let (weights, scalar) = jit_weights(model);
+        let result = configure(&mut cpu.uc, weights, scalar);
         if result != uc_error::OK {
             return Err(CpuError::Backend(format!(
                 "configuring ARM work: {result:?}"
             )));
         }
-        let result = memory_cost(&mut cpu.uc, Some(&model.memory_costs()));
+        let result = memory_cost(&mut cpu.uc, Some(&MemoryCosts::from(model)));
         if result != uc_error::OK {
             return Err(CpuError::Backend(format!(
                 "configuring ARM memory: {result:?}"
@@ -373,8 +191,17 @@ pub(super) struct MathMeter {
 
 impl MathMeter {
     pub(super) fn charge(&self, op: RuntimeMath) {
-        let cycles = u64::from(self.costs.cycles(op));
-        self.pending.set(self.pending.get() + cycles);
+        let cycles = match op {
+            RuntimeMath::Transcendental => self.costs.transcendental,
+            RuntimeMath::SingleSquareRoot => self.costs.single_sqrt,
+            RuntimeMath::SingleDivide => self.costs.single_divide,
+            RuntimeMath::DoubleArithmetic => self.costs.double_arithmetic,
+            RuntimeMath::DoubleDivide => self.costs.double_divide,
+            RuntimeMath::IntegerDivide => self.costs.integer_divide,
+            RuntimeMath::SignedDivide64 => self.costs.signed_divide64,
+            RuntimeMath::UnsignedDivide64 => self.costs.unsigned_divide64,
+        };
+        self.pending.set(self.pending.get() + u64::from(cycles));
     }
     pub(super) fn inline(&self, op: crate::arithmetic64::Arithmetic64) {
         use crate::arithmetic64::Arithmetic64::*;
@@ -413,7 +240,7 @@ impl Pacer {
 
     // Bound guest work between tick-page refreshes independently of host speed.
     pub(super) fn slice_budget(&self) -> u32 {
-        self.model.units_per_us() * 500
+        self.model.units_per_us() * Model::SLICE_US
     }
 
     pub(super) fn transfer(&mut self, kind: MemoryTransfer, bytes: u32) {
@@ -445,7 +272,7 @@ impl Pacer {
             self.deadline = now;
         }
         let delay = self.deadline.saturating_duration_since(now);
-        if delay < Duration::from_micros(500) {
+        if delay < Duration::from_micros(u64::from(Model::SLICE_US)) {
             Duration::ZERO
         } else {
             delay
@@ -456,6 +283,38 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn model(profile: ArmProfile) -> &'static Model {
+        pocket_profiles::catalog()
+            .cpu(profile.0.unwrap().as_str())
+            .unwrap()
+    }
+
+    #[test]
+    fn toml_coefficients_preserve_the_original_jit_encoding() {
+        let console = model(ArmProfile::GIZMONDO);
+        assert_eq!(
+            jit_weights(console),
+            (0x36a80306 | 300 << 32 | 380 << 42 | 784 << 52, 0xb020644854)
+        );
+        assert_eq!(jit_weights(model(ArmProfile::S3C2440)), (0x1b180102, 0));
+        assert_eq!(jit_weights(model(ArmProfile::SA1110)), (0x5448040a, 0));
+        assert_eq!(jit_weights(model(ArmProfile::PXA270)), (0x1e170102, 0));
+    }
+
+    #[test]
+    fn custom_cache_coefficients_reach_the_jit_in_fixed_point_units() {
+        let mut custom = model(ArmProfile::GIZMONDO).clone();
+        custom.cache.measured_miss_cycles = Some((11, 31));
+        custom.cache.word_cycles = Some(7);
+        custom.cache.mixed_pair_cycles = 130;
+        custom.cache.window_cycles = 5000;
+        custom.validate().unwrap();
+        let costs = MemoryCosts::from(&custom);
+        assert_eq!((costs.refill, costs.translation), (22, 62));
+        assert_eq!(costs.word_cost, 14);
+        assert_eq!((costs.pair_cost, costs.window), (260, 10000));
+    }
 
     #[test]
     fn slice_budget_rejects_an_incorrect_argument_count() {
@@ -482,8 +341,15 @@ mod tests {
     #[test]
     fn each_model_charges_one_millisecond_for_two_full_slices() {
         let now = Instant::now();
-        for model in [&SA1110, &S3C2440, &GIZMONDO, &PXA255, &PXA270, &PXA270_520] {
-            let mut pacer = Pacer::new(model, now);
+        for profile in [
+            ArmProfile::SA1110,
+            ArmProfile::S3C2440,
+            ArmProfile::GIZMONDO,
+            ArmProfile::PXA255,
+            ArmProfile::PXA270,
+            ArmProfile::PXA270_520,
+        ] {
+            let mut pacer = Pacer::new(model(profile), now);
             let work = u64::from(pacer.slice_budget()) * 2;
             assert_eq!(pacer.advance(work, now), Duration::from_millis(1));
         }
@@ -492,11 +358,13 @@ mod tests {
     #[test]
     fn console_and_pocket_pc_share_the_clock_but_not_work_or_bulk_rates() {
         let start = Instant::now();
-        let mut console = Pacer::new(&GIZMONDO, start);
-        assert_eq!(GIZMONDO.mhz, S3C2440.mhz);
-        assert_ne!(GIZMONDO.weights(), S3C2440.weights());
-        assert_eq!(GIZMONDO.mhz, 400);
-        assert_ne!(GIZMONDO.fill_mb_s, S3C2440.fill_mb_s);
+        let gizmondo = model(ArmProfile::GIZMONDO);
+        let samsung = model(ArmProfile::S3C2440);
+        let mut console = Pacer::new(gizmondo, start);
+        assert_eq!(gizmondo.mhz, samsung.mhz);
+        assert_ne!(jit_weights(gizmondo), jit_weights(samsung));
+        assert_eq!(gizmondo.mhz, 400);
+        assert_ne!(gizmondo.fill_mb_s, samsung.fill_mb_s);
         console.transfer(MemoryTransfer::Copy, 60_000);
         console.transfer(MemoryTransfer::Fill, 186_000);
         assert_eq!(console.advance(0, start), Duration::from_millis(2));
@@ -505,15 +373,15 @@ mod tests {
     #[test]
     fn equal_clocks_keep_distinct_work_and_transfer_costs() {
         let start = Instant::now();
-        let mut xscale = Pacer::new(&PXA255, start);
-        let mut samsung = Pacer::new(&S3C2440, start);
-        let cpu = UnicornCpu::with_profile(ArmProfile::Pxa255).unwrap();
+        let mut xscale = Pacer::new(model(ArmProfile::PXA255), start);
+        let mut samsung = Pacer::new(model(ArmProfile::S3C2440), start);
+        let cpu = UnicornCpu::with_profile(ArmProfile::PXA255).unwrap();
         let selected = cpu.pacer.as_ref().unwrap();
-        assert_eq!(selected.model.weights(), PXA255.weights());
-        assert_ne!(selected.model.weights(), samsung.model.weights());
+        assert_eq!(jit_weights(selected.model), jit_weights(xscale.model));
+        assert_ne!(jit_weights(selected.model), jit_weights(samsung.model));
         for p in [&mut xscale, &mut samsung] {
-            p.transfer(MemoryTransfer::Copy, PXA255.copy_mb_s * 1000);
-            p.transfer(MemoryTransfer::Fill, PXA255.fill_mb_s * 1000);
+            p.transfer(MemoryTransfer::Copy, selected.model.copy_mb_s * 1000);
+            p.transfer(MemoryTransfer::Fill, selected.model.fill_mb_s * 1000);
         }
         assert_eq!(xscale.advance(0, start), Duration::from_millis(2));
         assert!(samsung.advance(0, start) > Duration::from_millis(3));
@@ -521,16 +389,16 @@ mod tests {
 
     #[test]
     fn xscale_clock_and_bulk_rates_are_independent() {
-        let cpu = UnicornCpu::with_profile(ArmProfile::Pxa270).unwrap();
+        let cpu = UnicornCpu::with_profile(ArmProfile::PXA270).unwrap();
         let mut fast = cpu.pacer.unwrap();
         let start = fast.deadline;
-        let mut flame = UnicornCpu::with_profile(ArmProfile::Pxa270At520)
+        let mut flame = UnicornCpu::with_profile(ArmProfile::PXA270_520)
             .unwrap()
             .pacer
             .unwrap();
-        assert_eq!(fast.model.weights(), flame.model.weights());
-        let mut slow = Pacer::new(&PXA255, start);
-        assert_eq!(fast.model.weights(), slow.model.weights());
+        assert_eq!(jit_weights(fast.model), jit_weights(flame.model));
+        let mut slow = Pacer::new(model(ArmProfile::PXA255), start);
+        assert_eq!(jit_weights(fast.model), jit_weights(slow.model));
         // The same work takes 25 ms at 624 MHz and 39 ms at 400 MHz.
         let work = 15_600_000;
         assert_eq!(fast.advance(work, start), Duration::from_millis(25));
@@ -547,7 +415,7 @@ mod tests {
     #[test]
     fn small_slices_accumulate_and_slow_hosts_do_not_get_extra_delays() {
         let now = Instant::now();
-        let mut p = Pacer::new(&S3C2440, now);
+        let mut p = Pacer::new(model(ArmProfile::S3C2440), now);
         assert_eq!(p.advance(100_000, now), Duration::ZERO);
         assert_eq!(p.advance(400_000, now), Duration::from_millis(1));
         let later = now + Duration::from_secs(2);
@@ -558,8 +426,8 @@ mod tests {
     #[test]
     fn short_scheduler_delays_do_not_shift_the_work_deadline() {
         let start = Instant::now();
-        let mut p = Pacer::new(&SA1110, start);
-        let ms = u64::from(SA1110.units_per_us()) * 1000;
+        let mut p = Pacer::new(model(ArmProfile::SA1110), start);
+        let ms = u64::from(p.model.units_per_us()) * 1000;
         assert_eq!(p.advance(ms, start), Duration::from_millis(1));
         let wake = start + Duration::from_millis(4);
         assert!(p.advance(2 * ms, wake).is_zero());
@@ -572,9 +440,9 @@ mod tests {
     #[test]
     fn transfer_costs_include_elapsed_host_time_and_are_not_repeated() {
         let now = Instant::now();
-        let mut p = Pacer::new(&S3C2440, now);
-        p.transfer(MemoryTransfer::Copy, S3C2440.copy_mb_s * 1000);
-        p.transfer(MemoryTransfer::Fill, S3C2440.fill_mb_s * 2000);
+        let mut p = Pacer::new(model(ArmProfile::S3C2440), now);
+        p.transfer(MemoryTransfer::Copy, p.model.copy_mb_s * 1000);
+        p.transfer(MemoryTransfer::Fill, p.model.fill_mb_s * 2000);
         assert_eq!(
             p.advance(0, now + Duration::from_millis(1)),
             Duration::from_millis(2)
@@ -585,7 +453,7 @@ mod tests {
     #[test]
     fn inline_and_dispatched_math_share_one_charge() {
         use crate::{arithmetic64::Arithmetic64, regs::ArmReg, Cpu, Prot, StopReason};
-        let mut cpu = UnicornCpu::with_profile(ArmProfile::Sa1110).unwrap();
+        let mut cpu = UnicornCpu::with_profile(ArmProfile::SA1110).unwrap();
         cpu.map_region(0x1000, 0x1000, Prot::ALL).unwrap();
         cpu.write_mem(0x1200, &[0x1e, 0xff, 0x2f, 0xe1, 0x1e, 0xff, 0x2f, 0xe1])
             .unwrap();
@@ -619,7 +487,11 @@ mod tests {
     #[test]
     fn console_math_is_scoped_and_excludes_unverified_double_sqrt() {
         use crate::arithmetic64::Arithmetic64;
-        for (model, expected) in [(&GIZMONDO, 4425 + 1110 + 940), (&S3C2440, 0), (&PXA270, 0)] {
+        for (model, expected) in [
+            (model(ArmProfile::GIZMONDO), 4425 + 1110 + 940),
+            (model(ArmProfile::S3C2440), 0),
+            (model(ArmProfile::PXA270), 0),
+        ] {
             let start = Instant::now();
             let mut pacer = Pacer::new(model, start);
             let hook = pacer.math.clone();
@@ -636,7 +508,7 @@ mod tests {
     #[test]
     fn work_counter_wraps_without_a_time_jump() {
         let now = Instant::now();
-        let mut p = Pacer::new(&S3C2440, now);
+        let mut p = Pacer::new(model(ArmProfile::S3C2440), now);
         p.previous = u64::MAX - 399_999;
         assert_eq!(p.advance(0, now), Duration::from_millis(1));
     }

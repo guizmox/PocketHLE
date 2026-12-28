@@ -24,6 +24,19 @@ object LibraryPaths {
         return library.absolutePath
     }
 
+    internal fun readDocument(input: InputStream, limit: Int): ByteArray {
+        val buffer = ByteArray(limit + 1)
+        var used = 0
+        while (used < buffer.size) {
+            val count = input.read(buffer, used, buffer.size - used)
+            if (count < 0) break
+            require(count > 0) { "Document read failed" }
+            used += count
+        }
+        require(used <= limit) { "Document exceeds ${limit / 1024} KiB" }
+        return buffer.copyOf(used)
+    }
+
     /** Keep the original extension, but never mix files from different picker requests. */
     internal fun <T> withCachedImport(
         cache: File,

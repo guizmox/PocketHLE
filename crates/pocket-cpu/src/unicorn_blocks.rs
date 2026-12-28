@@ -221,7 +221,7 @@ fn accelerated_operations_are_charged_once_and_stops_are_free() {
 #[test]
 fn gizmondo_arm_and_thumb_charge_half_cycle_units() {
     for case in workloads().iter().take(2) {
-        let mut cpu = case.prepare(UnicornCpu::with_profile(ArmProfile::Gizmondo).unwrap());
+        let mut cpu = case.prepare(UnicornCpu::with_profile(ArmProfile::GIZMONDO).unwrap());
         case.run(&mut cpu, 31);
         assert_eq!(entries(&cpu), 31 * (6 + 3 * 3));
     }
@@ -250,7 +250,7 @@ fn gizmondo_native_vfp_charges_precision_and_operation_once() {
         (0xeef1_fa10, 0),      // vmrs
         (0xee00_0a10, 0),      // vmov
     ] {
-        let mut cpu = UnicornCpu::with_profile(ArmProfile::Gizmondo).unwrap();
+        let mut cpu = UnicornCpu::with_profile(ArmProfile::GIZMONDO).unwrap();
         cpu.map_region(BASE, 4096, Prot::READ | Prot::EXEC).unwrap();
         cpu.write_mem(BASE, &word.to_le_bytes()).unwrap();
         cpu.uc
@@ -308,7 +308,7 @@ fn thumb_comparison_uses_the_high_weight_byte_only_while_paced() {
 #[test]
 fn unlimited_profile_has_no_counter_or_memory_delay() {
     let mut cpu = UnicornCpu::with_profile(ArmProfile::default()).unwrap();
-    assert_eq!(ArmProfile::default(), ArmProfile::PocketHleCpu);
+    assert_eq!(ArmProfile::default(), ArmProfile::UNLIMITED);
     assert!(cpu.pacer.is_none());
     cpu.account_transfer(crate::MemoryTransfer::Copy, u32::MAX);
     assert!(cpu.execution_delay().unwrap().is_zero());
@@ -536,13 +536,13 @@ fn mixed_pressure_requires_both_replacements_and_fills_and_is_bounded() {
 fn profiles_charge_cold_lines_and_pages_once() {
     // One access per block. Subtract the warm cost to isolate memory charges.
     for (profile, line, page, write_allocate) in [
-        (ArmProfile::PocketHleCpu, 0, 0, false),
-        (ArmProfile::Gizmondo, 160, 320, false),
-        (ArmProfile::S3c2440, 104, 208, false),
-        (ArmProfile::Sa1110, 179, 358, false),
-        (ArmProfile::Pxa255, 61, 122, true),
-        (ArmProfile::Pxa270At520, 73, 146, true),
-        (ArmProfile::Pxa270, 87, 174, true),
+        (ArmProfile::UNLIMITED, 0, 0, false),
+        (ArmProfile::GIZMONDO, 160, 320, false),
+        (ArmProfile::S3C2440, 104, 208, false),
+        (ArmProfile::SA1110, 179, 358, false),
+        (ArmProfile::PXA255, 61, 122, true),
+        (ArmProfile::PXA270_520, 73, 146, true),
+        (ArmProfile::PXA270, 87, 174, true),
     ] {
         let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(profile).unwrap());
         let load = BASE;
@@ -571,13 +571,13 @@ fn profiles_charge_cold_lines_and_pages_once() {
             "{profile:?}"
         );
         assert_eq!(access(load, DATA), warm, "{profile:?}");
-        assert_eq!(warm == 0, profile == ArmProfile::PocketHleCpu);
+        assert_eq!(warm == 0, profile == ArmProfile::UNLIMITED);
     }
 }
 
 #[test]
 fn gizmondo_only_charges_page_switches_on_refills_to_resident_pages() {
-    let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(ArmProfile::Gizmondo).unwrap());
+    let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(ArmProfile::GIZMONDO).unwrap());
     let other = DATA + 4096;
     cpu.map_region(other, 4096, Prot::READ | Prot::WRITE)
         .unwrap();
@@ -692,13 +692,13 @@ fn cache_geometry_is_bounded_and_invalid_changes_keep_live_tags() {
 #[test]
 fn arm_and_thumb_charge_only_executed_multiple_transfers() {
     for (profile, extra) in [
-        (ArmProfile::PocketHleCpu, 0),
-        (ArmProfile::Sa1110, 12),
-        (ArmProfile::S3c2440, 3),
-        (ArmProfile::Gizmondo, 6),
-        (ArmProfile::Pxa255, 5),
-        (ArmProfile::Pxa270, 5),
-        (ArmProfile::Pxa270At520, 5),
+        (ArmProfile::UNLIMITED, 0),
+        (ArmProfile::SA1110, 12),
+        (ArmProfile::S3C2440, 3),
+        (ArmProfile::GIZMONDO, 6),
+        (ArmProfile::PXA255, 5),
+        (ArmProfile::PXA270, 5),
+        (ArmProfile::PXA270_520, 5),
     ] {
         let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(profile).unwrap());
         // LDR r0,[r2] warms all four words. CMP r2,r2 leaves NE false.
@@ -801,12 +801,12 @@ fn buffered_writes_stall_only_when_full_and_merge_only_one_stm_burst() {
 #[test]
 fn profile_data_sets_evict_only_after_all_ways_are_filled() {
     for (profile, sets, ways, refill) in [
-        (ArmProfile::Sa1110, 8, 32, 179),
-        (ArmProfile::S3c2440, 8, 64, 104),
-        (ArmProfile::Gizmondo, 8, 64, 160),
-        (ArmProfile::Pxa255, 32, 32, 61),
-        (ArmProfile::Pxa270At520, 32, 32, 73),
-        (ArmProfile::Pxa270, 32, 32, 87),
+        (ArmProfile::SA1110, 8, 32, 179),
+        (ArmProfile::S3C2440, 8, 64, 104),
+        (ArmProfile::GIZMONDO, 8, 64, 160),
+        (ArmProfile::PXA255, 32, 32, 61),
+        (ArmProfile::PXA270_520, 32, 32, 73),
+        (ArmProfile::PXA270, 32, 32, 87),
     ] {
         let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(profile).unwrap());
         cpu.map_region(DATA + 4096, sets * ways * 32, Prot::READ)
@@ -839,7 +839,7 @@ fn profile_data_sets_evict_only_after_all_ways_are_filled() {
                 cost => panic!("unexpected refill for {profile:?}: {cost}"),
             }
         }
-        if matches!(profile, ArmProfile::S3c2440 | ArmProfile::Gizmondo) {
+        if matches!(profile, ArmProfile::S3C2440 | ArmProfile::GIZMONDO) {
             assert!((1..ways).contains(&misses));
         } else {
             assert_eq!(misses, ways);
@@ -873,9 +873,9 @@ fn doubleword_crossing_a_hot_line_queues_only_the_cold_word() {
 #[test]
 fn buffered_stm_stops_at_the_first_unmapped_word() {
     for profile in [
-        ArmProfile::PocketHleCpu,
-        ArmProfile::Sa1110,
-        ArmProfile::Gizmondo,
+        ArmProfile::UNLIMITED,
+        ArmProfile::SA1110,
+        ArmProfile::GIZMONDO,
     ] {
         let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(profile).unwrap());
         write_words(&mut cpu, &[0xe882001b]); // STMIA r2,{r0,r1,r3,r4}

@@ -12,6 +12,12 @@ impl PocketLauncher {
             self.ui_file_dialog(ctx);
             return true;
         }
+        if self.profile_manager.is_some() {
+            self.update_gamepad_input(ctx);
+            self.ui_profile_manager(ctx);
+            self.controller_ui.show(ctx);
+            return true;
+        }
         if self.add_data.is_some() {
             self.update_gamepad_input(ctx);
             self.ui_add_data(ctx);

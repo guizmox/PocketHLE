@@ -1,0 +1,27 @@
+# HARDWARE DIAG c80a4ef1abfb3725, medians of three Gizmondo runs.
+id = "goforce4500"
+driver = "goforce4500"
+sync_to_lcd = true
+
+# Throughput after subtracting the framebuffer clear.
+triangles_per_second = 331_000
+strip_triangles_per_second = 794_000
+indexed_triangles_per_second = 269_000
+float_triangles_per_second = 252_000
+one_light_triangles_per_second = 100_000
+multi_light_triangles_per_second = 90_000
+pixels_per_second = 58_500_096
+blended_pixels_per_second = 29_714_432
+
+upload_kib_per_second = 4_888
+dxt1_kib_per_second = 41_802
+
+# Submission floor and extra cost per changed texture binding.
+draw_us = 12
+texture_switch_us = 48
+
+# Four QVGA quads. Each extra attachment took 601 µs per screen.
+# A second texture increased the total from 5863 to 10952 µs.
+reference_pixels = 307_200
+clear_us = 2_404
+extra_texture_us = 5_089

@@ -1,0 +1,15 @@
+[package]
+name = "pocket-profiles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Shared hardware profiles for PocketHLE."
+
+[dependencies]
+serde.workspace = true
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+pocket-host-fs = { path = "../pocket-host-fs" }
+tempfile = "3"

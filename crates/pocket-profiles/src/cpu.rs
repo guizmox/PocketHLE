@@ -1,0 +1,162 @@
+//! ARM throughput coefficients and guest processor identity. Validate the
+//! private Unicorn bounds before publishing a model to an emulation thread.
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Processor {
+    Sa1110,
+    S3c2440,
+    Pxa255,
+    #[serde(rename = "pxa270_520")]
+    Pxa270At520,
+    #[serde(rename = "pxa270_624")]
+    Pxa270,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MathCosts {
+    pub transcendental: u16,
+    pub single_sqrt: u16,
+    pub single_divide: u16,
+    pub double_arithmetic: u16,
+    pub double_divide: u16,
+    pub integer_divide: u16,
+    pub signed_divide64: u16,
+    pub unsigned_divide64: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DataCache {
+    pub sets: u32,
+    pub ways: u32,
+    pub random_replace: bool,
+    pub write_slots: u32,
+    pub multi_setup: u32,
+    pub measured_miss_cycles: Option<(u32, u32)>,
+    pub word_cycles: Option<u32>,
+    pub page_switch_cycles: u32,
+    pub mixed_pair_cycles: u32,
+    pub window_cycles: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub processor: Processor,
+    pub mhz: u32,
+    pub units_per_cycle: u32,
+    // These four JIT weights are in units, all other costs are in cycles.
+    pub block: u8,
+    pub instruction: u8,
+    pub divide_extra: u8,
+    pub float_extra: u8,
+    // F32 add/sub, multiply, integer and precision conversion, compare.
+    pub single_ops: [u8; 5],
+    pub fill_mb_s: u32,
+    pub copy_mb_s: u32,
+    pub cache: DataCache,
+    #[serde(default)]
+    pub math: MathCosts,
+}
+
+impl Model {
+    /// Scheduler quantum, shared by validation and the private JIT budget.
+    pub const SLICE_US: u32 = 500;
+
+    pub fn units_per_us(&self) -> u32 {
+        self.mhz * self.units_per_cycle
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.instruction == 0 || self.copy_mb_s == 0 || self.fill_mb_s == 0 {
+            return Err("instruction, copy_mb_s and fill_mb_s must be positive".into());
+        }
+        let scale = self.units_per_cycle;
+        if self.mhz == 0 || scale == 0 || self.mhz > u32::MAX / Self::SLICE_US / scale {
+            return Err("mhz and units_per_cycle must yield a nonzero 32-bit slice budget".into());
+        }
+        let math = &self.math;
+        let vfp = [
+            math.single_divide,
+            math.double_arithmetic,
+            math.double_divide,
+        ];
+        if vfp.into_iter().any(|c| u32::from(c) > 1023 / scale) {
+            return Err("scaled VFP divide and double arithmetic weights must fit 10 bits".into());
+        }
+        if self.single_ops.iter().any(|&c| u32::from(c) > 255 / scale) {
+            return Err("scaled single_ops weights must fit 8 bits".into());
+        }
+        let c = &self.cache;
+        // Match arm_memory_config and the fixed-size tag and write queues.
+        if !c.sets.is_power_of_two()
+            || c.sets > 32
+            || !(1..=64).contains(&c.ways)
+            || c.sets * c.ways > 1024
+            || c.multi_setup > 2
+            || c.write_slots > 8
+        {
+            return Err("invalid cache geometry, multi_setup or write_slots".into());
+        }
+        if c.word_cycles == Some(0) || (c.word_cycles.is_some() && c.write_slots == 0) {
+            return Err("word_cycles requires a positive cost and a buffered write queue".into());
+        }
+        if (c.mixed_pair_cycles == 0) != (c.window_cycles == 0) {
+            return Err(
+                "window_cycles and mixed_pair_cycles must both be zero or both positive".into(),
+            );
+        }
+        let (line, page) = c.measured_miss_cycles.unwrap_or_default();
+        if [
+            line,
+            page,
+            c.word_cycles.unwrap_or_default(),
+            c.page_switch_cycles,
+            c.mixed_pair_cycles,
+            c.window_cycles,
+        ]
+        .into_iter()
+        .any(|v| v > u32::MAX / scale)
+        {
+            return Err("scaled cache weights must fit 32 bits".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_invalid_jit_lanes_and_memory_descriptors() {
+        let original = crate::catalog().cpu("gizmondo").unwrap();
+        let invalid: &[fn(&mut Model)] = &[
+            |v| v.mhz = 0,
+            |v| v.units_per_cycle = 0,
+            |v| v.mhz = u32::MAX,
+            |v| v.instruction = 0,
+            |v| v.fill_mb_s = 0,
+            |v| v.copy_mb_s = 0,
+            |v| v.single_ops[0] = 128,
+            |v| v.math.double_divide = 512,
+            |v| v.cache.sets = 0,
+            |v| v.cache.sets = 3,
+            |v| v.cache.sets = 32, // 32 sets × 64 ways exceeds the 1024 tags
+            |v| v.cache.ways = 0,
+            |v| v.cache.write_slots = 9,
+            |v| v.cache.multi_setup = 3,
+            |v| v.cache.page_switch_cycles = u32::MAX,
+            |v| v.cache.word_cycles = Some(0),
+            |v| v.cache.window_cycles = 100,
+        ];
+        for mutate in invalid {
+            let mut model = original.clone();
+            mutate(&mut model);
+            assert!(model.validate().is_err(), "{model:?}");
+        }
+    }
+}

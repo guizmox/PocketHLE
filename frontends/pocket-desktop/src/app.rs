@@ -8,6 +8,7 @@ mod import_prompts;
 mod launch;
 mod pointer;
 mod presentation;
+mod profile_manager;
 mod settings_view;
 use components::*;
 mod frame_dialogs;
@@ -374,6 +375,7 @@ pub struct PocketLauncher {
     #[cfg(feature = "unicorn")]
     sync_source: Option<std::path::PathBuf>,
     file_dialog: Option<crate::file_dialog::FileDialog>,
+    profile_manager: Option<profile_manager::Manager>,
     pending_run: Option<(GameEntry, bool)>,
     snapshot_result: Option<PendingReply<String, u64>>,
     restoring_snapshot: bool,
@@ -877,7 +879,11 @@ pub(crate) fn filtered_snapshot_image(
     ))
 }
 impl PocketLauncher {
-    pub fn new(cc: &eframe::CreationContext<'_>, library: Library) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        library: Library,
+        profile_warnings: &[String],
+    ) -> Self {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = Color32::from_rgb(23, 25, 30);
         visuals.window_fill = Color32::from_rgb(41, 45, 54);
@@ -991,6 +997,7 @@ impl PocketLauncher {
             #[cfg(feature = "unicorn")]
             sync_source: None,
             file_dialog: None,
+            profile_manager: None,
             pending_run: None,
             snapshot_result: None,
             restoring_snapshot: false,
@@ -1019,8 +1026,8 @@ impl PocketLauncher {
             center_tap: Default::default(),
             running_game: None,
             status: String::new(),
-            import_error: None,
-            import_error_title: "Import failed",
+            import_error: (!profile_warnings.is_empty()).then(|| profile_warnings.join("\n\n")),
+            import_error_title: "Hardware profiles",
             game_id_popup: None,
             config_draft: None,
             game_settings_draft: None,
@@ -2161,13 +2168,17 @@ impl PocketLauncher {
                 });
             });
         } else if self.screen.is_platform() {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("Platforms");
                 for (page, label) in [
                     (Screen::PocketPcOptions, "PocketPC/WinMobile"),
                     (Screen::GizmondoOptions, "Gizmondo"),
                 ] {
                     crate::controller_ui::selectable_value(ui, &mut self.screen, page, label);
+                }
+                if crate::controller_ui::button(ui, "Hardware profiles").clicked() {
+                    self.profile_manager =
+                        Some(profile_manager::Manager::open(self.library.root()));
                 }
             });
         }
@@ -3713,10 +3724,10 @@ mod tests {
         display.graphics.gles = true;
         display.graphics.gapi = true;
         for (supported, saved, manual, egl) in [
-            (true, PocketPcProfile::Unicorn, true, true),
-            (true, PocketPcProfile::Axim, false, true),
-            (true, PocketPcProfile::Pxa270At624, false, false),
-            (false, PocketPcProfile::Pxa270At624, true, true),
+            (true, PocketPcProfile::UNICORN, true, true),
+            (true, PocketPcProfile::AXIM, false, true),
+            (true, PocketPcProfile::PXA270_624, false, false),
+            (false, PocketPcProfile::PXA270_624, true, true),
         ] {
             display.supports_arm_profile = supported;
             let mut draft = GameSettings {
@@ -3806,7 +3817,7 @@ mod tests {
                 nav.release(key);
             }
         }
-        assert_eq!(processor, PocketPcProfile::ALL[1]);
+        assert_eq!(processor, PocketPcProfile::all().nth(1).unwrap());
         assert_eq!(screen, ScreenPref::Landscape);
     }
 

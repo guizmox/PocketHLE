@@ -13,7 +13,7 @@ retain their spelling.
 | --- | --- |
 | Check supported PocketPC/WinMobile installers, including InstallShield PackageForTheWeb | [Installer formats](../README-DETAILED.md#pocket-pc-installers) |
 | Install on Steam Deck through Proton | [Steam Deck](STEAMDECK.md) |
-| Configure the emulator and individual games | [Settings reference](OPTIONS.md) · [CPU and GPU profiles](OPTIONS.md#how-cpu-speed-profiles-work) |
+| Configure the emulator and individual games | [Settings reference](OPTIONS.md) · [Choose a profile](OPTIONS.md#how-cpu-speed-profiles-work) · [Edit hardware profiles](HW_PROFILES.md) |
 | Configure games, controls, touch layouts and the desktop toolbar | [Frontends](FRONTENDS.md) |
 | Locate the catalogue, settings, registries, saves and sync data | [VFS and library storage](VFS.md) |
 | Run supported managed PocketPC/WinMobile games | [.NET Compact Framework](FRONTENDS.md#net-compact-framework-games) |

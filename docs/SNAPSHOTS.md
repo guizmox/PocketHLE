@@ -73,8 +73,10 @@ the main process uses the selected renderer build under the installed name.
 Child processes keep their own guest paths.
 
 The manifest checks the device, display policy and effective internal resolution.
-Native sessions also check [hardware profile IDs](OPTIONS.md#how-cpu-speed-profiles-work),
-ARM floating-point mode and device identity. A fixed GPU overrides the saved
+Native sessions also check [hardware profile IDs](HW_PROFILES.md),
+the effective CPU and GPU coefficients, ARM floating-point mode and device identity.
+After changing a calibration, restore the original values and restart PocketHLE
+before loading a snapshot made with those values. A fixed GPU overrides the saved
 manual driver. GPU rendering and EGL formats must match when active.
 2D-only profiles ignore both settings.
 

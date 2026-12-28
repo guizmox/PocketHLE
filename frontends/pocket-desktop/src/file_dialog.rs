@@ -7,10 +7,12 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Purpose {
     Import,
     ImportShader,
+    ImportProfile(&'static str),
+    ExportProfile(usize),
     ImportTexture,
     ImportCapture,
     ExportTexture,
@@ -40,12 +42,12 @@ impl Purpose {
         if self == Self::SyncExport {
             return true;
         }
-        self == Self::SaveBackup || self.graphics_export()
+        self == Self::SaveBackup || self.exclusive_export()
     }
-    fn graphics_export(self) -> bool {
+    fn exclusive_export(self) -> bool {
         matches!(
             self,
-            Self::ExportShader | Self::ExportCapture | Self::ExportTexture
+            Self::ExportShader | Self::ExportCapture | Self::ExportTexture | Self::ExportProfile(_)
         )
     }
     fn folder(self) -> bool {
@@ -76,6 +78,8 @@ impl Purpose {
             Self::SendFolder => "Send Files · Choose a device folder",
             #[cfg(feature = "unicorn")]
             Self::ReceiveFolder => "Receive Files · Choose a folder on this computer",
+            Self::ImportProfile(_) => "Import a hardware profile (.toml)",
+            Self::ExportProfile(_) => "Export a hardware profile (.toml)",
             Self::ExportCapture => "Export captured textures (.zip)",
             Self::ExportTexture => "Export original texture (.png)",
             Self::ImportCapture => "Import edited texture capture (.zip)",
@@ -101,6 +105,7 @@ impl Purpose {
         let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
         let extensions: &[&str] = match self {
             Self::ImportTexture | Self::ExportTexture => &["png"],
+            Self::ImportProfile(_) | Self::ExportProfile(_) => &["toml"],
             Self::ImportShader => &["glsl", "glslp", "phgfx", "zip"],
             Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
             #[cfg(feature = "unicorn")]
@@ -399,10 +404,10 @@ fn save_filename(name: &str, purpose: Purpose) -> Result<String, String> {
     if !valid_leaf(name) {
         return Err("Enter a filename without a folder path.".into());
     }
-    let extension = if purpose == Purpose::ExportTexture {
-        "png"
-    } else {
-        "zip"
+    let extension = match purpose {
+        Purpose::ExportTexture => "png",
+        Purpose::ExportProfile(_) => "toml",
+        _ => "zip",
     };
     if Path::new(name).extension().is_none() {
         return Ok(format!("{name}.{extension}"));
@@ -599,7 +604,11 @@ impl FileDialog {
                 return;
             }
         }
-        if self.purpose.graphics_export() {
+        if matches!(self.purpose, Purpose::ImportProfile(_)) && !self.purpose.accepts(&path) {
+            self.error = Some("Choose a .toml profile.".into());
+            return;
+        }
+        if self.purpose.exclusive_export() {
             if path.parent() != Some(self.directory.as_path())
                 || !self.purpose.accepts(&path)
                 || path.try_exists().unwrap_or(true)
@@ -673,17 +682,13 @@ impl FileDialog {
                 });
                 return;
             }
-            pad::page_scope(
-                ui,
-                ("file_dialog", self.purpose as u8, self.generation),
-                |ui| {
-                    self.navigation(ui, &mut zones);
-                    let count = self.entries_panel(ui, &mut zones, &mut focus_entry);
-                    self.new_folder_form(ui, &mut zones);
-                    self.selection_footer(ui, &mut zones);
-                    ui.weak(format!("{count} items"));
-                },
-            );
+            pad::page_scope(ui, ("file_dialog", self.purpose, self.generation), |ui| {
+                self.navigation(ui, &mut zones);
+                let count = self.entries_panel(ui, &mut zones, &mut focus_entry);
+                self.new_folder_form(ui, &mut zones);
+                self.selection_footer(ui, &mut zones);
+                ui.weak(format!("{count} items"));
+            });
         });
         self.update_focus(ctx, keyboard_open, zones, focus_entry);
         self.finished.take()
@@ -853,6 +858,8 @@ impl FileDialog {
                 #[cfg(feature = "unicorn")]
                 Purpose::SyncExport => "Export",
                 Purpose::ExportShader | Purpose::ExportCapture | Purpose::ExportTexture => "Export",
+                Purpose::ImportProfile(_) => "Import",
+                Purpose::ExportProfile(_) => "Export",
                 Purpose::ImportTexture => "Replace",
                 Purpose::ImportCapture => "Import",
                 Purpose::ImportShader => "Import shader",
@@ -1004,7 +1011,7 @@ impl FileDialog {
         count
     }
     fn confirm_file(&mut self) {
-        if self.purpose == Purpose::SaveBackup || self.purpose.graphics_export() {
+        if self.purpose == Purpose::SaveBackup || self.purpose.exclusive_export() {
             match save_filename(&self.filename, self.purpose) {
                 Ok(name) => self.choose(self.directory.join(name)),
                 Err(error) => self.error = Some(error),
@@ -1155,6 +1162,27 @@ mod tests {
         assert_eq!(
             dialog.finished,
             Some(Outcome::Selected(Purpose::SyncExport, path))
+        );
+    }
+
+    #[test]
+    fn hardware_profiles_use_toml_and_never_overwrite_an_export() {
+        open_with_controller(Purpose::ImportProfile("cpu"), "CPU.TOML");
+        let dir = temp_dir().unwrap();
+        let export = Purpose::ExportProfile(0);
+        let mut dialog = FileDialog::new(export, Some(dir.path().into()), "gpu".into());
+        assert_eq!(save_filename("gpu", export).unwrap(), "gpu.toml");
+        assert!(save_filename("gpu.zip", export).is_err());
+        let target = dir.path().join("gpu.toml");
+        std::fs::write(&target, b"saved").unwrap();
+        dialog.confirm_file();
+        assert!(dialog.finished.is_none());
+        assert!(dialog.error.is_some());
+        dialog.filename = "device".into();
+        dialog.confirm_file();
+        assert_eq!(
+            dialog.finished,
+            Some(Outcome::Selected(export, dir.path().join("device.toml")))
         );
     }
 

@@ -45,6 +45,12 @@ class SettingsActivity : HostKeyActivity() {
             original = current
             preferenceManager.preferenceDataStore = null
             setPreferencesFromResource(R.xml.preferences_global, null)
+            findPreference<Preference>("hardware_profiles")!!.setOnPreferenceClickListener {
+                parentFragmentManager.beginTransaction()
+                    .replace(R.id.preferences_container, HardwareProfilesFragment())
+                    .addToBackStack(null).commit()
+                true
+            }
             findPreference<Preference>("shaders")!!.setOnPreferenceClickListener {
                 startActivity(android.content.Intent(requireContext(), ShadersActivity::class.java))
                 true

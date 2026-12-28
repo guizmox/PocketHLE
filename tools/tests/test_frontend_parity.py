@@ -121,8 +121,8 @@ class FrontendParity(unittest.TestCase):
 
     def test_per_game_processor_choices(self):
         jni = read(ROOT / "frontends/pocket-android-jni/src/lib.rs")
-        self.assertIn("PocketPcProfile::ALL", jni)
-        self.assertIn("PocketPcProfile::ALL", self.desktop)
+        self.assertIn("PocketPcProfile::all()", jni)
+        self.assertIn("PocketPcProfile::all()", self.desktop)
         self.assertIn('optJSONArray("processor_profiles")', self.game)
         self.assertIn("&mut draft.pocketpc_profile", self.desktop)
         root = ET.parse(ANDROID / "res/xml/preferences_game.xml").getroot()

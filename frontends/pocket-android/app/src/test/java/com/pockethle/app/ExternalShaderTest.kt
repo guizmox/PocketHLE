@@ -66,12 +66,6 @@ class ExternalShaderTest {
         return output.toByteArray()
     }
 
-    private fun requireHostBridge() {
-        // The JVM needs a host build of the same JNI library used on Android.
-        val paths = System.getProperty("java.library.path").orEmpty().split(java.io.File.pathSeparator)
-        org.junit.Assume.assumeTrue(paths.any { java.io.File(it, System.mapLibraryName("pockethle_jni")).isFile })
-    }
-
     @Test fun multiMaterialAndTunedPacksRoundTripWithoutChangingTheRules() {
         requireHostBridge()
         val root = folder.root.canonicalPath

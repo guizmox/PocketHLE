@@ -18,18 +18,7 @@ internal object ExternalShader {
     private fun fileLimit(name: String) = if (isPack(name)) PACK_LIMIT else LIMIT
     private val filename = Regex("[A-Za-z0-9_-][A-Za-z0-9_ -]{0,63}\\.(?:[gG][lL][sS][lL][pP]?|[pP][hH][gG][fF][xX])")
 
-    private fun readBytes(input: InputStream, limit: Int = LIMIT): ByteArray {
-        val buffer = ByteArray(limit + 1)
-        var used = 0
-        while (used < buffer.size) {
-            val count = input.read(buffer, used, buffer.size - used)
-            if (count < 0) break
-            require(count > 0) { "Document read failed" }
-            used += count
-        }
-        require(used <= limit) { "Shader file exceeds ${limit / 1024} KiB" }
-        return buffer.copyOf(used)
-    }
+    private fun readBytes(input: InputStream, limit: Int = LIMIT) = LibraryPaths.readDocument(input, limit)
 
     fun read(input: InputStream): String = NativeBridge.validateShaderFile(readBytes(input), false)
 

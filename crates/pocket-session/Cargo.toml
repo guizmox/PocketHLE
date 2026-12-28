@@ -14,6 +14,7 @@ unicorn = ["pocket-core/unicorn"]
 snapshots = ["unicorn"]
 
 [dependencies]
+pocket-profiles = { path = "../pocket-profiles" }
 pocket-core = { path = "../pocket-core", features = ["gpu-timing"] }
 pocket-library = { path = "../pocket-library" }
 anyhow.workspace = true

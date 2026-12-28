@@ -160,7 +160,7 @@ approximates throughput, without modelling dirty writeback or bus arbitration.
 ## Experimental pacing
 
 `Emulator::with_arm_profile` selects a throughput estimate for one ARM engine.
-Existing constructors and `ArmProfile::PocketHleCpu` remain unlimited.
+Existing constructors and `ArmProfile::UNLIMITED` remain unlimited.
 
 - `S3c2440` (400 MHz) uses [iPAQ rx3715 measurements](https://www.ixbt.com/pda/hp-ipaq-rx3715.shtml).
 - `Sa1110` (206 MHz) targets PocketPCMark 1.03 Dhrystone and Whetstone.

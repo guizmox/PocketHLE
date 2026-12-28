@@ -15,9 +15,10 @@ description = "ARM and MIPS CPU emulation backends for PocketHLE."
 default = []
 # Enable to compile against `unicorn-engine`. This requires cmake and a
 # C compiler at build time.
-unicorn = ["dep:unicorn-engine", "dep:serde", "dep:serde_bytes"]
+unicorn = ["dep:unicorn-engine", "dep:pocket-profiles", "dep:serde", "dep:serde_bytes"]
 
 [dependencies]
+pocket-profiles = { path = "../pocket-profiles", optional = true }
 thiserror.workspace = true
 log.workspace = true
 serde = { workspace = true, optional = true }

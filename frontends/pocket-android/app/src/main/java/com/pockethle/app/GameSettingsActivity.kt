@@ -367,11 +367,11 @@ class GameSettingsActivity : HostKeyActivity() {
             val profiles = List(choices.length()) { choices.getJSONObject(it) }.associateBy { it.getString("id") }
             if (profiles.isEmpty()) return
             fun updateGraphics() {
-                val selected = profiles[current.pocketpcProfile] ?: return
+                val selected = profiles[current.pocketpcProfile]
                 findPreference<ListPreference>("gpu_compatibility_profile")?.isVisible =
-                    showGles && selected.getBoolean("allows_driver_choice")
+                    showGles && selected?.getBoolean("allows_driver_choice") == true
                 findPreference<ListPreference>("egl_surface_format")?.isVisible =
-                    showGles && selected.getBoolean("has_3d")
+                    showGles && selected?.getBoolean("has_3d") == true
             }
             requireNotNull(findPreference<ListPreference>("pocketpc_profile")).apply {
                 entries = profiles.values.map { it.getString("label") }.toTypedArray()
@@ -380,8 +380,9 @@ class GameSettingsActivity : HostKeyActivity() {
                 isVisible = true
                 dialogTitle = title
                 summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
-                    val description = profiles[it.value.orEmpty()]?.getString("description").orEmpty()
-                    "${it.entry}\n$description"
+                    val profile = profiles[it.value.orEmpty()]
+                    if (profile == null) "Unavailable profile ${it.value}. Choose another profile."
+                    else "${it.entry}\n${profile.getString("description")}"
                 }
                 setOnPreferenceChangeListener { _, newValue ->
                     val previous = current

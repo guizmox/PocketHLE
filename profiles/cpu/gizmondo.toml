@@ -1,0 +1,34 @@
+# Three console HARDWARE DIAG runs. Half-cycle units for ARM and Thumb.
+id = "gizmondo"
+processor = "s3c2440"
+mhz = 400
+units_per_cycle = 2
+block = 6
+instruction = 3
+divide_extra = 168
+float_extra = 54
+# F32 add/sub, multiply, integer conversion, precision conversion, compare.
+single_ops = [42, 36, 50, 16, 88]
+fill_mb_s = 186
+copy_mb_s = 60
+
+[cache]
+sets = 8
+ways = 64
+random_replace = true
+write_slots = 4
+multi_setup = 0
+# Line refill and page miss, in cycles.
+measured_miss_cycles = [80, 160]
+page_switch_cycles = 32
+mixed_pair_cycles = 0
+window_cycles = 0
+
+[math]
+single_sqrt = 4425
+single_divide = 150
+double_arithmetic = 190
+double_divide = 392
+integer_divide = 84
+signed_divide64 = 940
+unsigned_divide64 = 1110

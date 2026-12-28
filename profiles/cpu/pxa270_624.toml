@@ -1,0 +1,25 @@
+id = "pxa270_624"
+processor = "pxa270_624"
+mhz = 624
+units_per_cycle = 1
+block = 2
+instruction = 1
+divide_extra = 23
+float_extra = 30
+single_ops = [0, 0, 0, 0, 0]
+fill_mb_s = 351
+copy_mb_s = 115
+
+[cache]
+sets = 32
+ways = 32
+random_replace = false
+write_slots = 0
+multi_setup = 2
+page_switch_cycles = 0
+mixed_pair_cycles = 6400
+window_cycles = 32768
+
+[math]
+# Shared XScale estimate from PXA255 Whetstone.
+transcendental = 11300

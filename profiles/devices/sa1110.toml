@@ -1,0 +1,5 @@
+id = "sa1110"
+name = "StrongARM SA-1110 (206 MHz)"
+platform = "pocketpc"
+order = 10
+cpu = "sa1110"

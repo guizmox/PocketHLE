@@ -4,12 +4,30 @@ use super::*;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-/// Guest throughput models. The launcher selects the corresponding driver.
+pub use pocket_profiles::gpu::Driver;
+use pocket_profiles::{gpu::Model, Id};
+
+/// Only resolve the catalog when entering a run. Even a custom profile
+/// leaves just one pointer in the per-thread queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Profile {
-    Intel2700G,
-    GoForce5500,
-    GoForce4500,
+pub struct Profile(Id);
+
+impl Profile {
+    pub const INTEL2700G: Self = Self(Id::new("intel2700g"));
+    pub const GOFORCE5500: Self = Self(Id::new("goforce5500"));
+    pub const GOFORCE4500: Self = Self(Id::new("goforce4500"));
+
+    pub const fn from_id(id: Id) -> Self {
+        Self(id)
+    }
+
+    fn model(self) -> Option<&'static Model> {
+        let model = pocket_profiles::catalog().gpu(self.0.as_str());
+        if model.is_none() {
+            log::warn!("Unknown GPU profile {:?}, timing disabled", self.0);
+        }
+        model
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -18,55 +36,52 @@ struct Rates {
     pixels: f64,
 }
 
-impl Profile {
-    fn rates(self, ctx: &Context, mode: u32, indexed: bool) -> Rates {
-        let (triangles, pixels) = match self {
-            Self::Intel2700G => (831_000., 84_000_000.),
-            // Khronos, NVIDIA GoForce 5500 handheld GPU, 14 February 2006.
-            Self::GoForce5500 => (2_600_000., 200_000_000.),
-            Self::GoForce4500 => {
-                // HARDWARE DIAG c80a4ef1abfb3725: remove the clear from each
-                // frame before deriving throughput. The depth test's extra
-                // time was accounted for by its second attachment clear.
-                let mut rate: f64 = if mode == GL_TRIANGLE_STRIP {
-                    794_000.
-                } else {
-                    331_000.
-                };
-                if indexed {
-                    rate = rate.min(269_000.);
-                }
-                if ctx.vertex_array.ty == GL_FLOAT {
-                    rate = rate.min(252_000.);
-                }
-                if ctx.lighting.enabled {
-                    let lights = ctx
-                        .lighting
-                        .lights
-                        .iter()
-                        .filter(|l| l.enabled)
-                        .take(2)
-                        .count();
-                    rate = match lights {
-                        0 => rate,
-                        1 => 100_000.,
-                        _ => 90_000.,
-                    };
-                }
-                let kipixels = if ctx.state.blend { 29_018. } else { 57_129. };
-                (rate, kipixels * 1024.)
-            }
-        };
-        Rates { triangles, pixels }
-    }
-}
-
 impl Rates {
+    fn new(model: &Model, ctx: &Context, mode: u32, indexed: bool) -> Self {
+        let mut triangles = model.triangles_per_second;
+        if mode == GL_TRIANGLE_STRIP {
+            triangles = model.strip_triangles_per_second.unwrap_or(triangles);
+        }
+        if indexed {
+            triangles = triangles.min(model.indexed_triangles_per_second.unwrap_or(triangles));
+        }
+        if ctx.vertex_array.ty == GL_FLOAT {
+            triangles = triangles.min(model.float_triangles_per_second.unwrap_or(triangles));
+        }
+        if ctx.lighting.enabled
+            && (model.one_light_triangles_per_second.is_some()
+                || model.multi_light_triangles_per_second.is_some())
+        {
+            let count = ctx
+                .lighting
+                .lights
+                .iter()
+                .filter(|l| l.enabled)
+                .take(2)
+                .count();
+            triangles = match count {
+                0 => None,
+                1 => model.one_light_triangles_per_second,
+                _ => model.multi_light_triangles_per_second,
+            }
+            .unwrap_or(triangles);
+        }
+        let mut pixels = model.pixels_per_second;
+        if ctx.state.blend {
+            pixels = model.blended_pixels_per_second.unwrap_or(pixels);
+        }
+        Self {
+            triangles: f64::from(triangles),
+            pixels: f64::from(pixels),
+        }
+    }
+
     fn cost(self, triangles: u64, pixels: u64) -> Duration {
         // Geometry and fill can overlap. Use the slower stage for each draw.
-        Duration::from_secs_f64(
+        Duration::try_from_secs_f64(
             (triangles as f64 / self.triangles).max(pixels as f64 / self.pixels),
         )
+        .unwrap_or(Duration::MAX)
     }
 }
 
@@ -79,7 +94,7 @@ pub struct Work {
 
 #[derive(Clone, Copy)]
 struct Queue {
-    profile: Profile,
+    model: &'static Model,
     end: Option<Instant>,
     work: Work,
     sampled: [Option<u32>; MAX_TEXTURE_UNITS],
@@ -91,20 +106,24 @@ thread_local! {
 
 /// Scope timing to one emulation thread. None isolates an unpaced child run.
 pub fn with_profile<T>(profile: Option<Profile>, run: impl FnOnce() -> T) -> (T, Work) {
+    with_model(profile.and_then(Profile::model), run)
+}
+
+fn with_model<T>(model: Option<&'static Model>, run: impl FnOnce() -> T) -> (T, Work) {
     struct Restore(Option<Queue>);
     impl Drop for Restore {
         fn drop(&mut self) {
             QUEUE.set(self.0);
         }
     }
-    let _restore = Restore(QUEUE.replace(profile.map(Queue::new)));
+    let _restore = Restore(QUEUE.replace(model.map(Queue::new)));
     let result = run();
     (result, QUEUE.get().map_or_else(Work::default, |q| q.work))
 }
 
 /// The active model follows the run scope, including suspended parent processes.
-pub fn active_profile() -> Option<Profile> {
-    Some(QUEUE.get()?.profile)
+pub fn active_driver() -> Option<Driver> {
+    Some(QUEUE.get()?.model.driver)
 }
 
 /// Absolute completion time, unchanged across cooperative wait retries.
@@ -114,24 +133,21 @@ pub fn deadline() -> Option<Instant> {
 
 /// Read the completion deadline and console timing flag in one lookup.
 pub fn sync_timing() -> (Option<Instant>, bool) {
-    QUEUE.get().map_or((None, false), |q| {
-        (q.end, q.profile == Profile::GoForce4500)
-    })
+    QUEUE
+        .get()
+        .map_or((None, false), |q| (q.end, q.model.sync_to_lcd))
 }
 
 impl Queue {
-    fn new(profile: Profile) -> Self {
+    fn new(model: &'static Model) -> Self {
         Self {
-            profile,
+            model,
             end: None,
             work: Work::default(),
             sampled: [None; MAX_TEXTURE_UNITS],
         }
     }
 
-    // HARDWARE DIAG c80a4ef1abfb3725, medians of three console runs.
-    // Four 320x240 quads took 5.863 ms with one texture and 10.952 ms
-    // with two. Extrapolate the incremental sampling cost per extra unit.
     fn texture_cost(
         &mut self,
         ctx: &Context,
@@ -152,21 +168,19 @@ impl Queue {
                 changes += 1;
             }
         }
-        if units > 1 {
-            let extra = (0.010952 - 0.005863) / (4. * 320. * 240.);
+        if units > 1 && self.model.extra_texture_us != 0 {
+            let extra = f64::from(self.model.extra_texture_us) * 1e-6
+                / f64::from(self.model.reference_pixels);
             rates.pixels = (rates.pixels.recip() + f64::from(units - 1) * extra).recip();
         }
-        // Alternating vs repeated bindings: (4784 - 1698) µs / 64 draws.
-        Duration::from_micros(48 * changes)
+        Duration::from_micros(u64::from(self.model.texture_switch_us) * changes)
     }
 
     fn push(&mut self, now: Instant, rates: Rates, triangles: u64, pixels: u64) {
-        let mut cost = rates.cost(triangles, pixels);
-        if self.profile == Profile::GoForce4500 {
-            // 64 static draws took 1384 µs including one 601 µs clear.
-            // Submission overlaps rendering, so this is a floor per draw.
-            cost = cost.max(Duration::from_micros(12));
-        }
+        // Submission overlaps rendering, so this is a floor per draw.
+        let cost = rates
+            .cost(triangles, pixels)
+            .max(Duration::from_micros(u64::from(self.model.draw_us)));
         self.work.triangles = self.work.triangles.saturating_add(triangles);
         self.work.estimated_pixels = self.work.estimated_pixels.saturating_add(pixels);
         self.enqueue(now, cost);
@@ -180,12 +194,11 @@ impl Queue {
     }
 }
 
-/// The second attachment added 601 µs at QVGA. Taking the difference
-/// cancels the shared glFinish. Charge only pixels actually written.
+/// Charge only pixels actually written, once per attachment.
 #[inline]
 pub(super) fn clear(target: &raster::RenderTarget, state: &raster::PipelineState, mask: u32) {
     let Some(mut queue) = QUEUE.get() else { return };
-    if queue.profile != Profile::GoForce4500 {
+    if queue.model.clear_us == 0 {
         return;
     }
     let color = mask & GL_COLOR_BUFFER_BIT != 0
@@ -199,7 +212,12 @@ pub(super) fn clear(target: &raster::RenderTarget, state: &raster::PipelineState
     if writes > 0. {
         queue.enqueue(
             Instant::now(),
-            Duration::from_secs_f64(writes * (0.000601 / (320. * 240.))),
+            Duration::try_from_secs_f64(
+                writes
+                    * (f64::from(queue.model.clear_us) * 1e-6
+                        / f64::from(queue.model.reference_pixels)),
+            )
+            .unwrap_or(Duration::MAX),
         );
         QUEUE.set(Some(queue));
     }
@@ -208,7 +226,7 @@ pub(super) fn clear(target: &raster::RenderTarget, state: &raster::PipelineState
 /// Client texels without unpack padding. Use the RGB565 rate for all
 /// uncompressed layouts.
 pub fn upload(bytes: usize) {
-    queue_upload(bytes, 4_888.);
+    queue_upload(bytes, |m| m.upload_kib_per_second);
 }
 
 /// HARDWARE DIAG c80a4ef1abfb3725 measured DXT1 in compressed bytes.
@@ -219,17 +237,20 @@ pub fn compressed_upload(format: u32, bytes: usize) {
         format,
         GL_COMPRESSED_RGB_S3TC_DXT1_EXT | GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
     ) {
-        queue_upload(bytes, 41_802.);
+        queue_upload(bytes, |m| m.dxt1_kib_per_second);
     }
 }
 
 #[inline]
-fn queue_upload(bytes: usize, kib_per_second: f64) {
+fn queue_upload(bytes: usize, rate: impl FnOnce(&Model) -> Option<u32>) {
     let Some(mut queue) = QUEUE.get() else { return };
-    if bytes != 0 && queue.profile == Profile::GoForce4500 {
+    let Some(kib_per_second) = rate(queue.model) else {
+        return;
+    };
+    if bytes != 0 {
         queue.enqueue(
             Instant::now(),
-            Duration::from_secs_f64(bytes as f64 / (kib_per_second * 1024.)),
+            Duration::from_secs_f64(bytes as f64 / (f64::from(kib_per_second) * 1024.)),
         );
         QUEUE.set(Some(queue));
     }
@@ -288,8 +309,8 @@ pub(super) fn submit(
     let (_, _, w, h) = ctx.state.viewport;
     let pixels =
         f64::from(area) * f64::from(w) * f64::from(h) * triangles as f64 / (8. * samples as f64);
-    let mut rates = queue.profile.rates(ctx, mode, indexed);
-    if queue.profile == Profile::GoForce4500 {
+    let mut rates = Rates::new(queue.model, ctx, mode, indexed);
+    if queue.model.texture_switch_us != 0 || queue.model.extra_texture_us != 0 {
         let switch = queue.texture_cost(ctx, stages, &mut rates);
         if !switch.is_zero() {
             queue.enqueue(now, switch);
@@ -304,12 +325,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unknown_gpu_cannot_inherit_a_parent_queue() {
+        with_profile(Some(Profile::GOFORCE4500), || {
+            let missing = Profile::from_id(Id::new("no_such_gpu"));
+            with_profile(Some(missing), || {
+                assert_eq!(active_driver(), None);
+                assert_eq!(sync_timing(), (None, false));
+            });
+            assert_eq!(active_driver(), Some(Driver::GoForce4500));
+        });
+    }
+
+    #[test]
+    fn custom_calibration_keeps_driver_and_prices_work_independently() {
+        static CUSTOM: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
+        let model = CUSTOM.get_or_init(|| Model {
+            triangles_per_second: 2_000,
+            reference_pixels: 64,
+            clear_us: 25,
+            draw_us: 600,
+            upload_kib_per_second: Some(1_000),
+            ..Profile::INTEL2700G.model().unwrap().clone()
+        });
+        model.validate().unwrap();
+        let mut ctx = Context::new(8, 8);
+        let (_, work) = with_model(Some(model), || {
+            assert_eq!(active_driver(), Some(Driver::Intel2700G));
+            assert!(!sync_timing().1);
+            ctx.clear(GL_COLOR_BUFFER_BIT);
+            submit(&mut ctx, GL_TRIANGLES, 3, false, &[], |_, _| None);
+            submit(&mut ctx, GL_TRIANGLES, 6, false, &[], |_, _| None);
+            upload(1024);
+        });
+        assert_eq!(work.busy, Duration::from_micros(25 + 600 + 1_000 + 1_000));
+        assert_eq!(active_driver(), None);
+    }
+
+    #[test]
+    fn very_low_custom_rates_saturate_without_overflow() {
+        let rates = Rates {
+            triangles: 1.,
+            pixels: 1.,
+        };
+        assert_eq!(rates.cost(0, u64::MAX), Duration::MAX);
+    }
+
+    #[test]
     fn console_clear_uses_writable_attachments_and_clipped_target_area() {
         let mut ctx = Context::new(320, 240);
         let both = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT;
         let plane = Duration::from_micros(601);
         let cost = |ctx: &mut Context, mask| {
-            with_profile(Some(Profile::GoForce4500), || ctx.clear(mask))
+            with_profile(Some(Profile::GOFORCE4500), || ctx.clear(mask))
                 .1
                 .busy
         };
@@ -335,13 +402,13 @@ mod tests {
     #[test]
     fn invalid_or_unprofiled_clears_do_not_queue_work() {
         let mut ctx = Context::new(8, 8);
-        for profile in [None, Some(Profile::Intel2700G), Some(Profile::GoForce5500)] {
+        for profile in [None, Some(Profile::INTEL2700G), Some(Profile::GOFORCE5500)] {
             with_profile(profile, || {
                 ctx.clear(GL_COLOR_BUFFER_BIT);
                 assert!(deadline().is_none());
             });
         }
-        with_profile(Some(Profile::GoForce4500), || {
+        with_profile(Some(Profile::GOFORCE4500), || {
             ctx.clear(GL_COLOR_BUFFER_BIT | 1);
             assert_eq!(ctx.take_error(), GL_INVALID_VALUE);
             ctx.clear(0);
@@ -354,14 +421,14 @@ mod tests {
     fn console_submission_floor_overlaps_rendering() {
         let mut ctx = Context::new(320, 240);
         ctx.vertex_array.ty = GL_FIXED;
-        let (_, work) = with_profile(Some(Profile::GoForce4500), || {
+        let (_, work) = with_profile(Some(Profile::GOFORCE4500), || {
             ctx.clear(GL_COLOR_BUFFER_BIT);
             for _ in 0..64 {
                 submit(&mut ctx, GL_TRIANGLES, 6, false, &[], |_, _| None);
             }
         });
         assert_eq!(work.busy, Duration::from_micros(601 + 64 * 12));
-        let (_, large) = with_profile(Some(Profile::GoForce4500), || {
+        let (_, large) = with_profile(Some(Profile::GOFORCE4500), || {
             submit(&mut ctx, GL_TRIANGLES, 993, false, &[], |_, _| None);
         });
         assert_eq!(large.busy, Duration::from_millis(1));
@@ -391,7 +458,7 @@ mod tests {
             ctx.tex_image_2d(GL_TEXTURE_2D, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &[255; 4]);
             ctx.set_capability(GL_TEXTURE_2D, true);
         };
-        with_profile(Some(Profile::GoForce4500), || {
+        with_profile(Some(Profile::GOFORCE4500), || {
             bind(&mut ctx, 1);
             let one = draw(&mut ctx);
             ctx.bind_texture(GL_TEXTURE_2D, 1);
@@ -408,7 +475,7 @@ mod tests {
             ctx.set_capability(GL_TEXTURE_2D, false);
             ctx.bind_texture(GL_TEXTURE_2D, 1);
             assert_eq!(draw(&mut ctx), one);
-            with_profile(Some(Profile::Intel2700G), || {
+            with_profile(Some(Profile::INTEL2700G), || {
                 let single = draw(&mut ctx);
                 ctx.set_capability(GL_TEXTURE_2D, true);
                 assert_eq!(draw(&mut ctx), single);
@@ -423,18 +490,33 @@ mod tests {
     fn console_rates_use_guest_state_and_convert_kipixels() {
         let mut ctx = Context::new(4, 4);
         ctx.vertex_array.ty = GL_FIXED;
-        let rate = |ctx: &Context| Profile::GoForce4500.rates(ctx, GL_TRIANGLES, false);
+        let rate = |ctx: &Context| {
+            Rates::new(
+                Profile::GOFORCE4500.model().unwrap(),
+                ctx,
+                GL_TRIANGLES,
+                false,
+            )
+        };
         assert_eq!(rate(&ctx).triangles, 331_000.);
         assert_eq!(
-            Profile::GoForce4500
-                .rates(&ctx, GL_TRIANGLE_STRIP, false)
-                .triangles,
+            Rates::new(
+                Profile::GOFORCE4500.model().unwrap(),
+                &ctx,
+                GL_TRIANGLE_STRIP,
+                false
+            )
+            .triangles,
             794_000.
         );
         assert_eq!(
-            Profile::GoForce4500
-                .rates(&ctx, GL_TRIANGLES, true)
-                .triangles,
+            Rates::new(
+                Profile::GOFORCE4500.model().unwrap(),
+                &ctx,
+                GL_TRIANGLES,
+                true
+            )
+            .triangles,
             269_000.
         );
         assert_eq!(rate(&ctx).cost(2, 57_129 * 1024), Duration::from_secs(1));
@@ -451,9 +533,13 @@ mod tests {
         ctx.lighting.lights[1].enabled = true;
         assert_eq!(rate(&ctx).triangles, 90_000.);
         assert_eq!(
-            Profile::GoForce5500
-                .rates(&ctx, GL_TRIANGLES, true)
-                .triangles,
+            Rates::new(
+                Profile::GOFORCE5500.model().unwrap(),
+                &ctx,
+                GL_TRIANGLES,
+                true
+            )
+            .triangles,
             2_600_000.
         );
     }
@@ -462,12 +548,12 @@ mod tests {
     fn both_profiles_charge_the_limiting_stage() {
         let ctx = Context::new(4, 4);
         for (profile, triangles, pixels) in [
-            (Profile::Intel2700G, 831, 84_000),
-            (Profile::GoForce5500, 2_600, 200_000),
+            (Profile::INTEL2700G, 831, 84_000),
+            (Profile::GOFORCE5500, 2_600, 200_000),
         ] {
             for (t, p) in [(triangles, 0), (0, pixels), (triangles, pixels)] {
                 assert_eq!(
-                    profile.rates(&ctx, GL_TRIANGLES, false).cost(t, p),
+                    Rates::new(profile.model().unwrap(), &ctx, GL_TRIANGLES, false).cost(t, p),
                     Duration::from_millis(1)
                 );
             }
@@ -478,20 +564,24 @@ mod tests {
     fn nested_profiles_isolate_work_and_restore_the_rate() {
         let mut ctx = Context::new(4, 4);
         let mut draw = || submit(&mut ctx, GL_TRIANGLES, 7800, false, &[], |_, _| None);
-        let (inner, outer) = with_profile(Some(Profile::Intel2700G), || {
+        let (inner, outer) = with_profile(Some(Profile::INTEL2700G), || {
             draw();
             let (_, disabled) = with_profile(None, &mut draw);
             assert_eq!(disabled.triangles, 0);
-            let (_, inner) = with_profile(Some(Profile::GoForce5500), &mut draw);
+            let (_, inner) = with_profile(Some(Profile::GOFORCE5500), &mut draw);
             draw();
             inner
         });
         assert_eq!(inner.busy, Duration::from_millis(1));
         assert_eq!(
             outer.busy,
-            Profile::Intel2700G
-                .rates(&ctx, GL_TRIANGLES, false)
-                .cost(2600, 0)
+            Rates::new(
+                Profile::INTEL2700G.model().unwrap(),
+                &ctx,
+                GL_TRIANGLES,
+                false
+            )
+            .cost(2600, 0)
                 * 2
         );
         assert!(deadline().is_none());
@@ -499,14 +589,14 @@ mod tests {
 
     #[test]
     fn uploads_charge_only_console_payloads_and_share_the_draw_queue() {
-        for profile in [None, Some(Profile::Intel2700G), Some(Profile::GoForce5500)] {
+        for profile in [None, Some(Profile::INTEL2700G), Some(Profile::GOFORCE5500)] {
             with_profile(profile, || {
                 upload(128 * 1024);
                 compressed_upload(GL_COMPRESSED_RGB_S3TC_DXT1_EXT, 32 * 1024);
                 assert!(deadline().is_none());
             });
         }
-        let (_, work) = with_profile(Some(Profile::GoForce4500), || {
+        let (_, work) = with_profile(Some(Profile::GOFORCE4500), || {
             upload(0);
             assert!(deadline().is_none());
             upload(256 * 256 * 2);
@@ -523,7 +613,7 @@ mod tests {
 
     #[test]
     fn console_dxt1_upload_batch_uses_compressed_payload_size() {
-        let (_, work) = with_profile(Some(Profile::GoForce4500), || {
+        let (_, work) = with_profile(Some(Profile::GOFORCE4500), || {
             compressed_upload(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 64 * 1024);
             assert!(deadline().is_none());
             for _ in 0..8 {
@@ -536,8 +626,8 @@ mod tests {
     #[test]
     fn completion_overlaps_host_time_and_bounds_backlog() {
         let start = Instant::now();
-        let mut q = Queue::new(Profile::Intel2700G);
-        let rates = q.profile.rates(&Context::new(4, 4), GL_TRIANGLES, false);
+        let mut q = Queue::new(Profile::INTEL2700G.model().unwrap());
+        let rates = Rates::new(q.model, &Context::new(4, 4), GL_TRIANGLES, false);
         q.push(start, rates, 8310, 0);
         q.push(start + Duration::from_millis(4), rates, 2, 840_000);
         assert_eq!(q.end, Some(start + Duration::from_millis(20)));
@@ -563,12 +653,12 @@ mod tests {
             (GL_TRIANGLE_STRIP, &[0, 1, 3, 2]),
             (GL_TRIANGLE_FAN, &[0, 1, 2, 3]),
         ] {
-            let (_, work) = with_profile(Some(Profile::Intel2700G), || {
+            let (_, work) = with_profile(Some(Profile::INTEL2700G), || {
                 submit(&mut ctx, mode, indices.len(), false, &[], |_, i| {
                     Some(corners[indices[i]])
                 });
                 let end = deadline().unwrap();
-                with_profile(Some(Profile::GoForce5500), || assert!(deadline().is_none()));
+                with_profile(Some(Profile::GOFORCE5500), || assert!(deadline().is_none()));
                 assert_eq!(deadline(), Some(end));
             });
             assert_eq!(work.triangles, 2);
@@ -583,7 +673,7 @@ mod tests {
         submit(&mut ctx, GL_TRIANGLES, 3, false, &[], |_, _| {
             panic!("disabled")
         });
-        with_profile(Some(Profile::Intel2700G), || {
+        with_profile(Some(Profile::INTEL2700G), || {
             submit(&mut ctx, GL_TRIANGLES, 2, false, &[], |_, _| {
                 panic!("empty")
             });
@@ -592,7 +682,7 @@ mod tests {
         });
         let failed = std::panic::catch_unwind(|| {
             let mut ctx = Context::new(4, 4);
-            with_profile(Some(Profile::Intel2700G), || {
+            with_profile(Some(Profile::INTEL2700G), || {
                 submit(&mut ctx, GL_TRIANGLES, 3, false, &[], |_, _| {
                     Some([f32::NAN; 4])
                 });

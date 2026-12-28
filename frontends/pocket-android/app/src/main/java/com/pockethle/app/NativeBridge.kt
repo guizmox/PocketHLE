@@ -66,6 +66,10 @@ object NativeBridge {
     @JvmStatic external fun libraryBackup(libraryRoot: String, archive: String, mode: Int): String
     @JvmStatic external fun banner(): String
 
+    @JvmStatic external fun hardwareProfiles(
+        libraryRoot: String, action: String, kind: String = "", id: String = "", data: ByteArray? = null,
+    ): String
+
     /** Returns a JSON array of [GameEntry]. */
     @JvmStatic external fun listGames(libraryRoot: String): String
     @JvmStatic external fun windowsCeProfiles(): String

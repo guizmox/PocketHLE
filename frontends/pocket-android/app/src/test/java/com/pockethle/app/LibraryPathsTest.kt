@@ -25,6 +25,21 @@ class LibraryPathsTest {
     }
 
     @Test
+    fun boundedDocumentsRejectTruncationAndNonProgressingProviders() {
+        val limit = 16 * 1024
+        val bytes = ByteArray(limit) { it.toByte() }
+        org.junit.Assert.assertArrayEquals(bytes, LibraryPaths.readDocument(bytes.inputStream(), limit))
+        assertThrows(IllegalArgumentException::class.java) {
+            LibraryPaths.readDocument(bytes.copyOf(limit + 1).inputStream(), limit)
+        }
+        val stalled = object : InputStream() {
+            override fun read(): Int = error("Expected a bulk read")
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = 0
+        }
+        assertThrows(IllegalArgumentException::class.java) { LibraryPaths.readDocument(stalled, limit) }
+    }
+
+    @Test
     fun failuresLeaveNoPartialImport() {
         val broken = object : InputStream() {
             override fun read(): Int = throw IOException("provider unavailable")

@@ -92,8 +92,22 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         if launch.gpu_timing().is_some() {
             fields.insert("GPU timing".into(), "Enabled".into());
         }
-        if gizmondo && config.gizmondo_real_speed {
-            fields.insert("Gizmondo CPU speed".into(), "S3C2440".into());
+        if let Some(device) = launch.device {
+            use sha2::{Digest, Sha256};
+            let catalog = pocket_profiles::catalog();
+            // Ignore labels and ordering. The same ID can have edited coefficients.
+            let models = (
+                catalog.cpu(device.cpu.as_str()),
+                device.gpu.and_then(|id| catalog.gpu(id.as_str())),
+            );
+            let bytes = serde_json::to_vec(&models).expect("numeric timing coefficients");
+            fields.insert(
+                "Hardware calibration".into(),
+                Sha256::digest(bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect(),
+            );
         }
         if !gizmondo {
             if !game.is_windows_ce() {
@@ -225,7 +239,7 @@ mod policy_tests {
             environment(&ctx, Engine::Arm)["Internal resolution policy"],
             "7"
         );
-        ctx.game.settings.pocketpc_profile = PocketPcProfile::Pxa270At624;
+        ctx.game.settings.pocketpc_profile = PocketPcProfile::PXA270_624;
         assert_eq!(
             environment(&ctx, Engine::Arm)["Internal resolution policy"],
             "1"
@@ -248,7 +262,7 @@ mod policy_tests {
     #[test]
     fn renderer_changes_only_invalidate_snapshots_with_3d() {
         let mut ctx = fixture();
-        for profile in PocketPcProfile::ALL {
+        for profile in PocketPcProfile::all() {
             ctx.game.settings.pocketpc_profile = profile;
             ctx.config.gpu_renderer = true;
             let saved = environment(&ctx, Engine::Arm);
@@ -265,7 +279,7 @@ mod policy_tests {
     fn snapshot_profile_ids_match_persisted_settings() {
         use pocket_library::gpu_profile::GpuCompatibilityProfile;
         let mut ctx = fixture();
-        for profile in PocketPcProfile::ALL {
+        for profile in PocketPcProfile::all() {
             ctx.game.settings.pocketpc_profile = profile;
             for manual in GpuCompatibilityProfile::ALL {
                 ctx.game.settings.gpu_compatibility_profile = manual;
@@ -286,12 +300,12 @@ mod policy_tests {
         let mut context = fixture();
         context.game.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Generic;
         assert!(!environment(&context, Engine::Arm).contains_key("GPU timing"));
-        context.game.settings.pocketpc_profile = PocketPcProfile::Axim;
+        context.game.settings.pocketpc_profile = PocketPcProfile::AXIM;
         let timed = environment(&context, Engine::Arm);
         assert!(timed.contains_key("GPU timing"));
         context.game.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Adreno200;
         assert_eq!(timed, environment(&context, Engine::Arm));
-        context.game.settings.pocketpc_profile = PocketPcProfile::Pxa270At624;
+        context.game.settings.pocketpc_profile = PocketPcProfile::PXA270_624;
         let without_gpu = environment(&context, Engine::Arm);
         assert!(!without_gpu.contains_key("Graphics profile"));
         assert!(!without_gpu.contains_key("EGL formats"));
@@ -304,12 +318,12 @@ mod policy_tests {
         let pocket = environment(&context, Engine::Arm);
         context.config.gizmondo_real_speed = true;
         assert_eq!(pocket, environment(&context, Engine::Arm));
-        context.game.settings.pocketpc_profile = PocketPcProfile::Pxa270At624;
+        context.game.settings.pocketpc_profile = PocketPcProfile::PXA270_624;
         assert!(validate(&pocket, &environment(&context, Engine::Arm)).is_err());
 
         context.game.platform = Some(pocket_library::GamePlatform::Gizmondo);
         let giz = environment(&context, Engine::Arm);
-        context.game.settings.pocketpc_profile = PocketPcProfile::Unicorn;
+        context.game.settings.pocketpc_profile = PocketPcProfile::UNICORN;
         assert_eq!(giz, environment(&context, Engine::Arm));
         context.config.gizmondo_real_speed = false;
         assert!(validate(&giz, &environment(&context, Engine::Arm)).is_err());
@@ -382,7 +396,7 @@ mod policy_tests {
     fn native_requirements_are_not_imposed_on_the_managed_interpreter() {
         let context = fixture();
         let mut changed = context.clone();
-        changed.game.settings.pocketpc_profile = PocketPcProfile::Sa1110;
+        changed.game.settings.pocketpc_profile = PocketPcProfile::SA1110;
         changed.game.settings.gpu_compatibility_profile =
             pocket_library::gpu_profile::GpuCompatibilityProfile::NvidiaGoforce5500;
         assert_ne!(

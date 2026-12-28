@@ -1,0 +1,22 @@
+# HP iPAQ rx3715 estimate.
+id = "s3c2440"
+processor = "s3c2440"
+mhz = 400
+units_per_cycle = 1
+block = 2
+instruction = 1
+divide_extra = 24
+float_extra = 27
+single_ops = [0, 0, 0, 0, 0]
+fill_mb_s = 227
+copy_mb_s = 62
+
+[cache]
+sets = 8
+ways = 64
+random_replace = true
+write_slots = 4
+multi_setup = 0
+page_switch_cycles = 0
+mixed_pair_cycles = 0
+window_cycles = 0

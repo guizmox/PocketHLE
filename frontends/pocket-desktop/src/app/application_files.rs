@@ -62,6 +62,17 @@ impl PocketLauncher {
         self.controller_ui.stop_repeat();
         use crate::file_dialog::{Outcome, Purpose};
         match outcome {
+            Outcome::Cancelled(Purpose::ImportProfile(_) | Purpose::ExportProfile(_)) => {}
+            Outcome::Selected(Purpose::ImportProfile(kind), path) => {
+                if let Some(manager) = &mut self.profile_manager {
+                    manager.import(self.library.root(), kind, &path);
+                }
+            }
+            Outcome::Selected(Purpose::ExportProfile(index), path) => {
+                if let Some(manager) = &mut self.profile_manager {
+                    manager.export(self.library.root(), index, &path);
+                }
+            }
             #[cfg(feature = "unicorn")]
             Outcome::Selected(purpose @ (Purpose::SyncImport | Purpose::SyncExport), path) => {
                 use pocket_core::activesync::Command;
@@ -256,7 +267,7 @@ impl PocketLauncher {
                 let result = crate::with_suspended_library_log(&root, || {
                     pocket_library::backup::restore(&root, &archive, mode)
                 })
-                .map(|()| "Library restored.".into())
+                .map(|()| "Library restored. Restart PocketHLE to reload hardware profiles.".into())
                 .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(UiEvent::BackupFinished(result));
             });

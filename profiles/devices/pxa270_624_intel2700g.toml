@@ -1,0 +1,6 @@
+id = "pxa270_624_intel2700g"
+name = "Intel PXA270 (624 MHz) + Intel 2700G (Dell Axim X50v/X51v)"
+platform = "pocketpc"
+order = 70
+cpu = "pxa270_624"
+gpu = "intel2700g"

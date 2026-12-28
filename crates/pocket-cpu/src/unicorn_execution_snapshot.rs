@@ -139,9 +139,9 @@ mod tests {
         drop(cpu);
 
         for profile in [
-            ArmProfile::PocketHleCpu,
-            ArmProfile::Gizmondo,
-            ArmProfile::Pxa270,
+            ArmProfile::UNLIMITED,
+            ArmProfile::GIZMONDO,
+            ArmProfile::PXA270,
         ] {
             let data: ArmExecutionSnapshot = serde_json::from_slice(&bytes).unwrap();
             let (mut restored, continuation) = data
@@ -155,7 +155,7 @@ mod tests {
             assert_eq!(restored.read_reg(ArmReg::R0).unwrap(), 42);
             assert_eq!(
                 pacing::work(&restored.uc).unwrap() > 0,
-                profile != ArmProfile::PocketHleCpu
+                profile != ArmProfile::UNLIMITED
             );
         }
     }

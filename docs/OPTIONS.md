@@ -339,7 +339,7 @@ first at import and in **Game options** on Desktop or the game's **Settings**
 on Android. It applies per game on the next launch. MIPS and managed .NET
 executables ignore this choice. Standalone Windows CE images use their own settings.
 
-| Processor profile | Graphics available to the game |
+| Built-in processor profile | Graphics available to the game |
 | --- | --- |
 | **Unicorn ARM CPU** (default) | Full speed. Automatic or manual [GLES driver](GPU.md#pocketpcwinmobile-graphics-compatibility-options), including GLES 2.0. Direct3D Mobile available. |
 | StrongARM SA-1110 (206 MHz), Samsung S3C2440 (400 MHz), Intel PXA255 (400 MHz) | 2D only |
@@ -363,6 +363,12 @@ this accounting. **Experimental VFP fast mode** leaves the timing weights
 unchanged but can affect host speed, rounding and the path a game takes.
 Leave it off for reference measurements. Use the same profile and VFP mode
 to [restore a snapshot](SNAPSHOTS.md).
+
+### Hardware profiles
+
+Use **Settings → Platforms → Hardware profiles** to import, export, reset or
+delete profiles. See [Hardware profiles in TOML](HW_PROFILES.md) for examples,
+field limits and how to add a device. Restart PocketHLE after editing files.
 
 ## Global PocketPC/WinMobile options
 

@@ -18,7 +18,7 @@ class PlatformCpuTest {
         val defaults = GameSettings.fromJson(JSONObject())
         assertEquals("unicorn", defaults.pocketpcProfile)
         for (profile in listOf(
-            "unicorn", "sa1110", "s3c2440", "pxa255",
+            "unicorn", "sa1110", "s3c2440", "pxa255", "lab_device-416",
             "pxa270_520", "pxa270_520_goforce5500", "pxa270_624", "pxa270_624_intel2700g",
         )) {
             val json = defaults.copy(pocketpcProfile = profile, gpuCompatibilityProfile = "adreno200").toJson()

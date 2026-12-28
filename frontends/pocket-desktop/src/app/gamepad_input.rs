@@ -62,6 +62,9 @@ impl PocketLauncher {
                 } else {
                     self.remove_game = None;
                     self.add_data = None;
+                    if self.profile_manager.take().is_some() {
+                        self.file_dialog = None;
+                    }
                     self.data_game = None;
                     self.deck_library_actions.clear();
                     self.config_draft = None;
@@ -124,6 +127,7 @@ impl PocketLauncher {
             || self.shader_library.inspector.recording_menu_open()
             || self.file_dialog.is_some()
             || self.restore_archive.is_some()
+            || self.profile_manager.is_some()
             || self.add_data.is_some()
             || self.run_diagnostic.is_some()
             || self.import_error.is_some()

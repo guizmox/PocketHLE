@@ -4,17 +4,10 @@ use pocket_library::CpuBackendPref;
 
 #[cfg(feature = "unicorn")]
 fn arm_profile(launch: &NativeLaunch<'_>) -> pocket_core::cpu::unicorn::ArmProfile {
-    use super::PocketPcProcessor;
     use pocket_core::cpu::unicorn::ArmProfile;
-    match launch.processor {
-        PocketPcProcessor::GenericArm => ArmProfile::PocketHleCpu,
-        PocketPcProcessor::Sa1110 => ArmProfile::Sa1110,
-        PocketPcProcessor::S3c2440 if launch.gizmondo => ArmProfile::Gizmondo,
-        PocketPcProcessor::S3c2440 => ArmProfile::S3c2440,
-        PocketPcProcessor::Pxa255 => ArmProfile::Pxa255,
-        PocketPcProcessor::Pxa270At520 => ArmProfile::Pxa270At520,
-        PocketPcProcessor::Pxa270 => ArmProfile::Pxa270,
-    }
+    launch.device.map_or(ArmProfile::UNLIMITED, |device| {
+        ArmProfile::from_id(device.cpu)
+    })
 }
 
 #[cfg(feature = "unicorn")]
@@ -42,6 +35,15 @@ impl NativeLaunch<'_> {
         enabled: bool,
         lines: &mut Vec<String>,
     ) -> Result<(Emulator, CpuBackendPref), LaunchError> {
+        if !self.profile.is_available() {
+            return Err(LaunchError::new(
+                Failure::Profile,
+                format!(
+                    "Device profile {:?} is unavailable. Select another profile in Game Options.",
+                    self.profile.id()
+                ),
+            ));
+        }
         let requested = self.game.settings.cpu_backend;
         let unavailable = || anyhow::anyhow!("binary was not compiled with the `unicorn` feature");
         #[cfg(feature = "unicorn")]
@@ -107,16 +109,16 @@ mod tests {
     fn launcher_profiles_select_the_matching_arm_engine() {
         let mut game = game(GamePlatform::PocketPc);
         let mut config = LauncherConfig::default();
-        assert_eq!(game.settings.pocketpc_profile, PocketPcProfile::Unicorn);
+        assert_eq!(game.settings.pocketpc_profile, PocketPcProfile::UNICORN);
         for (profile, expected) in [
-            (PocketPcProfile::Unicorn, ArmProfile::PocketHleCpu),
-            (PocketPcProfile::Sa1110, ArmProfile::Sa1110),
-            (PocketPcProfile::S3c2440, ArmProfile::S3c2440),
-            (PocketPcProfile::Pxa255, ArmProfile::Pxa255),
-            (PocketPcProfile::Pxa270At624, ArmProfile::Pxa270),
-            (PocketPcProfile::Axim, ArmProfile::Pxa270),
-            (PocketPcProfile::Pxa270At520, ArmProfile::Pxa270At520),
-            (PocketPcProfile::XdaFlame, ArmProfile::Pxa270At520),
+            (PocketPcProfile::UNICORN, ArmProfile::UNLIMITED),
+            (PocketPcProfile::SA1110, ArmProfile::SA1110),
+            (PocketPcProfile::S3C2440, ArmProfile::S3C2440),
+            (PocketPcProfile::PXA255, ArmProfile::PXA255),
+            (PocketPcProfile::PXA270_624, ArmProfile::PXA270),
+            (PocketPcProfile::AXIM, ArmProfile::PXA270),
+            (PocketPcProfile::PXA270_520, ArmProfile::PXA270_520),
+            (PocketPcProfile::XDA_FLAME, ArmProfile::PXA270_520),
         ] {
             game.settings.pocketpc_profile = profile;
             for vfp in [false, true] {
@@ -140,18 +142,18 @@ mod tests {
             let reloaded = serde_json::from_str(&saved).unwrap();
             let profile = |platform| {
                 let mut game = game(platform);
-                game.settings.pocketpc_profile = PocketPcProfile::Axim;
+                game.settings.pocketpc_profile = PocketPcProfile::AXIM;
                 arm_profile(&NativeLaunch::new(&game, Path::new("."), &reloaded, None))
             };
             let expected = if enabled {
-                ArmProfile::Gizmondo
+                ArmProfile::GIZMONDO
             } else {
-                ArmProfile::PocketHleCpu
+                ArmProfile::UNLIMITED
             };
             assert_eq!(profile(GamePlatform::Gizmondo), expected);
             assert_eq!(profile(GamePlatform::GizmondoShell), expected);
-            assert_eq!(profile(GamePlatform::PocketPc), ArmProfile::Pxa270);
-            assert_eq!(profile(GamePlatform::WindowsCe), ArmProfile::PocketHleCpu);
+            assert_eq!(profile(GamePlatform::PocketPc), ArmProfile::PXA270);
+            assert_eq!(profile(GamePlatform::WindowsCe), ArmProfile::UNLIMITED);
         }
     }
 }

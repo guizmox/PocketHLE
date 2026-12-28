@@ -79,15 +79,15 @@ fn per_game_profiles_bind_cpu_gpu_and_native_resolution() {
     let mut game = game(GamePlatform::PocketPc);
     for driver in Driver::ALL {
         game.settings.gpu_compatibility_profile = driver;
-        for profile in PocketPcProfile::ALL {
+        for profile in PocketPcProfile::all() {
             game.settings.pocketpc_profile = profile;
             let launch = NativeLaunch::new(&game, Path::new("."), &config, None);
             let (expected, timing, resolution) = match profile {
-                PocketPcProfile::Unicorn => (Some(driver), None, 4),
-                PocketPcProfile::Axim => (Some(Driver::Intel2700g), Some(GpuTiming::Intel2700G), 1),
-                PocketPcProfile::XdaFlame => (
+                PocketPcProfile::UNICORN => (Some(driver), None, 4),
+                PocketPcProfile::AXIM => (Some(Driver::Intel2700g), Some(GpuTiming::INTEL2700G), 1),
+                PocketPcProfile::XDA_FLAME => (
                     Some(Driver::NvidiaGoforce5500),
-                    Some(GpuTiming::GoForce5500),
+                    Some(GpuTiming::GOFORCE5500),
                     1,
                 ),
                 _ => (None, None, 1),
@@ -107,7 +107,7 @@ fn console_and_ce_ignore_saved_pocket_pc_profiles() {
         GamePlatform::WindowsCe,
     ] {
         let mut game = game(platform);
-        game.settings.pocketpc_profile = PocketPcProfile::Axim;
+        game.settings.pocketpc_profile = PocketPcProfile::AXIM;
         for enabled in [false, true] {
             let config = LauncherConfig {
                 gizmondo_real_speed: enabled,
@@ -116,8 +116,8 @@ fn console_and_ce_ignore_saved_pocket_pc_profiles() {
             };
             let launch = NativeLaunch::new(&game, Path::new("."), &config, None);
             let paced = enabled && platform != GamePlatform::WindowsCe;
-            assert_eq!(launch.profile, PocketPcProfile::Unicorn);
-            assert_eq!(launch.gpu_timing(), paced.then_some(GpuTiming::GoForce4500));
+            assert_eq!(launch.profile, PocketPcProfile::UNICORN);
+            assert_eq!(launch.gpu_timing(), paced.then_some(GpuTiming::GOFORCE4500));
             assert_eq!(launch.internal_resolution(), if paced { 1 } else { 3 });
         }
     }

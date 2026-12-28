@@ -239,7 +239,7 @@ class MainActivity : HostKeyActivity() {
                 .setItems(arrayOf("Merge (no overwrite)", "Merge (overwrite)", "Replace — remove existing files")) { _, mode ->
                     runLibraryBackup("Validating and restoring backup…") {
                         LibraryBackup.restore(this@MainActivity, rootDir, uri, mode)
-                        "Library restored."
+                        "Library restored. Restart PocketHLE to reload hardware profiles."
                     }
                 }.setNegativeButton(android.R.string.cancel, null).show()
         }
@@ -672,11 +672,30 @@ class MainActivity : HostKeyActivity() {
         dialog.show()
     }
 
+    private var profilesChecked = false
+
     private fun refreshLibrary() {
         // Coalesce refreshes, never re-open the entire catalogue once per card.
         // Resuming still reloads saved settings, while tabs only filter memory.
         if (libraryLoad?.isActive == true) { refreshPending = true; return }
         libraryLoad = lifecycleScope.launch {
+            if (!profilesChecked) {
+                val warning = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val result = JSONObject(NativeBridge.hardwareProfiles(rootDir, "initialize"))
+                        result.optString("error").ifBlank { result.optString("warnings") }
+                    }.getOrElse { it.localizedMessage ?: "Unable to initialize hardware profiles." }
+                }
+                profilesChecked = true
+                if (warning.isNotBlank()) {
+                    Snackbar.make(recycler, "Check hardware profiles", Snackbar.LENGTH_LONG)
+                        .setAction("Details") {
+                            AlertDialog.Builder(this@MainActivity).setOnKeyListener(DialogMenuKeys())
+                                .setTitle("Hardware profiles").setMessage(warning)
+                                .setPositiveButton(android.R.string.ok, null).show()
+                        }.show()
+                }
+            }
             do {
                 refreshPending = false
                 val result = withContext(Dispatchers.IO) {

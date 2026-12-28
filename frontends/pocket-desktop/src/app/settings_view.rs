@@ -201,7 +201,7 @@ pub(super) fn processor_profile(
     crate::controller_ui::ComboBox::from_id_source("pocketpc_profile")
         .selected_text(selected.label())
         .show_ui(ui, |ui| {
-            for profile in PocketPcProfile::ALL {
+            for profile in PocketPcProfile::all() {
                 crate::controller_ui::selectable_value(ui, selected, profile, profile.label());
             }
         });

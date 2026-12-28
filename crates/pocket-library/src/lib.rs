@@ -5056,7 +5056,7 @@ const EMULATED_GLES_DRIVERS: [&str; 2] = [GLES_CM_DLL, GLES_CL_DLL];
 
 /// Automatic renderer selection for a CAB launched without library settings.
 pub fn accelerated_renderer_build(shortcut_target: &Path) -> Option<PathBuf> {
-    renderer_variant(shortcut_target, gpu_profile::PocketPcProfile::Unicorn)
+    renderer_variant(shortcut_target, gpu_profile::PocketPcProfile::UNICORN)
 }
 
 /// A CAB setup DLL can replace its shortcut target with a build for the
@@ -8169,12 +8169,12 @@ mod tests {
         let dir = game.extracted_dir(root);
         write_cod2_install(&dir);
         for bundled in [GLES_CM_DLL, GLES_CL_DLL] {
-            for profile in PocketPcProfile::ALL {
+            for profile in PocketPcProfile::all() {
                 game.settings.pocketpc_profile = profile;
                 let expected = match profile {
-                    PocketPcProfile::Unicorn if bundled == GLES_CL_DLL => "cod2_gles.exe",
-                    PocketPcProfile::Unicorn | PocketPcProfile::XdaFlame => "cod2_goforce.exe",
-                    PocketPcProfile::Axim => "cod2_gles.exe",
+                    PocketPcProfile::UNICORN if bundled == GLES_CL_DLL => "cod2_gles.exe",
+                    PocketPcProfile::UNICORN | PocketPcProfile::XDA_FLAME => "cod2_goforce.exe",
+                    PocketPcProfile::AXIM => "cod2_gles.exe",
                     _ => "cod2.exe",
                 };
                 game.settings.import_executable_selected = false;
@@ -8188,7 +8188,7 @@ mod tests {
         }
         // The loader must still diagnose a 3D-only target on a 2D device.
         game.executable = "extracted/cod2_gles.exe".into();
-        game.settings.pocketpc_profile = PocketPcProfile::Sa1110;
+        game.settings.pocketpc_profile = PocketPcProfile::SA1110;
         for explicit in [false, true] {
             game.settings.import_executable_selected = explicit;
             assert_eq!(game.launch_path(root), dir.join("cod2_gles.exe"));
@@ -8213,16 +8213,16 @@ mod tests {
             fs::write(path, pe).unwrap();
         };
         make_mips(&sibling);
-        game.settings.pocketpc_profile = PocketPcProfile::XdaFlame;
+        game.settings.pocketpc_profile = PocketPcProfile::XDA_FLAME;
         assert_eq!(game.launch_path(root), target);
         game.executable = "extracted/game_mips.exe".into();
         let mips = game.executable_path(root);
         write_pe_importing(&mips, &["coredll.dll"]);
         make_mips(&mips);
-        game.settings.pocketpc_profile = PocketPcProfile::Sa1110;
+        game.settings.pocketpc_profile = PocketPcProfile::SA1110;
         assert_eq!(
             game.effective_pocketpc_profile(root),
-            PocketPcProfile::Unicorn
+            PocketPcProfile::UNICORN
         );
         assert_eq!(game.launch_path(root), sibling);
     }

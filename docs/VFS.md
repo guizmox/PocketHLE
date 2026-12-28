@@ -9,6 +9,7 @@ PocketHLE-Reborn creates files and folders as needed.
 | --- | --- |
 | `library.json` | Catalogue of installed games, shells and images, including launch settings for each entry. |
 | `config.json`, `config-steamdeck.json` | Launcher preferences for the standard and Steam Deck profiles. Both use the same catalogue. |
+| `profiles/cpu/`, `profiles/gpu/`, `profiles/devices/` | Shared [hardware profiles](HW_PROFILES.md) in TOML. Games store the selected device ID. |
 | `games/<id>/` | One standalone Pocket PC, Windows Mobile or Gizmondo game. |
 | `apps/<id>/` | One [GTShell profile](GIZMONDO.md#storage-and-adding-data). |
 | `winceos/<id>/` | One [Windows CE device](WINDOWS-CE.md#files-and-isolation). |

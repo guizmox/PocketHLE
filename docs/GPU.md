@@ -35,8 +35,8 @@ ambiguous imports. Reimport preserves the saved profile.
 
 ### Experimental GLES 1.x timing
 
-- **PocketPC/WinMobile** enables timing only with the PXA270 + GPU profiles. The 624 MHz Axim uses the Intel 2700G and the 520 MHz XDA Flame uses the GoForce 5500. Both estimates use peak rates pending device measurements. Choosing the same driver manually under Unicorn leaves timing off.
-- **Gizmondo → Gizmondo Real Hardware Speed Emulation** pairs the S3C2440 with GoForce 4500 timing. Three console runs of HARDWARE DIAG (driver 1.1.10.3200) measured about 323k triangles/s in large batches and 56.9 MPixel/s opaque or 29.3 MPixel/s blended.
+- **PocketPC/WinMobile** enables timing when the [device](HW_PROFILES.md#gpu) includes a GPU. The built-in [Intel 2700G](../profiles/gpu/intel2700g.toml) and [GoForce 5500](../profiles/gpu/goforce5500.toml) use peak rates pending device measurements. Choosing a driver manually under Unicorn leaves timing off.
+- **Gizmondo → Gizmondo Real Hardware Speed Emulation** uses [GoForce 4500 timing](../profiles/gpu/goforce4500.toml). Three console runs of HARDWARE DIAG (driver 1.1.10.3200) measured about 323k triangles/s in large batches and 56.9 MPixel/s opaque or 29.3 MPixel/s blended. The profile accounts for clears separately.
 
 For triangles, strips and fans, the queue charges the slower of geometry and
 estimated fill. Points and lines are excluded. Disabling timing skips sampling.
@@ -49,7 +49,7 @@ On the 4500, HARDWARE DIAG measurements give these estimates:
 - Clearing color or depth costs 601 µs per 320×240 attachment, scaled to the writable area. Draw rates exclude this cost.
 - Uploads use 4,888 KiB/s for uncompressed texels (RGB565 reference) and 41,802 KiB/s for DXT1 blocks. Only transferred bytes count. Other compressed formats remain uncalibrated.
 
-At the default 60 Hz, 4500 window swaps wait for the next LCD refresh after rendering. Explicit frame rate overrides still apply.
+With `sync_to_lcd` enabled on the 4500, window swaps wait for the next LCD refresh after rendering. Explicit frame rate overrides still apply.
 
 ## Internal resolution
 

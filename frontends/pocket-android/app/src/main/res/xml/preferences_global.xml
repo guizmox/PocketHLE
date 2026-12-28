@@ -18,5 +18,6 @@
  <PreferenceScreen android:key="platforms" android:title="Platforms">
   <PreferenceScreen android:key="pocketpc_options" android:title="PocketPC/WinMobile"/>
   <PreferenceScreen android:key="gizmondo_options" android:title="Gizmondo"/>
+  <Preference android:key="hardware_profiles" android:title="Hardware profiles" android:summary="Import, export or manage CPU, GPU and device profiles."/>
  </PreferenceScreen>
 </PreferenceScreen>

@@ -1,0 +1,5 @@
+id = "pxa255"
+name = "Intel PXA255 (400 MHz)"
+platform = "pocketpc"
+order = 30
+cpu = "pxa255"

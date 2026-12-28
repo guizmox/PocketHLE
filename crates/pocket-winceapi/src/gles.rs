@@ -1865,18 +1865,18 @@ pub(crate) fn pocketpc_adapter() -> Option<PocketPcAdapter> {
     #[cfg(not(feature = "experimental-gpu-timing"))]
     return None;
     #[cfg(feature = "experimental-gpu-timing")]
-    match timing::active_profile()? {
-        timing::Profile::Intel2700G => Some(PocketPcAdapter {
+    match timing::active_driver()? {
+        timing::Driver::Intel2700G => Some(PocketPcAdapter {
             name: "Intel 2700G",
             vendor: "Intel",
             version: "OpenGL ES-CL 1.0",
         }),
-        timing::Profile::GoForce5500 => Some(PocketPcAdapter {
+        timing::Driver::GoForce5500 => Some(PocketPcAdapter {
             name: "NVIDIA GoForce 5500",
             vendor: "NVIDIA",
             version: "OpenGL ES-CM 1.1",
         }),
-        timing::Profile::GoForce4500 => None,
+        timing::Driver::GoForce4500 => None,
     }
 }
 
@@ -4918,7 +4918,7 @@ mod tests {
             GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
             GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
         ] {
-            let (_, work) = timing::with_profile(Some(timing::Profile::GoForce4500), || {
+            let (_, work) = timing::with_profile(Some(timing::Profile::GOFORCE4500), || {
                 for (pixels, size, error) in [(0, 7, GL_INVALID_VALUE), (SCRATCH, 8, GL_NO_ERROR)] {
                     let image = [GL_TEXTURE_2D, 0, format, 8, 8, 0, 32, pixels];
                     call(&mut cpu, &mut kernel, gl_compressed_tex_image_2d, &image);
@@ -4953,7 +4953,7 @@ mod tests {
             GL_UNSIGNED_BYTE,
             0,
         ];
-        let (_, work) = timing::with_profile(Some(timing::Profile::GoForce4500), || {
+        let (_, work) = timing::with_profile(Some(timing::Profile::GOFORCE4500), || {
             call(&mut cpu, &mut kernel, gl_tex_image_2d, &image);
             image[8] = SCRATCH;
             image[5] = 1;
@@ -7842,7 +7842,7 @@ mod tests {
             .directdraw
             .recent_blank
             .insert(key.0, blank);
-        timing::with_profile(Some(timing::Profile::GoForce4500), || {
+        timing::with_profile(Some(timing::Profile::GOFORCE4500), || {
             timing::upload(1024 * 1024);
             let fence = timing::deadline().unwrap();
             assert_eq!(
@@ -7877,14 +7877,14 @@ mod tests {
         let late = start + std::time::Duration::from_millis(21);
         for profile in [
             None,
-            Some(timing::Profile::Intel2700G),
-            Some(timing::Profile::GoForce5500),
+            Some(timing::Profile::INTEL2700G),
+            Some(timing::Profile::GOFORCE5500),
         ] {
             timing::with_profile(profile, || {
                 assert_eq!(window_deadline(timing::sync_timing().1, &clock, late), late)
             });
         }
-        timing::with_profile(Some(timing::Profile::GoForce4500), || {
+        timing::with_profile(Some(timing::Profile::GOFORCE4500), || {
             for limit in [None, Some(60)] {
                 clock.frame_rate_limit = limit;
                 for (ms, ticks) in [(3, 1), (11, 1), (21, 2), (42, 3)] {
@@ -8387,13 +8387,13 @@ mod tests {
             .unwrap();
         for (profile, vendor, name, version) in [
             (
-                timing::Profile::Intel2700G,
+                timing::Profile::INTEL2700G,
                 "Intel",
                 "Intel 2700G",
                 "OpenGL ES-CL 1.0",
             ),
             (
-                timing::Profile::GoForce5500,
+                timing::Profile::GOFORCE5500,
                 "NVIDIA",
                 "NVIDIA GoForce 5500",
                 "OpenGL ES-CM 1.1",
@@ -8413,7 +8413,7 @@ mod tests {
             });
             assert!(pocketpc_adapter().is_none());
         }
-        timing::with_profile(Some(timing::Profile::GoForce4500), || {
+        timing::with_profile(Some(timing::Profile::GOFORCE4500), || {
             assert!(pocketpc_adapter().is_none());
         });
     }

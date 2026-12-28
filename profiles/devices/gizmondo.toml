@@ -1,0 +1,6 @@
+id = "gizmondo"
+name = "Gizmondo"
+platform = "gizmondo"
+order = 80
+cpu = "gizmondo"
+gpu = "goforce4500"

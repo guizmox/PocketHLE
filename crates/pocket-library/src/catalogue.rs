@@ -130,6 +130,16 @@ impl Library {
         manifests: &[&GameEntry],
         config: Option<&serde_json::Value>,
     ) -> Result<(), LibraryError> {
+        self.publish_with_removal(next, manifests, config, None)
+    }
+
+    pub(super) fn publish_with_removal(
+        &self,
+        next: &LibraryFile,
+        manifests: &[&GameEntry],
+        config: Option<&serde_json::Value>,
+        removed: Option<&Path>,
+    ) -> Result<(), LibraryError> {
         let paths: Vec<_> = manifests
             .iter()
             .map(|game| self.root.join(game.relative_dir()).join("game.json"))
@@ -140,6 +150,9 @@ impl Library {
         if config.is_some() {
             files.push(self.config_path());
         }
+        if let Some(path) = removed {
+            files.push(path.to_owned());
+        }
         let undo = super::transaction::Undo::new(&self.root, None, &[], &files)?;
         undo.begin(&self.root)?;
         let operation = (|| {
@@ -148,6 +161,9 @@ impl Library {
             }
             if let Some(config) = config {
                 write_json(&self.config_path(), config)?;
+            }
+            if let Some(path) = removed {
+                fs::remove_file(path)?;
             }
             self.write_catalogue(next)
         })();

@@ -6622,7 +6622,7 @@ mod tests {
                 Some(&indices),
                 GL_STATIC_DRAW,
             );
-            let (_, work) = timing::with_profile(Some(timing::Profile::Intel2700G), || {
+            let (_, work) = timing::with_profile(Some(timing::Profile::INTEL2700G), || {
                 c.draw_elements_from_guest(&mut NoMem, GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, 0);
             });
             c.sync_gpu();

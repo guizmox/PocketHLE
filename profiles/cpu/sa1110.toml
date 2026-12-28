@@ -1,0 +1,25 @@
+id = "sa1110"
+processor = "sa1110"
+mhz = 206
+units_per_cycle = 4
+block = 10
+instruction = 4
+divide_extra = 72
+float_extra = 84
+single_ops = [0, 0, 0, 0, 0]
+fill_mb_s = 92
+copy_mb_s = 74
+
+[cache]
+sets = 8
+ways = 32
+random_replace = false
+write_slots = 8
+multi_setup = 0
+page_switch_cycles = 0
+mixed_pair_cycles = 7200
+window_cycles = 32768
+
+[math]
+# Aggregate software math estimate from PocketPCMark.
+transcendental = 11400

@@ -735,7 +735,7 @@ mod tests {
         .unwrap();
         game.settings.graphics_pack = "Saved.phgfx".into();
         let mut previous = None;
-        for profile in PocketPcProfile::ALL {
+        for profile in PocketPcProfile::all() {
             game.settings.pocketpc_profile = profile;
             let mut library = ShaderLibrary::default();
             // The installed pack is listed only when the game has 3D support.

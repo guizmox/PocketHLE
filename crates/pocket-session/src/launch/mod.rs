@@ -42,6 +42,7 @@ pub struct NativeLaunch<'a> {
     image: Option<&'a LoadedImage>,
     gizmondo: bool,
     processor: PocketPcProcessor,
+    pub(crate) device: Option<&'static pocket_profiles::Device>,
     pub(crate) profile: PocketPcProfile,
 }
 
@@ -54,28 +55,32 @@ impl<'a> NativeLaunch<'a> {
     ) -> Self {
         let gizmondo = pocket_library::is_gizmondo_game(game, root);
         let profile = if gizmondo || game.is_windows_ce() {
-            PocketPcProfile::Unicorn
+            PocketPcProfile::UNICORN
         } else if let Some(pe) = image {
             if pe.is_native_arm() {
                 game.settings.pocketpc_profile
             } else {
-                PocketPcProfile::Unicorn
+                PocketPcProfile::UNICORN
             }
         } else {
             game.effective_pocketpc_profile(root)
         };
-        let processor = match profile {
-            PocketPcProfile::Unicorn if gizmondo && config.gizmondo_real_speed => {
-                PocketPcProcessor::S3c2440
-            }
-            PocketPcProfile::Unicorn => PocketPcProcessor::GenericArm,
-            PocketPcProfile::Sa1110 => PocketPcProcessor::Sa1110,
-            PocketPcProfile::S3c2440 => PocketPcProcessor::S3c2440,
-            PocketPcProfile::Pxa255 => PocketPcProcessor::Pxa255,
-            PocketPcProfile::Pxa270At520 | PocketPcProfile::XdaFlame => {
-                PocketPcProcessor::Pxa270At520
-            }
-            PocketPcProfile::Pxa270At624 | PocketPcProfile::Axim => PocketPcProcessor::Pxa270,
+        use pocket_profiles::{catalog, cpu::Processor};
+        let device = if gizmondo && config.gizmondo_real_speed {
+            catalog().device(pocket_profiles::GIZMONDO)
+        } else {
+            profile.device()
+        };
+        let processor = match device
+            .and_then(|d| catalog().cpu(d.cpu.as_str()))
+            .map(|cpu| cpu.processor)
+        {
+            None => PocketPcProcessor::GenericArm,
+            Some(Processor::Sa1110) => PocketPcProcessor::Sa1110,
+            Some(Processor::S3c2440) => PocketPcProcessor::S3c2440,
+            Some(Processor::Pxa255) => PocketPcProcessor::Pxa255,
+            Some(Processor::Pxa270At520) => PocketPcProcessor::Pxa270At520,
+            Some(Processor::Pxa270) => PocketPcProcessor::Pxa270,
         };
         Self {
             game,
@@ -84,6 +89,7 @@ impl<'a> NativeLaunch<'a> {
             image,
             gizmondo,
             processor,
+            device,
             profile,
         }
     }
@@ -94,17 +100,7 @@ impl<'a> NativeLaunch<'a> {
     }
 
     pub(crate) fn gpu_timing(&self) -> Option<GpuTiming> {
-        if self.gizmondo {
-            return self
-                .config
-                .gizmondo_real_speed
-                .then_some(GpuTiming::GoForce4500);
-        }
-        match self.profile {
-            PocketPcProfile::Axim => Some(GpuTiming::Intel2700G),
-            PocketPcProfile::XdaFlame => Some(GpuTiming::GoForce5500),
-            _ => None,
-        }
+        self.device?.gpu.map(GpuTiming::from_id)
     }
 
     pub fn is_gizmondo(&self) -> bool {

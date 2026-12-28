@@ -1,0 +1,6 @@
+id = "pxa270_520_goforce5500"
+name = "Intel PXA270 (520 MHz) + GoForce 5500 (O₂ XDA Flame)"
+platform = "pocketpc"
+order = 50
+cpu = "pxa270_520"
+gpu = "goforce5500"

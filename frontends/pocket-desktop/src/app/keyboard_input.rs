@@ -38,6 +38,7 @@ impl PocketLauncher {
                     self.config_draft = None;
                     self.game_settings_draft = None;
                     self.file_dialog = None;
+                    self.profile_manager = None;
                     self.stylus.close_editor();
                     self.information_game = None;
                     self.rename_draft = None;

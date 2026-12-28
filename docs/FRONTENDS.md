@@ -239,6 +239,7 @@ stick to navigate and the south button to select.
   for full speed or choose a [historical profile](OPTIONS.md#how-cpu-speed-profiles-work)
   to approximate the original speed. For 3D, choose Unicorn or a profile
   that includes a GPU. Change it later in the game's **Settings**.
+  Manage [custom devices](HW_PROFILES.md) under **Platforms → Hardware profiles**.
 - **Orientation** and **Resolution** set the dimensions the game sees.
   **Auto** estimates a portrait size from the executable. If the image is cropped, try an explicit resolution. Choosing landscape switches
   to a matching explicit size when available. If only the picture is sideways,

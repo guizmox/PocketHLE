@@ -194,6 +194,7 @@ fn run_launcher() -> Result<()> {
     if let Some(path) = log_path {
         log::info!("Logging to {}", path.display());
     }
+    let profile_warnings = pocket_library::gpu_profile::initialize_profiles(&library_root);
     let library = Library::open_with_profile(&library_root, profile)
         .context("opening PocketHLE-Reborn library")?;
 
@@ -244,7 +245,7 @@ fn run_launcher() -> Result<()> {
         native_options,
         Box::new(move |cc| {
             let lib = library_slot.take().expect("PocketLauncher built twice");
-            let mut app = app::PocketLauncher::new(cc, lib);
+            let mut app = app::PocketLauncher::new(cc, lib, profile_warnings);
             if let Some(game) = &launch_game {
                 app.launch_from_command_line(game, launch.as_ref().and_then(|a| a.filter));
             }

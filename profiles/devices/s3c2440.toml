@@ -1,0 +1,5 @@
+id = "s3c2440"
+name = "Samsung S3C2440 (400 MHz)"
+platform = "pocketpc"
+order = 20
+cpu = "s3c2440"

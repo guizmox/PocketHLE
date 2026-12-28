@@ -3148,6 +3148,7 @@ dependencies = [
  "bitflags 2.11.1",
  "log",
  "memmap2",
+ "pocket-profiles",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -3200,6 +3201,7 @@ dependencies = [
  "crc32fast",
  "log",
  "once_cell",
+ "pocket-profiles",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -3269,6 +3271,7 @@ dependencies = [
  "pocket-kernel",
  "pocket-netcf",
  "pocket-pe",
+ "pocket-profiles",
  "rars",
  "rustls",
  "rustls-native-certs",
@@ -3314,6 +3317,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pocket-profiles"
+version = "0.9.1"
+dependencies = [
+ "pocket-host-fs",
+ "serde",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "pocket-session"
 version = "0.9.1"
 dependencies = [
@@ -3325,6 +3338,7 @@ dependencies = [
  "pocket-kernel",
  "pocket-library",
  "pocket-netcf",
+ "pocket-profiles",
  "quick-xml",
  "serde",
  "serde_json",
