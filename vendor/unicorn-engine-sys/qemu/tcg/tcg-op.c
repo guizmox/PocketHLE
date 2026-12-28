@@ -2829,7 +2829,7 @@ static inline void gen_memory_cost(TCGContext *ctx, TCGv addr, unsigned store_wo
             tcg_temp_free_i32(ctx, words);
         } else {
             TCGv_i32 line = tcg_temp_new_i32(ctx);
-            tcg_gen_shri_i32(ctx, line, addr, ARM_COST_LINE_SHIFT);
+            tcg_gen_shri_i32(ctx, line, addr, memory->config.line_shift);
             gen_helper_arm_touch_line(ctx, table, line);
             tcg_temp_free_i32(ctx, line);
         }

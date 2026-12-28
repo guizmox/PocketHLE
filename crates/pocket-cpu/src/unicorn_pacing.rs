@@ -41,6 +41,7 @@ pub(super) struct MemoryCosts {
     pub sets: u32,
     pub ways: u32,
     pub random_replace: u32,
+    pub line_shift: u32,
     pub cycle: u32,
     pub multi_setup: u32,
     pub write_slots: u32,
@@ -51,14 +52,7 @@ impl From<&Model> for MemoryCosts {
     fn from(model: &Model) -> Self {
         let c = &model.cache;
         let scale = model.units_per_cycle;
-        let (refill, translation) = match c.measured_miss_cycles {
-            Some((line, page)) => (line * scale, page * scale),
-            None => {
-                // Approximate a line as half a 32-byte copy and a page as two lines.
-                let line = (16 * model.units_per_us()).div_ceil(model.copy_mb_s);
-                (line, 2 * line)
-            }
-        };
+        let (refill, translation) = model.miss_units().expect("validated cache timing");
         Self {
             refill,
             translation,
@@ -68,6 +62,7 @@ impl From<&Model> for MemoryCosts {
             sets: c.sets,
             ways: c.ways,
             random_replace: u32::from(c.random_replace),
+            line_shift: c.line_bytes.ilog2(),
             cycle: scale,
             multi_setup: c.multi_setup,
             write_slots: c.write_slots,
@@ -304,14 +299,39 @@ mod tests {
     }
 
     #[test]
+    fn bundled_cache_geometry_and_charges_stay_calibrated() {
+        for profile in [
+            ArmProfile::SA1110,
+            ArmProfile::S3C2440,
+            ArmProfile::PXA255,
+            ArmProfile::PXA270,
+            ArmProfile::PXA270_520,
+            ArmProfile::GIZMONDO,
+        ] {
+            let cpu = model(profile);
+            let costs = MemoryCosts::from(cpu);
+            assert_eq!(costs.line_shift, 5);
+            let line = (16 * cpu.units_per_us()).div_ceil(cpu.copy_mb_s);
+            let expected = if profile == ArmProfile::GIZMONDO {
+                (160, 320)
+            } else {
+                (line, line * 2)
+            };
+            assert_eq!((costs.refill, costs.translation), expected);
+        }
+    }
+
+    #[test]
     fn custom_cache_coefficients_reach_the_jit_in_fixed_point_units() {
         let mut custom = model(ArmProfile::GIZMONDO).clone();
+        custom.cache.line_bytes = 64;
         custom.cache.measured_miss_cycles = Some((11, 31));
         custom.cache.word_cycles = Some(7);
         custom.cache.mixed_pair_cycles = 130;
         custom.cache.window_cycles = 5000;
         custom.validate().unwrap();
         let costs = MemoryCosts::from(&custom);
+        assert_eq!(costs.line_shift, 6);
         assert_eq!((costs.refill, costs.translation), (22, 62));
         assert_eq!(costs.word_cost, 14);
         assert_eq!((costs.pair_cost, costs.window), (260, 10000));

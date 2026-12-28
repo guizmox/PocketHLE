@@ -140,7 +140,11 @@ Private write control `0x504F` copies one `arm_memory_config` descriptor.
 A null pointer disables probing. Changing it flushes translated blocks.
 Timing tags and pending writes are private to the engine and start cold on
 restore. They contain no guest data. A two-way table tracks 64 pages (4 KiB each).
-Data lines are 32 bytes. ARM920T uses a repeatable approximation of its
+The CPU profile’s [`cache.line_bytes`](../../docs/HW_PROFILES.md#cpu) sets the
+line size for data and block-entry tags. Unicorn validates the shift before
+replacing the model. The JIT embeds it while translating memory accesses.
+Page size and 16-byte store bursts stay fixed. All bundled profiles use
+32-byte lines. ARM920T uses a repeatable approximation of its
 pseudo-random replacement policy. The other cores use round-robin replacement.
 
 | Core | Data cache | LDM/STM issue estimate for n words | Write misses |
@@ -189,8 +193,8 @@ The model misses the fall in random read throughput at 16 KiB.
 Software math estimates exclude loop work. Double square root
 failed its reference check on the console and is excluded.
 
-PocketPC uses the same tags with provisional costs. A 32-byte line costs
-half the time to copy 32 bytes at the profile's bulk rate. A page miss
+PocketPC uses the same tags with provisional costs. A refill costs
+half the time to copy one line at the profile's bulk rate. A page miss
 adds twice that estimate, using the Gizmondo ratio until measured.
 These charges apply to guest accesses. Host CRT copies and fills retain
 their separate bulk costs. Unlimited mode emits no memory probes.

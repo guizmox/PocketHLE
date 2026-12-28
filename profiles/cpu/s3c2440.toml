@@ -17,6 +17,7 @@ core = "ARM"
 revision = 4
 
 [cache]
+line_bytes = 32
 sets = 8
 ways = 64
 random_replace = true

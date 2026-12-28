@@ -279,13 +279,13 @@ struct code_hook_cache_entry {
     struct list_item *last;
 };
 
-enum { ARM_COST_LINE_SHIFT = 5, ARM_COST_PAGE_SHIFT = 12 };
+enum { ARM_COST_BURST_SHIFT = 4, ARM_COST_PAGE_SHIFT = 12 };
 
 // Private control 0x504F, mirrored by pocket-cpu's MemoryCosts.
 struct arm_memory_config {
     uint32_t refill, translation, page_switch;
     uint32_t window, pair_cost;
-    uint32_t sets, ways, random_replace;
+    uint32_t sets, ways, random_replace, line_shift;
     uint32_t cycle, multi_setup;
     uint32_t write_slots, word_cost;
 };

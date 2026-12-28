@@ -3117,6 +3117,8 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
             const struct arm_memory_config *c = va_arg(args, const struct arm_memory_config *);
             struct arm_memory_cost *next = NULL;
             if (c && (!c->sets || (c->sets & (c->sets - 1)) ||
+                      c->line_shift < ARM_COST_BURST_SHIFT ||
+                      c->line_shift > ARM_COST_PAGE_SHIFT ||
                       c->sets > ARRAY_SIZE(next->victim) ||
                       !c->ways || c->ways > 64 ||
                       c->ways * c->sets > ARRAY_SIZE(next->lines) ||

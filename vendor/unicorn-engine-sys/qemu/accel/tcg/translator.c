@@ -95,7 +95,9 @@ void translator_loop(const TranslatorOps *ops, DisasContextBase *db,
         TCGv_i32 weight = tcg_temp_new_i32(tcg_ctx);
         tcg_gen_movi_i32(tcg_ctx, weight, 0);
         work_op = tcg_last_op(tcg_ctx);
-        TCGv_i32 line = tcg_const_i32(tcg_ctx, db->pc_first >> ARM_COST_LINE_SHIFT);
+        // Block accounting can run without a memory model. Reconfiguration flushes TBs.
+        uint32_t tag = uc->arm_memory ? db->pc_first >> uc->arm_memory->config.line_shift : 0;
+        TCGv_i32 line = tcg_const_i32(tcg_ctx, tag);
         gen_helper_arm_account_work(tcg_ctx, ptr, weight, line);
         tcg_temp_free_i32(tcg_ctx, line);
         tcg_temp_free_i32(tcg_ctx, weight);

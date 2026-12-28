@@ -87,16 +87,19 @@ characters or whitespace-only values. Lengths count UTF-16 code units.
 | `processor_type` | Optional `GetSystemInfo` processor type. Defaults to 2577 (StrongARM). |
 | `silicon_revision`, `catalog` | Optional OEM chip revision (0–65,535) and catalogue string (up to 99 units). Defaults to zero and empty. |
 
-The required `[cache]` table uses 32-byte lines. Each cycle cost multiplied
-by `units_per_cycle` must fit 32 unsigned bits.
+The required `[cache]` table sets data capacity in bytes as
+`sets × ways × line_bytes`. Each scaled cost must fit 32 unsigned bits.
+All bundled CPUs use `line_bytes = 32`. Add that entry under `[cache]` to
+keep the same calibration in an existing custom profile.
 
 | Cache key | Meaning |
 | --- | --- |
+| `line_bytes` | Power of two from 16 to 4,096 bytes. Applies to data and tracked code entries. |
 | `sets`, `ways` | Power of two from 1 to 32 sets, 1–64 ways, at most 1,024 lines. |
 | `random_replace` | `true` for repeatable pseudo-random replacement, `false` for round-robin. |
 | `write_slots`, `word_cycles` | 0–8 buffered writes. Zero selects write allocation. With buffering, optionally set positive cycles per 32-bit word, otherwise derived from fill speed. |
 | `multi_setup` | 0–2 setup cycles for multiple-register transfers. |
-| `measured_miss_cycles` | Optional `[line, page]` miss costs in cycles. Otherwise derived from copy speed. |
+| `measured_miss_cycles` | Optional `[line, page]` miss costs in cycles. These stay fixed when the line size changes. Otherwise the line costs half a line copy and the page costs twice the line. |
 | `page_switch_cycles` | Extra cycles for refilling a line on a different resident page. |
 | `mixed_pair_cycles`, `window_cycles` | Cost per paired code replacement and data fill, and observation window. Both positive or both zero to disable. |
 

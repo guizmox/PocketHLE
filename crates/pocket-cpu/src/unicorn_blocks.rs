@@ -347,7 +347,71 @@ fn test_memory(refill: u32, translation: u32) -> pacing::MemoryCosts {
         translation,
         sets: 8,
         ways: 2,
+        line_shift: 5,
         ..Default::default()
+    }
+}
+
+#[test]
+fn retranslated_arm_and_thumb_probes_follow_line_and_page_boundaries() {
+    for (word, thumb) in [(0xe5920000u32, false), (0x6810, true)] {
+        let mut cpu = workloads()[0].engine();
+        cpu.write_mem(BASE, &word.to_le_bytes()).unwrap();
+        cpu.map_region(DATA + 4096, 4096, Prot::READ).unwrap();
+        let mut model = pocket_profiles::catalog().cpu("sa1110").unwrap().clone();
+        for shift in 4..=12 {
+            let size = 1 << shift;
+            model.cache.line_bytes = size;
+            model.validate().unwrap();
+            let costs = pacing::MemoryCosts::from(&model);
+            let refill = u64::from((size / 2 * model.units_per_us()).div_ceil(model.copy_mb_s));
+            assert_eq!(pacing::memory_cost(&mut cpu.uc, Some(&costs)), uc_error::OK);
+            let mut load = |offset| {
+                cpu.write_reg(ArmReg::R2, DATA + offset).unwrap();
+                let before = entries(&cpu);
+                cpu.uc
+                    .emu_start(
+                        u64::from(BASE | u32::from(thumb)),
+                        u64::from(BASE + if thumb { 2 } else { 4 }),
+                        0,
+                        0,
+                    )
+                    .unwrap();
+                entries(&cpu) - before
+            };
+            assert_eq!(load(0), 3 * refill);
+            assert_eq!(load(size - 4), 0);
+            if size < 4096 {
+                assert_eq!(load(size), refill);
+            }
+            assert_eq!(load(4096), 3 * refill);
+        }
+    }
+}
+
+#[test]
+fn buffered_store_hits_use_the_configured_line() {
+    let mut cpu = workloads()[0].engine();
+    write_words(&mut cpu, &[0xe5920000, 0xe5820000]); // LDR, STR
+    for shift in [4, 5, 6, 7] {
+        let size = 1 << shift;
+        let costs = pacing::MemoryCosts {
+            line_shift: shift,
+            write_slots: 1,
+            word_cost: 9,
+            ..test_memory(7, 0)
+        };
+        assert_eq!(pacing::memory_cost(&mut cpu.uc, Some(&costs)), uc_error::OK);
+        let mut access = |pc: u32, offset| {
+            cpu.write_reg(ArmReg::R2, DATA + offset).unwrap();
+            let before = entries(&cpu);
+            cpu.uc.emu_start(pc.into(), (pc + 4).into(), 0, 0).unwrap();
+            entries(&cpu) - before
+        };
+        assert_eq!(access(BASE, 0), 7);
+        assert_eq!(access(BASE + 4, size - 4), 0);
+        assert_eq!(access(BASE + 4, size), 0);
+        assert_eq!(access(BASE + 4, size + 4), 9);
     }
 }
 
@@ -495,6 +559,18 @@ fn mixed_pressure_requires_both_replacements_and_fills_and_is_bounded() {
             cpu.uc.emu_start(start, end, 0, 0).unwrap();
             entries(cpu) - before
         };
+
+        // A 64-byte line spreads these block entries over two sets.
+        let wide = pacing::MemoryCosts {
+            line_shift: 6,
+            window: 64,
+            pair_cost: 10,
+            ..test_memory(1, 0)
+        };
+        assert_eq!(pacing::memory_cost(&mut cpu.uc, Some(&wide)), uc_error::OK);
+        for i in 0..3 {
+            assert_eq!(access(&mut cpu, i, 2 * i as u32), 2);
+        }
 
         reset(&mut cpu, 64);
         for i in 0..22 {
@@ -667,6 +743,16 @@ fn cache_geometry_is_bounded_and_invalid_changes_keep_live_tags() {
     };
     load(&mut cpu);
     assert_eq!(entries(&cpu), 18);
+    for line_shift in [0, 3, 13, u32::MAX] {
+        let invalid = pacing::MemoryCosts {
+            line_shift,
+            ..test_memory(7, 11)
+        };
+        assert_eq!(
+            pacing::memory_cost(&mut cpu.uc, Some(&invalid)),
+            uc_error::ARG
+        );
+    }
     for (sets, ways, write_slots, word_cost) in [
         (0, 32, 0, 0),
         (3, 32, 0, 0),

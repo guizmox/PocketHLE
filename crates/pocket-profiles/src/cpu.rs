@@ -78,6 +78,7 @@ pub struct MathCosts {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DataCache {
+    pub line_bytes: u32,
     pub sets: u32,
     pub ways: u32,
     pub random_replace: bool,
@@ -114,6 +115,24 @@ impl Model {
     /// Scheduler quantum, shared by validation and the private JIT budget.
     pub const SLICE_US: u32 = 500;
 
+    /// Fixed-point cache penalties. Measured values take priority over bulk estimates.
+    pub fn miss_units(&self) -> Option<(u32, u32)> {
+        if let Some((line, page)) = self.cache.measured_miss_cycles {
+            return Some((
+                line.checked_mul(self.units_per_cycle)?,
+                page.checked_mul(self.units_per_cycle)?,
+            ));
+        }
+        // One refill costs half a line copy. A page miss costs two refills.
+        let bytes = u64::from(self.cache.line_bytes / 2);
+        if self.copy_mb_s == 0 {
+            return None;
+        }
+        let work = bytes * u64::from(self.mhz.checked_mul(self.units_per_cycle)?);
+        let line = u32::try_from(work.div_ceil(u64::from(self.copy_mb_s))).ok()?;
+        Some((line, line.checked_mul(2)?))
+    }
+
     pub fn units_per_us(&self) -> u32 {
         self.mhz * self.units_per_cycle
     }
@@ -140,6 +159,10 @@ impl Model {
             return Err("scaled single_ops weights must fit 8 bits".into());
         }
         let c = &self.cache;
+        // A buffered burst must fit in one line and a line in one guest page.
+        if !c.line_bytes.is_power_of_two() || !(16..=4096).contains(&c.line_bytes) {
+            return Err("cache.line_bytes must be a power of two from 16 to 4096".into());
+        }
         // Match arm_memory_config and the fixed-size tag and write queues.
         if !c.sets.is_power_of_two()
             || c.sets > 32
@@ -158,17 +181,15 @@ impl Model {
                 "window_cycles and mixed_pair_cycles must both be zero or both positive".into(),
             );
         }
-        let (line, page) = c.measured_miss_cycles.unwrap_or_default();
-        if [
-            line,
-            page,
-            c.word_cycles.unwrap_or_default(),
-            c.page_switch_cycles,
-            c.mixed_pair_cycles,
-            c.window_cycles,
-        ]
-        .into_iter()
-        .any(|v| v > u32::MAX / scale)
+        if self.miss_units().is_none()
+            || [
+                c.word_cycles.unwrap_or_default(),
+                c.page_switch_cycles,
+                c.mixed_pair_cycles,
+                c.window_cycles,
+            ]
+            .into_iter()
+            .any(|v| v > u32::MAX / scale)
         {
             return Err("scaled cache weights must fit 32 bits".into());
         }
@@ -231,6 +252,18 @@ mod tests {
     }
 
     #[test]
+    fn estimated_miss_costs_must_fit_the_jit_even_for_page_sized_lines() {
+        let mut cpu = crate::catalog().cpu("sa1110").unwrap().clone();
+        cpu.cache.line_bytes = 4096;
+        cpu.mhz = 300_000;
+        cpu.copy_mb_s = 1;
+        assert!(cpu.validate().is_err()); // Refill fits, twice the refill does not.
+        cpu.cache.measured_miss_cycles = Some((11, 42));
+        cpu.validate().unwrap();
+        assert_eq!(cpu.miss_units(), Some((44, 168)));
+    }
+
+    #[test]
     fn reject_invalid_jit_lanes_and_memory_descriptors() {
         let original = crate::catalog().cpu("gizmondo").unwrap();
         let invalid: &[fn(&mut Model)] = &[
@@ -242,6 +275,10 @@ mod tests {
             |v| v.copy_mb_s = 0,
             |v| v.single_ops[0] = 128,
             |v| v.math.double_divide = 512,
+            |v| v.cache.line_bytes = 0,
+            |v| v.cache.line_bytes = 8,
+            |v| v.cache.line_bytes = 48,
+            |v| v.cache.line_bytes = 8192,
             |v| v.cache.sets = 0,
             |v| v.cache.sets = 3,
             |v| v.cache.sets = 32, // 32 sets × 64 ways exceeds the 1024 tags

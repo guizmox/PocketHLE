@@ -322,7 +322,7 @@ static inline bool data_hit(struct arm_memory_cost *m, uint32_t line, bool fill)
 void HELPER(arm_touch_line)(void *p, uint32_t line)
 {
     struct arm_memory_cost *m = p;
-    uint32_t page = line >> (ARM_COST_PAGE_SHIFT - ARM_COST_LINE_SHIFT);
+    uint32_t page = line >> (ARM_COST_PAGE_SHIFT - m->config.line_shift);
     bool switched = touch_page(m, page);
     if (!data_hit(m, line, true)) {
         m->owner->arm_work += m->config.refill;
@@ -343,14 +343,14 @@ static inline void buffered_word(struct arm_memory_cost *m, uint32_t addr,
                                  bool continuation)
 {
     touch_page(m, addr >> ARM_COST_PAGE_SHIFT);
-    if (data_hit(m, addr >> ARM_COST_LINE_SHIFT, false)) {
+    if (data_hit(m, addr >> m->config.line_shift, false)) {
         return;
     }
     unsigned slots = m->config.write_slots;
     unsigned next = m->next_write;
     unsigned tail = next ? next - 1 : slots - 1;
     uint64_t *now = &m->owner->arm_work;
-    if (continuation && (addr & 12)) {
+    if (continuation && (addr & ((1u << ARM_COST_BURST_SHIFT) - 4))) {
         m->drain[tail] += m->config.word_cost;
         return;
     }
