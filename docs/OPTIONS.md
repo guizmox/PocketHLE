@@ -333,8 +333,11 @@ PocketHLE estimates how long each block of ARM instructions would take on the
 selected CPU, including the cost of common math and memory operations. It uses
 [historical benchmarks](../vendor/unicorn-engine-sys/POCKETHLE.md#experimental-pacing)
 as a guide and waits briefly only when running ahead. **Unicorn ARM CPU** skips
-this accounting. The Gizmondo profile also estimates extra time for accesses
-outside recently used data lines and pages. This approximates memory latency.
+this accounting. Historical profiles charge for line and page misses. XScale
+profiles share lines between reads and writes. ARM920T and StrongARM only
+fill lines on reads. Gizmondo uses console measurements. PocketPC estimates
+memory costs from copy speeds. StrongARM and XScale also account for workloads
+that cycle through both code and data, such as software rendering.
 GPU timing and the FPS limit are separate settings.
 CPU speed profiles force **Native** internal resolution for the session.
 Selecting GPU timing alone leaves the saved resolution in effect.

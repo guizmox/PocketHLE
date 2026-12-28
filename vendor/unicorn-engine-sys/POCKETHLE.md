@@ -31,7 +31,7 @@ From the workspace root, on a shell supporting inline environment variables:
 POCKETHLE_JUMP_CACHE_BITS=12 cargo run --release -p pocket-cpu --features unicorn --example jump_cache_bench
 POCKETHLE_JUMP_CACHE_BITS=16 cargo run --release -p pocket-cpu --features unicorn --example jump_cache_bench
 cargo test -p pocket-cpu --features unicorn
-cargo test -p pocket-core --features unicorn --test arithmetic_guest --test native_helpers
+cargo test -p pocket-core --features unicorn --test arithmetic_guest --test pocketpc_identity
 ```
 
 The synthetic benchmark executes the same number of ARM calls in both builds
@@ -115,12 +115,13 @@ exception handler itself requires a Windows build.
 
 ## ARM32 work accounting
 
-Private control `0x504D` writes a 64-bit weight word. The low four bytes
-cover block entry, instruction, divide and VFP, low byte first. An optional
-upper half carries three 10-bit costs for single divide, double arithmetic
-and double divide, in that order. The read operation returns the cumulative
-`uint64_t` through a pointer. Changing weights between runs flushes translated
-code. Zero emits no accounting code. One counts block entries for diagnostics.
+Private control `0x504D` writes two words, low fields first. The 64-bit word
+packs four bytes (block, instruction, divide, VFP) then three 10-bit costs
+(single divide, double arithmetic, double divide). The 32-bit word optionally
+overrides four VFP costs with one byte each (single add/subtract, multiply,
+integer conversion and precision conversion). Reading returns the cumulative
+`uint64_t` through a pointer. Changing either word flushes translated code.
+Zero weights emit no accounting code. A block weight of one alone counts entries.
 
 The ARM and Thumb decoders resolve one cost per block at translation time.
 Directly chained entries count too. Faults and skipped conditional instructions
@@ -132,11 +133,18 @@ yields before the next block once exhausted. Paced engines request 0.5 ms of
 modeled work per slice so the scheduler can refresh the guest tick page.
 Zero leaves only the normal host time limit.
 
-Private control `0x504F` packs line and page miss costs into the low and high
-32 bits. Zero disables probing. Only enabled ARM32 blocks emit probes for
-guest loads and stores. Each attempted access uses its starting address.
-Two-way tags track 512 read lines (32 bytes) and 64 pages (4 KiB). Stores
-only touch page tags. Tags start cold on restore and never affect guest data.
+Private control `0x504F` takes packed line/page miss costs (low/high 32 bits)
+and four unsigned values for write allocation, window size, cost per pair
+and the cost of switching to a resident page on a line fill.
+Zero packed costs disable probing. A zero window disables mixed timing. Each
+attempted ARM32 access uses its starting address. Two-way tags track 512
+lines (32 bytes) and 64 pages (4 KiB). They start cold on restore.
+
+Reads and writes share page tags. XScale assumes read/write allocation
+for normal data, so either access can fill a line at the same cost.
+ARM920T and SA-1110 allocate on reads only. Their buffered stores check
+pages only. The JIT selects the policy at translation and on 64-bit hosts
+skips repeated probes of the same tag. Guest data and faults are unaffected.
 
 ## Experimental pacing
 
@@ -159,12 +167,33 @@ Existing constructors and `ArmProfile::PocketHleCpu` remain unlimited.
 The historical benchmark versions are unspecified. The 400 MHz Gizmondo model
 uses the same block and instruction weights for ARM and Thumb, fitted to
 both HARDWARE DIAG integer loops. Three console runs gave median CRT rates
-of 182,087 KiB/s fill and 59,001 KiB/s copy. Only this profile adds memory
-miss costs. Large sequential reads suggest about 200 ns extra per line.
-Random dependent reads at 2 MiB suggest another 400 ns on a page miss.
-Software division, single-precision square root and double arithmetic use
-estimated extra cycles after accounting for loop work. Double square root
+of 182,087 KiB/s fill and 59,001 KiB/s copy. Large sequential reads suggest
+about 200 ns extra per line. Random reads suggest a further 400 ns on a page
+miss or 80 ns when a refill switches to a resident page (64–256 KiB tests).
+These are alternative charges. Single-precision add and multiply use the
+individual loop timings. Conversion costs split each round trip equally.
+Software math estimates exclude loop work. Double square root
 failed its reference check on the console and is excluded.
+
+PocketPC uses the same tags with provisional costs. A 32-byte line costs
+half the time to copy 32 bytes at the profile's bulk rate. A page miss
+adds twice that estimate, using the Gizmondo ratio until measured.
+These charges apply to guest accesses. Host CRT copies and fills retain
+their separate bulk costs. Unlimited mode emits no memory probes.
+
+StrongARM and XScale also estimate the throughput loss when both code and
+data turn over. A separate two-way table tracks 512 block-entry lines.
+Per 32,768 cycles of block work, charge the smaller of code replacements and
+data fills, up to 16 pairs. After a full window without fills, code tracking
+sleeps until the next fill. It retains tags and discards unpaired events.
+Code layout can affect the estimate.
+
+The empirical weights (7,200 cycles per pair on SA-1110, 6,400 on XScale)
+come from PocketQuake 0.062 ARM, `timedemo demo1` in portrait, using the
+[iPAQ H36xx and Axim X30 results](https://pocketmatrix.com/forums/t/8858/).
+They model aggregate throughput. They do not measure RAM latency. Check
+landscape separately with `vid_mode 2` and keep VOBenchmark and PocketPCMark
+as controls. The mixed correction is inactive on Samsung profiles.
 
 The model weights block entries, instructions, division and VFP arithmetic
 and charges completed CRT fills and copies. SA-1110 and XScale profiles estimate

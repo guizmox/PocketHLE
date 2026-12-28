@@ -69,12 +69,24 @@ struct Model {
     instruction: u8,
     divide_extra: u8,
     float_extra: u8,
+    // Optional operation-specific weights in cycles, in addition to the instruction.
+    single_ops: [u8; 4],
     math: MathCosts,
     fill_mb_s: u32,
     copy_mb_s: u32,
-    // Additional cycles on a data line or page miss, when measured.
-    miss_cycles: Option<(u32, u32)>,
+    // Approximate normal XScale data as write-allocate. ARM920T and SA-1110
+    // allocate only on a read miss.
+    write_allocate: bool,
+    // Empirical cost of concurrent code and data turnover, in cycles.
+    mixed_pair_cycles: u32,
+    // Measured extra cycles per line and page miss, if available.
+    measured_miss_cycles: Option<(u32, u32)>,
+    page_switch_cycles: u32,
 }
+
+// Shared PocketPC estimate from mixed workloads. This is a throughput
+// correction, not the physical latency of a line refill.
+const WINDOW_CYCLES: u32 = 32_768;
 
 // Throughput estimates, not instruction latencies. The extra weights cover
 // software arithmetic replaced by ARM divide and VFP in native CE thunks.
@@ -88,7 +100,11 @@ const S3C2440: Model = Model {
     math: MathCosts::ZERO,
     fill_mb_s: 227,
     copy_mb_s: 62,
-    miss_cycles: None,
+    write_allocate: false,
+    mixed_pair_cycles: 0,
+    measured_miss_cycles: None,
+    single_ops: [0; 4],
+    page_switch_cycles: 0,
 };
 
 // Three HARDWARE DIAG runs on console. Both ARM and Thumb loops need about
@@ -110,9 +126,12 @@ const GIZMONDO: Model = Model {
         unsigned_divide64: 1110,
         ..MathCosts::ZERO
     },
-    fill_mb_s: 186,               // 182087 KiB/s
-    copy_mb_s: 60,                // 59001 KiB/s
-    miss_cycles: Some((80, 160)), // HARDWARE DIAG: ~200 ns per line, ~400 ns per page
+    fill_mb_s: 186,                        // 182087 KiB/s
+    copy_mb_s: 60,                         // 59001 KiB/s
+    measured_miss_cycles: Some((80, 160)), // HARDWARE DIAG: ~200 ns per line, ~400 ns per page
+    // HARDWARE DIAG single add, multiply, integer and precision conversions.
+    single_ops: [42, 36, 50, 16],
+    page_switch_cycles: 32,
     ..S3C2440
 };
 
@@ -130,7 +149,11 @@ const SA1110: Model = Model {
     },
     fill_mb_s: 92,
     copy_mb_s: 74,
-    miss_cycles: None,
+    mixed_pair_cycles: 7_200,
+    write_allocate: false,
+    measured_miss_cycles: None,
+    single_ops: [0; 4],
+    page_switch_cycles: 0,
 };
 
 // VOBenchmark arithmetic scales with the XScale clock. Bulk transfers
@@ -156,12 +179,27 @@ impl Model {
             },
             fill_mb_s,
             copy_mb_s,
-            miss_cycles: None,
+            write_allocate: true,
+            mixed_pair_cycles: 6_400,
+            measured_miss_cycles: None,
+            single_ops: [0; 4],
+            page_switch_cycles: 0,
         }
     }
 
     fn units_per_us(&self) -> u32 {
         self.mhz * self.units_per_cycle
+    }
+
+    fn memory_units(&self) -> (u32, u32) {
+        if let Some((line, page)) = self.measured_miss_cycles {
+            return (line * self.units_per_cycle, page * self.units_per_cycle);
+        }
+
+        // Provisional estimate: split a 32-byte copy equally between read
+        // and write. Use the console's 2:1 page/line ratio until measured.
+        let line = (16 * self.units_per_us()).div_ceil(self.copy_mb_s);
+        (line, 2 * line)
     }
 
     fn weights(&self) -> u64 {
@@ -187,15 +225,40 @@ impl Model {
     }
 }
 
-pub(super) fn configure(uc: &mut Unicorn<'_, ()>, weights: u64) -> uc_error {
-    // SAFETY: private ARM control takes one uint64_t on a stopped engine.
-    unsafe { uc_ctl(uc.get_handle(), ControlType(0x4400_504du32 as _), weights) }
+pub(super) fn configure(uc: &mut Unicorn<'_, ()>, weights: u64, scalar: u32) -> uc_error {
+    // SAFETY: stopped engine, one uint64_t followed by an unsigned int.
+    unsafe {
+        uc_ctl(
+            uc.get_handle(),
+            ControlType(0x4800_504du32 as _),
+            weights,
+            scalar,
+        )
+    }
 }
 
-pub(super) fn memory_cost(uc: &mut Unicorn<'_, ()>, refill: u32, translation: u32) -> uc_error {
+pub(super) fn memory_cost(
+    uc: &mut Unicorn<'_, ()>,
+    refill: u32,
+    translation: u32,
+    write_allocate: bool,
+    mixed: Option<(u32, u32)>,
+    page_switch: u32,
+) -> uc_error {
     let costs = u64::from(refill) | (u64::from(translation) << 32);
-    // SAFETY: private ARM control takes one uint64_t on a stopped engine.
-    unsafe { uc_ctl(uc.get_handle(), ControlType(0x4400_504fu32 as _), costs) }
+    let (window, pair_cost) = mixed.unwrap_or_default();
+    // SAFETY: stopped engine, one uint64_t followed by four unsigned ints.
+    unsafe {
+        uc_ctl(
+            uc.get_handle(),
+            ControlType(0x5400_504fu32 as _),
+            costs,
+            u32::from(write_allocate),
+            window,
+            pair_cost,
+            page_switch,
+        )
+    }
 }
 
 pub(super) fn set_budget(uc: &mut Unicorn<'_, ()>, units: u32) -> Result<(), CpuError> {
@@ -244,20 +307,32 @@ impl UnicornCpu {
             ArmProfile::Pxa270 => &PXA270,
             ArmProfile::Pxa270At520 => &PXA270_520,
         };
-        let result = configure(&mut cpu.uc, model.weights());
+        let scalar = model.single_ops.map(|cycles| {
+            u8::try_from(u32::from(cycles) * model.units_per_cycle)
+                .expect("scalar weight exceeds one byte")
+        });
+        let result = configure(&mut cpu.uc, model.weights(), u32::from_le_bytes(scalar));
         if result != uc_error::OK {
             return Err(CpuError::Backend(format!(
                 "configuring ARM work: {result:?}"
             )));
         }
-        if let Some((line, page)) = model.miss_cycles {
-            let units = model.units_per_cycle;
-            let result = memory_cost(&mut cpu.uc, line * units, page * units);
-            if result != uc_error::OK {
-                return Err(CpuError::Backend(format!(
-                    "configuring ARM memory: {result:?}"
-                )));
-            }
+        let (line, page) = model.memory_units();
+        let scale = model.units_per_cycle;
+        let mixed = (model.mixed_pair_cycles != 0)
+            .then_some((WINDOW_CYCLES * scale, model.mixed_pair_cycles * scale));
+        let result = memory_cost(
+            &mut cpu.uc,
+            line,
+            page,
+            model.write_allocate,
+            mixed,
+            model.page_switch_cycles * scale,
+        );
+        if result != uc_error::OK {
+            return Err(CpuError::Backend(format!(
+                "configuring ARM memory: {result:?}"
+            )));
         }
         cpu.pacer = Some(Box::new(Pacer::new(model, Instant::now())));
         Ok(cpu)
@@ -355,6 +430,24 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_control_rejects_an_incorrect_argument_count() {
+        let cpu = UnicornCpu::new().unwrap();
+        // SAFETY: supply the complete payload even though the count is wrong.
+        let result = unsafe {
+            uc_ctl(
+                cpu.uc.get_handle(),
+                ControlType(0x4800_504fu32 as _),
+                0u64,
+                0u32,
+                0u32,
+                0u32,
+                0u32,
+            )
+        };
+        assert_eq!(result, uc_error::ARG);
+    }
 
     #[test]
     fn each_model_charges_one_millisecond_for_two_full_slices() {

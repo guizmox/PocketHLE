@@ -3692,7 +3692,34 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
         save_globals(s, allocated_regs);
     }
 
-    tcg_out_call(s, func_addr);
+#if defined(TARGET_ARM) && !defined(TARGET_AARCH64) && TCG_TARGET_REG_BITS == 64
+    // Branch only around the call, after register allocation. A TCG branch
+    // before qemu_ld/st would end the basic block with live temporaries.
+    if (func_addr == (tcg_insn_unit *)HELPER(arm_touch_line) ||
+        func_addr == (tcg_insn_unit *)HELPER(arm_write_page)) {
+        const int offset = func_addr == (tcg_insn_unit *)HELPER(arm_touch_line)
+            ? offsetof(struct arm_memory_cost, last_line)
+            : offsetof(struct arm_memory_cost, last_page);
+        TCGLabel *done = gen_new_label(s);
+        // The helper has two arguments. The third argument register is
+        // caller-saved and already free on the fast and slow paths.
+        const TCGReg table = tcg_target_call_iarg_regs[0];
+        const TCGReg tag = tcg_target_call_iarg_regs[1];
+        const TCGReg scratch = tcg_target_call_iarg_regs[2];
+        const TCGArg args[TCG_MAX_OP_ARGS] = {
+            tag, scratch, TCG_COND_EQ, label_arg(done)
+        };
+        const int constants[TCG_MAX_OP_ARGS] = { 0 };
+        tcg_debug_assert(nb_iargs == 2 && nb_oargs == 0 && nb_regs == 2);
+        tcg_out_ld(s, TCG_TYPE_I32, scratch, table, offset);
+        tcg_out_op(s, INDEX_op_brcond_i32, args, constants);
+        tcg_out_call(s, func_addr);
+        tcg_out_label(s, done, s->code_ptr);
+    } else
+#endif
+    {
+        tcg_out_call(s, func_addr);
+    }
 
     /* assign output registers and emit moves if needed */
     for(i = 0; i < nb_oargs; i++) {

@@ -2820,11 +2820,20 @@ static inline void gen_memory_cost(TCGContext *ctx, TCGv addr, bool load)
 #if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
     // Translation-time selection. Unlimited blocks emit no probe or branch.
     if (ctx->uc->arm_memory) {
-        TCGv_ptr engine = tcg_const_ptr(ctx, ctx->uc);
-        TCGv_i32 read = tcg_const_i32(ctx, load);
-        gen_helper_arm_memory_access(ctx, engine, addr, read);
-        tcg_temp_free_i32(ctx, read);
-        tcg_temp_free_ptr(ctx, engine);
+        // A mode change flushes translated blocks before freeing this table.
+        struct arm_memory_cost *memory = ctx->uc->arm_memory;
+        bool allocate = load || memory->write_allocate;
+        TCGv_ptr table = tcg_const_ptr(ctx, memory);
+        TCGv_i32 tag = tcg_temp_new_i32(ctx);
+        tcg_gen_shri_i32(ctx, tag, addr,
+                         allocate ? ARM_COST_LINE_SHIFT : ARM_COST_PAGE_SHIFT);
+        if (allocate) {
+            gen_helper_arm_touch_line(ctx, table, tag);
+        } else {
+            gen_helper_arm_write_page(ctx, table, tag);
+        }
+        tcg_temp_free_i32(ctx, tag);
+        tcg_temp_free_ptr(ctx, table);
     }
 #endif
 }

@@ -279,10 +279,20 @@ struct code_hook_cache_entry {
     struct list_item *last;
 };
 
-// Timing tags only. No guest data or host pointers are cached.
+enum { ARM_COST_LINE_SHIFT = 5, ARM_COST_PAGE_SHIFT = 12 };
+
+// Timing tags only. No guest data or address mappings are cached.
 struct arm_memory_cost {
     uint32_t lines[512], pages[64];
-    uint32_t refill, translation;
+    uint32_t refill, translation, page_switch;
+    uint32_t last_line, last_page;
+    bool write_allocate;
+    struct uc_struct *owner;
+    // Entry-line tags and bounded joint code/data activity per work window.
+    uint32_t code[512];
+    uint32_t window, pair_cost;
+    uint64_t elapsed;
+    unsigned replacements, fills;
 };
 
 struct uc_struct {
@@ -465,8 +475,10 @@ struct uc_struct {
     uint64_t arm_work;
     uint64_t arm_slice_start;
     uint32_t arm_slice_budget;
+    bool arm_track_code;
     // Private 0x504D weights, low byte first: block, instruction, DIV, VFP.
     uint64_t arm_weights;
+    uint32_t arm_scalar_weights;
     struct arm_memory_cost *arm_memory;
 };
 

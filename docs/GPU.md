@@ -42,7 +42,7 @@ On the 4500, HARDWARE DIAG measurements give these estimates:
 
 - A draw takes at least 12 µs. Switching a sampled texture costs 48 µs per unit. Each additional texture adds 16.6 ns per pixel.
 - Clearing color or depth costs 601 µs per 320×240 attachment, scaled to the writable area. Draw rates exclude this cost.
-- Uncompressed uploads use 4,888 KiB/s based on RGB565 data, excluding padding, empty allocations and framebuffer copies.
+- Uploads use 4,888 KiB/s for uncompressed texels (RGB565 reference) and 41,802 KiB/s for DXT1 blocks. Only transferred bytes count. Other compressed formats remain uncalibrated.
 
 At the default 60 Hz, 4500 window swaps wait for the next LCD refresh after rendering. Explicit frame rate overrides still apply.
 

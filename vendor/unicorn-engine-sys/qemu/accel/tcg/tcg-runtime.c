@@ -215,22 +215,85 @@ static inline bool tag_miss(uint32_t *pair, uint32_t index)
     return miss;
 }
 
-// Probe attempted guest accesses before the destination can alias the address.
-void HELPER(arm_memory_access)(void *p, uint32_t addr, uint32_t load)
+// Count min(code replacements, data fills, 16) incrementally. A stream
+// in a small loop or a branch-heavy loop with resident data pays no extra.
+static inline void record_activity(struct arm_memory_cost *m, unsigned *count,
+                                   unsigned other)
 {
-    uc_engine *uc = p;
-    struct arm_memory_cost *m = uc->arm_memory;
-    uint32_t page = addr >> 12, line = addr >> 5;
-    if (tag_miss(&m->pages[(2 * page) % ARRAY_SIZE(m->pages)], page)) {
-        uc->arm_work += m->translation;
+    if (*count >= 16) {
+        return;
     }
-    // Buffered writes do not allocate a read line.
-    if (load && tag_miss(&m->lines[(2 * line) % ARRAY_SIZE(m->lines)], line)) {
-        uc->arm_work += m->refill;
+    *count += 1;
+    if (*count <= other) {
+        m->owner->arm_work += m->pair_cost;
     }
 }
 
-void HELPER(arm_account_work)(void *p, uint32_t weight)
+static inline void touch_code(struct arm_memory_cost *m, uint32_t line,
+                              uint32_t weight)
+{
+    // Use only translated work as the clock. Memory charges, host stalls
+    // and exits for scheduler ticks must not change the sample boundaries.
+    if (m->elapsed >= m->window) {
+        m->elapsed = 0;
+        m->replacements = 0;
+        // A whole window without a refill cannot generate mixed work.
+        // Leave the tags resident and wake on the next data fill.
+        if (!m->fills) {
+            m->owner->arm_track_code = false;
+            return;
+        }
+        m->fills = 0;
+    }
+    m->elapsed += weight;
+    uint32_t *pair = &m->code[(2 * line) % ARRAY_SIZE(m->code)];
+    bool full = pair[1] != 0;
+    if (tag_miss(pair, line) && full) {
+        record_activity(m, &m->replacements, m->fills);
+    }
+}
+
+// Return true only on a switch to an already resident page.
+static inline bool touch_page(struct arm_memory_cost *m, uint32_t page)
+{
+    if (page == m->last_page) {
+        return false;
+    }
+    m->last_page = page;
+    if (tag_miss(&m->pages[(2 * page) % ARRAY_SIZE(m->pages)], page)) {
+        m->owner->arm_work += m->translation;
+        return false;
+    }
+    return true;
+}
+
+void HELPER(arm_touch_line)(void *p, uint32_t line)
+{
+    struct arm_memory_cost *m = p;
+    uint32_t page = line >> (ARM_COST_PAGE_SHIFT - ARM_COST_LINE_SHIFT);
+    bool switched = touch_page(m, page);
+    if (tag_miss(&m->lines[(2 * line) % ARRAY_SIZE(m->lines)], line)) {
+        m->owner->arm_work += m->refill;
+        if (switched) {
+            m->owner->arm_work += m->page_switch;
+        }
+        if (m->window) {
+            m->owner->arm_track_code = true;
+            record_activity(m, &m->fills, m->replacements);
+        }
+    }
+    m->last_line = line;
+}
+
+void HELPER(arm_write_page)(void *p, uint32_t page)
+{
+    struct arm_memory_cost *m = p;
+    // A store can change page recency without allocating a read line.
+    touch_page(m, page);
+    m->last_line = UINT32_MAX;
+}
+
+void HELPER(arm_account_work)(void *p, uint32_t weight, uint32_t line)
 {
     uc_engine *uc = p;
     if (unlikely(block_stop_requested(uc))) {
@@ -244,5 +307,8 @@ void HELPER(arm_account_work)(void *p, uint32_t weight)
         check_exit_request_slow(uc, GETPC());
     }
     uc->arm_work += weight;
+    if (uc->arm_track_code) {
+        touch_code(uc->arm_memory, line, weight);
+    }
 }
 #endif

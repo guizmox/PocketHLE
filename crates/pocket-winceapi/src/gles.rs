@@ -2113,6 +2113,8 @@ fn gl_compressed_tex_image_2d(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
         };
         bytes
     };
+    #[cfg(feature = "experimental-gpu-timing")]
+    timing::compressed_upload(format, bytes.len());
     with_ctx(|c| c.compressed_tex_image_2d(target, level, width, height, format, &bytes));
     Ok(VOID)
 }
@@ -2199,6 +2201,8 @@ fn gl_compressed_tex_sub_image_2d(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
             }
         }
     };
+    #[cfg(feature = "experimental-gpu-timing")]
+    timing::compressed_upload(a[6], bytes.len());
     with_ctx(|c| {
         c.compressed_tex_sub_image_2d(
             a[0],
@@ -4864,6 +4868,34 @@ mod tests {
             assert_eq!(call(&mut cpu, &mut kernel, gl_get_error, &[]), error);
             assert_eq!(with_ctx(|c| c.textures[&0].revision), revision);
             assert_eq!(with_ctx(|c| c.textures[&0].rgba.clone()), rgba);
+        }
+    }
+
+    #[cfg(feature = "experimental-gpu-timing")]
+    #[test]
+    fn dxt1_timing_counts_only_transferred_blocks() {
+        use pocket_gles::*;
+        let _g = guard();
+        reset_for_test(16, 16);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        for format in [
+            GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
+            GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+        ] {
+            let (_, work) = timing::with_profile(Some(timing::Profile::GoForce4500), || {
+                for (pixels, size, error) in [(0, 7, GL_INVALID_VALUE), (SCRATCH, 8, GL_NO_ERROR)] {
+                    let image = [GL_TEXTURE_2D, 0, format, 8, 8, 0, 32, pixels];
+                    call(&mut cpu, &mut kernel, gl_compressed_tex_image_2d, &image);
+                    assert_eq!(call(&mut cpu, &mut kernel, gl_get_error, &[]), GL_NO_ERROR);
+                    let sub = [GL_TEXTURE_2D, 0, 4, 4, 4, 4, format, size, SCRATCH];
+                    call(&mut cpu, &mut kernel, gl_compressed_tex_sub_image_2d, &sub);
+                    assert_eq!(call(&mut cpu, &mut kernel, gl_get_error, &[]), error);
+                    assert_eq!(timing::deadline().is_some(), pixels != 0);
+                }
+            });
+            let cost = |bytes| std::time::Duration::from_secs_f64(bytes / (41_802. * 1024.));
+            assert_eq!(work.busy, cost(32.) + cost(8.));
         }
     }
 

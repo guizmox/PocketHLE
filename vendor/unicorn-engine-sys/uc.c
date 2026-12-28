@@ -3104,10 +3104,15 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
 
     // Private ARM32 memory timing. Changing instrumentation invalidates TBs.
     case 0x504F:
-        if (uc->arch != UC_ARCH_ARM || uc->nested_level || rw != UC_CTL_IO_WRITE) {
+        if (uc->arch != UC_ARCH_ARM || uc->nested_level ||
+            control != UC_CTL_WRITE(0x504F, 5)) {
             err = UC_ERR_ARG;
         } else {
             uint64_t costs = va_arg(args, uint64_t);
+            unsigned write_allocate = va_arg(args, unsigned);
+            unsigned window = va_arg(args, unsigned);
+            unsigned pair_cost = va_arg(args, unsigned);
+            unsigned page_switch = va_arg(args, unsigned);
             struct arm_memory_cost *next = NULL;
             UC_INIT(uc);
             if (costs) {
@@ -3119,10 +3124,17 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
                 }
                 next->refill = (uint32_t)costs;
                 next->translation = costs >> 32;
+                next->write_allocate = write_allocate != 0;
+                next->last_line = next->last_page = UINT32_MAX;
+                next->owner = uc;
+                next->window = window;
+                next->pair_cost = pair_cost;
+                next->page_switch = page_switch;
             }
             uc->tb_flush(uc);
             free(uc->arm_memory);
             uc->arm_memory = next;
+            uc->arm_track_code = next && next->window;
             restore_jit_state(uc);
         }
         break;
@@ -3140,16 +3152,18 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
     case 0x504D:
         if (uc->arch != UC_ARCH_ARM || uc->nested_level) {
             err = UC_ERR_ARG;
-        } else if (rw == UC_CTL_IO_WRITE) {
+        } else if (control == UC_CTL_WRITE(0x504D, 2)) {
             uint64_t weights = va_arg(args, uint64_t);
-            if (uc->arm_weights != weights) {
+            unsigned scalar = va_arg(args, unsigned);
+            if (uc->arm_weights != weights || uc->arm_scalar_weights != scalar) {
                 // Mode is baked into translated code, including direct links.
                 UC_INIT(uc);
                 uc->tb_flush(uc);
                 uc->arm_weights = weights;
+                uc->arm_scalar_weights = scalar;
                 restore_jit_state(uc);
             }
-        } else if (rw == UC_CTL_IO_READ) {
+        } else if (control == UC_CTL_READ(0x504D, 1)) {
             uint64_t *out = va_arg(args, uint64_t *);
             if (out) {
                 *out = uc->arm_work;

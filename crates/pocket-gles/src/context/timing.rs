@@ -200,14 +200,31 @@ pub(super) fn clear(target: &raster::RenderTarget, state: &raster::PipelineState
     }
 }
 
-/// Uncompressed client texels, excluding unpack padding. HARDWARE DIAG
-/// measured 4,888 KiB/s for RGB565. Other layouts use the same byte rate.
+/// Client texels without unpack padding. Use the RGB565 rate for all
+/// uncompressed layouts.
 pub fn upload(bytes: usize) {
+    queue_upload(bytes, 4_888.);
+}
+
+/// HARDWARE DIAG c80a4ef1abfb3725 measured DXT1 in compressed bytes.
+/// Other compressed formats have no measured transfer rate.
+#[inline]
+pub fn compressed_upload(format: u32, bytes: usize) {
+    if matches!(
+        format,
+        GL_COMPRESSED_RGB_S3TC_DXT1_EXT | GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
+    ) {
+        queue_upload(bytes, 41_802.);
+    }
+}
+
+#[inline]
+fn queue_upload(bytes: usize, kib_per_second: f64) {
     let Some(mut queue) = QUEUE.get() else { return };
     if bytes != 0 && queue.profile == Profile::GoForce4500 {
         queue.enqueue(
             Instant::now(),
-            Duration::from_secs_f64(bytes as f64 / (4888. * 1024.)),
+            Duration::from_secs_f64(bytes as f64 / (kib_per_second * 1024.)),
         );
         QUEUE.set(Some(queue));
     }
@@ -480,6 +497,7 @@ mod tests {
         for profile in [None, Some(Profile::Intel2700G), Some(Profile::GoForce5500)] {
             with_profile(profile, || {
                 upload(128 * 1024);
+                compressed_upload(GL_COMPRESSED_RGB_S3TC_DXT1_EXT, 32 * 1024);
                 assert!(deadline().is_none());
             });
         }
@@ -496,6 +514,18 @@ mod tests {
             Duration::from_secs_f64(128. / 4888.) + Duration::from_secs_f64(32. / 4888.)
         );
         assert_eq!(work.triangles, 0);
+    }
+
+    #[test]
+    fn console_dxt1_upload_batch_uses_compressed_payload_size() {
+        let (_, work) = with_profile(Some(Profile::GoForce4500), || {
+            compressed_upload(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, 64 * 1024);
+            assert!(deadline().is_none());
+            for _ in 0..8 {
+                compressed_upload(GL_COMPRESSED_RGB_S3TC_DXT1_EXT, 32 * 1024);
+            }
+        });
+        assert_eq!(work.busy, Duration::from_secs_f64(32. / 41_802.) * 8);
     }
 
     #[test]
