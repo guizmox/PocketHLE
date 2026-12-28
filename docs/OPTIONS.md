@@ -23,8 +23,8 @@ Under **Platforms**, switch between **PocketPC** and **Gizmondo**. **Save**
 applies changes to both tabs and **Cancel** discards the draft.
 
 On Android, open **Settings → Platforms** from the library and choose the
-device. Use the game's **Settings** menu for overrides. Android saves accepted
-changes immediately.
+device. Use the game's **Settings** menu for overrides. Android saves preferences
+immediately. The input editor and shader tuning have their own **Save** and **Cancel**.
 
 Unless stated otherwise, relaunch the game to apply changes. Global defaults
 apply to both platforms' games where relevant. An explicit per-game override
@@ -43,7 +43,7 @@ contracts, not a promise that every platform exposes the same controls.
 | Option | Choices and behavior |
 | --- | --- |
 | **GPU rendering** | On by default. Selects host OpenGL for GLES 1.x and [native and managed Direct3D Mobile](GPU.md#direct3d-mobile). Turn it off to use software rendering for both. GLES 2.0 uses host OpenGL regardless. This does not change GDI/GAPI software drawing into GPU game rendering. |
-| **OpenGL ES internal resolution (host OpenGL)** | **Native**, **2×**, **3×**, **4×**; default Native. Scales supported GLES 1.x, GLES 2.0 and Direct3D Mobile rendering. Driver/engine limits still apply. For Gizmondo, the selected multiplier also sets the non-GLES presentation size floor; see [internal resolution](GPU.md#internal-resolution). |
+| **OpenGL ES internal resolution (host OpenGL)** | **Native**, **2×**, **3×**, **4×**; default Native. Scales supported GLES 1.x, GLES 2.0 and Direct3D Mobile rendering. [Historical profiles](#how-cpu-speed-profiles-work) always use **Native**. For Gizmondo, the selected multiplier also sets the non-GLES presentation size floor; see [internal resolution](GPU.md#internal-resolution). |
 | **Apply to all resolutions, including sizes other than 320×240** | With a multiplier selected, unchecked restricts scaling to 320×240 and 240×320. Checked also scales other surface sizes. It does not force the guest to report another screen size. |
 | **Frame rate limit** | **10**, **15**, **20**, **30**, **45**, **60**, **120 fps**, **Unlimited**; default 60. The default for games without an override. Caps completed presentations, including GDI window repaints and full-canvas copies, GAPI, DirectDraw and EGL. Intermediate updates can be coalesced. A limit cannot speed up a slow game and is independent of recording FPS. |
 
@@ -57,7 +57,7 @@ before interpreting `CPU_UPLOAD` or `GPU_SHARED` messages.
 | --- | --- |
 | **Graphics adapter** / **Choose GPU in Windows…** | On native Windows, shows detected adapters and opens Windows Graphics settings. Select this executable there, then restart PocketHLE-Reborn. This is an OS preference, not an in-app adapter switch. Not shown under Wine/Proton or on Linux. |
 | **VSync (PC / Steam Deck)** | **Synchronize with the display**, on by default. Controls the host window's swap synchronization. Restart the application to apply; independent of the game's frame limit. |
-| **Recording format** | **AVI (MJPEG + PCM)** or **MP4 (H.264 + AAC)** when the encoder is available. An unavailable MP4 encoder is reported in the interface. |
+| **Recording format** | **MP4 (H.264 + AAC)** by default. Choose **AVI (MJPEG + PCM)** if the MP4 encoder is unavailable. |
 | **Recording quality / frame rate** | Low, Medium or High at **30 FPS** or **60 FPS**. Default Medium at 30 FPS. Affects recordings, not emulation speed or internal resolution. |
 
 Android has no settings for Desktop VSync, Desktop recording presets or the
@@ -80,7 +80,7 @@ PocketHLE-Reborn automatically logs missing APIs in the library folder. Desktop 
 
 ### Android display and controls
 
-Under **Display and controls**:
+Open **Settings → Display and controls**.
 
 | Option | Choices and behavior |
 | --- | --- |
@@ -109,8 +109,12 @@ On Desktop open **Features → Shaders**. The running game takes priority over
 the library selection. On Android use **⋮ → Settings → Shaders** in the
 library to manage files, **⋮ → Shaders** on a game to configure it, or
 **Menu → Shaders** during play. Both versions group **Tune Shader** and **Save as preset**
-under the selected configurable shader. **Export complete pack…** follows
-**Graphics pack**. Without a game only the shared library is available.
+under the selected configurable shader. Without a game only the shared library
+is available.
+
+**Graphics pack**, **Export complete pack…** and the Desktop material inspector
+require a [profile with 3D support](#how-cpu-speed-profiles-work). A 2D-only
+profile keeps the saved pack inactive. Display shaders still work.
 
 **PocketHLE-Reborn Essentials** is built in. Select a game, open **Display shader**
 and pick a look. New games start at **Off**. Try **Pure HD** for subtle detail,
@@ -204,7 +208,8 @@ for recovery.
 Choose a `.glslp` and a graphics pack for the same game, then **Export complete
 pack…**. Desktop uses the current selections and ZIP filename. Android uses
 the saved selections and prompts for the pack name. Use 1–64 ASCII letters,
-digits, spaces, underscores or hyphens. The ZIP includes the preset with
+digits, spaces, underscores or hyphens. Leading and trailing spaces are trimmed.
+The ZIP includes the preset with
 the game's values as defaults, all passes, material rules and replacement PNGs.
 Only share assets you have permission to distribute.
 
@@ -217,7 +222,7 @@ does not change the names inside.
 
 ### Material Inspector (Desktop)
 
-**GLES 2.0** — In the game's **Shaders** page, enable **Capture GLES 2.0
+**GLES 2.0** — Before launch, open **Shaders** for the selected game and enable **Capture GLES 2.0
 textures on next launch**. Start without a snapshot, reach the scene and
 open **Shaders → Capture materials**. Select a thumbnail.
 
@@ -329,18 +334,35 @@ the inspector rejects the entire import. Restore some original PNGs and retry.
 
 ## How CPU speed profiles work
 
-PocketHLE estimates how long each block of ARM instructions would take on the
-selected CPU, including the cost of common math and memory operations. It uses
-[historical benchmarks](../vendor/unicorn-engine-sys/POCKETHLE.md#experimental-pacing)
-as a guide and waits briefly only when running ahead. **Unicorn ARM CPU** skips
-this accounting. Historical profiles charge for line and page misses. XScale
-profiles share lines between reads and writes. ARM920T and StrongARM only
-fill lines on reads. Gizmondo uses console measurements. PocketPC estimates
-memory costs from copy speeds. StrongARM and XScale also account for workloads
-that cycle through both code and data, such as software rendering.
-GPU timing and the FPS limit are separate settings.
-CPU speed profiles force **Native** internal resolution for the session.
-Selecting GPU timing alone leaves the saved resolution in effect.
+For native ARM Pocket PC and Windows Mobile games, **Processor profile** comes
+first at import and in **Game options** on Desktop or the game's **Settings**
+on Android. It applies per game on the next launch. MIPS and managed .NET
+executables ignore this choice. Standalone Windows CE images use their own settings.
+
+| Processor profile | Graphics available to the game |
+| --- | --- |
+| **Unicorn ARM CPU** (default) | Full speed. Automatic or manual [GLES driver](GPU.md#pocketpc-graphics-compatibility-options), including GLES 2.0. Direct3D Mobile available. |
+| StrongARM SA-1110 (206 MHz), Samsung S3C2440 (400 MHz), Intel PXA255 (400 MHz) | 2D only |
+| Intel PXA270 (520 or 624 MHz) without a GPU | 2D only |
+| Intel PXA270 (520 MHz) + GoForce 5500 (O₂ XDA Flame) | GLES 1.1 Common and Direct3D Mobile |
+| Intel PXA270 (624 MHz) + Intel 2700G (Dell Axim X50v/X51v) | GLES 1.0 Common-Lite and Direct3D Mobile |
+
+- **2D only** disables EGL, OpenGL ES, Direct3D Mobile and their options,
+  including graphics packs. GDI, GAPI and DirectDraw remain available.
+- **CPU + GPU** sets both the guest driver and its [estimated speed](GPU.md#experimental-gles-1x-timing).
+  GLES 2.0 is unavailable. Returning to Unicorn restores the saved driver choice.
+- **Gizmondo and GTShell** keep one switch under **Platforms → Gizmondo**.
+  **Gizmondo Real Hardware Speed Emulation** pairs the S3C2440 with the GoForce 4500.
+- All historical profiles force **Native** 3D resolution for the session.
+  The saved multiplier, 2D filters, display shaders and FPS limit stay independent.
+
+PocketHLE reports the chosen CPU and estimates instruction, math and memory
+costs from [benchmarks](../vendor/unicorn-engine-sys/POCKETHLE.md#experimental-pacing).
+It waits only when ahead. A slower host can still fall behind. Unicorn skips
+this accounting. **Experimental VFP fast mode** leaves the timing weights
+unchanged but can affect host speed, rounding and the path a game takes.
+Leave it off for reference measurements. Use the same profile and VFP mode
+to [restore a snapshot](SNAPSHOTS.md).
 
 ## Global PocketPC options
 
@@ -349,8 +371,6 @@ Android groups the layout choice under **Touch controls**.
 
 | Option | Choices and behavior |
 | --- | --- |
-| [**Processor profile**](#how-cpu-speed-profiles-work) | **Unicorn ARM CPU** (default) runs without a CPU speed limit. **StrongARM SA-1110 (206 MHz)**, **Samsung S3C2440 (400 MHz)**, **Intel PXA255 (400 MHz)** and **Intel PXA270 (520 MHz, XDA Flame or 624 MHz)** report the selected CPU and approximate its speed for native ARM games on next launch. MIPS games and standalone Windows CE images are unaffected. |
-| [**Emulate original GPU speed**](GPU.md#experimental-gles-1x-timing) | Off by default. On next launch, approximate the speed of the Intel 2700G or GoForce 5500 selected by the native game's GLES 1.x compatibility profile. Generic profiles and standalone Windows CE images are unaffected. |
 | **Tilt input (accelerometer)** | **Use physical accelerometer**, **Simulate left/right tilt with arrows**, **Simulate tilt in four directions with arrows**. Per-game PocketPC settings can override this default. |
 | **Touch layout** | Android only: **Classic** or **Controller**, default Classic. Same guest commands, different on-screen arrangement; independent of per-game Control mode. |
 
@@ -379,8 +399,9 @@ for providers and platform limits.
 
 ## Keyboard and external controller options
 
-Open **Input** and select **Keyboard** or **Controller**. Both PocketPC and
-Gizmondo support separate assignments for short and long presses.
+Open **Settings → Input** on Desktop or **Settings → Controls → Input** on
+Android. Select **Keyboard** or **Controller**. PocketPC and Gizmondo support
+separate assignments for short and long presses.
 See the [input editor workflow](FRONTENDS.md#visual-input-editor--desktop-and-android)
 for capture, timing, reset and saving.
 
@@ -397,6 +418,8 @@ for the full command list, reset behavior and immutable shortcuts.
 
 ## Per-game PocketPC options
 
+Start with the [processor profile](#how-cpu-speed-profiles-work) for native ARM games.
+
 ### Controls
 
 | Option | Choices and behavior |
@@ -409,11 +432,13 @@ for the full command list, reset behavior and immutable shortcuts.
 | **Swap action / P buttons** | Exchanges A/B/C/Action with P1–P4 for the supported control paths. Applied before Smartphone keypad mapping. |
 | **Control mode** | **Normal** uses the configured bindings. **Touch steering** converts directions into stylus movements and offers a test screen. **Touch zone mapping** provides **Configure Grid** and **View Grid**. **Direct Keyboard** sends physical keys to the guest on Desktop and Android. It hides the game controls and keeps the orange system buttons centered. |
 
-For a PocketPC application that needs a physical keyboard, select **Game Options → Controls → Control mode → Direct Keyboard** and relaunch. If it starts another program, select the mode on the launcher entry. PocketPC applications default to **Normal**.
+For a physical keyboard, open the game's settings, select **Controls →
+Control mode → Direct Keyboard** and relaunch. For games that start another
+program, set the mode on the launcher entry. PocketPC defaults to **Normal**.
 
 [Direct Keyboard](FRONTENDS.md#direct-keyboard-input) keeps host shortcuts reserved. It temporarily disables tilt simulation, accelerometer mapping, Smartphone keypad mapping and action/P swaps. The saved values are available again when you switch modes. The PocketPC gamepad dead zone remains adjustable.
 
-With **Smartphone keypad mapping** enabled:
+**Smartphone keypad mapping** sends the following keys.
 
 | PocketHLE-Reborn button | Phone key |
 | --- | --- |
@@ -434,15 +459,17 @@ needs arrows. Relative aiming, rotation and emulator shortcuts retain their beha
 Physical host F8/F9 remain reserved even though the phone's * / # use those guest
 key codes. Disable the option for games expecting ordinary PocketPC buttons.
 
-**Configure Grid** edits assignments over the running game; **View Grid** previews
-saved assignments. See the [touch-grid workflow](FRONTENDS.md#touch-zone-mapping)
+**Configure Grid** edits assignments over the running game. On Android,
+start it from the library's game settings. **View Grid** previews saved
+assignments even during play. See the [touch-grid workflow](FRONTENDS.md#touch-zone-mapping)
 for sizes, shortcuts and saving. The grid maps inputs to the existing single
 stylus; it does not add a multitouch API to a game.
 
 ### Graphics
 
-On Desktop and Android, PocketPC game settings show **GPU compatibility
-profile** and **OpenGL ES surface format** only when PocketHLE-Reborn detects OpenGL ES.
+When OpenGL ES is detected, native ARM games offer **GPU compatibility
+profile** under Unicorn and **OpenGL ES surface format** on profiles with 3D.
+Other PocketPC executables retain both choices.
 **GAPI display compatibility** appears only for GAPI drawing. A game using
 GAPI just for buttons does not need it. A game using both graphics APIs can
 show both sets of controls. Changing the launch executable can change which
@@ -452,10 +479,10 @@ because they can launch different applications.
 | Option | Choices and behavior |
 | --- | --- |
 | **Orientation** | **Portrait** or **Landscape**. Switching orientation swaps the dimensions if a matching size exists. Otherwise PocketHLE-Reborn uses 320×240 in landscape or Auto in portrait. |
-| **Resolution** | **Portrait** offers Auto (estimated 240×320 or 480×640, depending on executable metadata), 176×220, 240×320, 240×400, 480×640 and 480×800. **Landscape** offers 320×240, 400×240, 480×320, 640×480 and 800×480. Desktop and Android use the same list. Restart the game after changing the size. |
+| **Resolution** | **Portrait** offers Auto (estimated 240×320 or 480×640, depending on executable metadata), 176×220, 240×320, 240×400, 320×480, 480×640 and 480×800. **Landscape** offers 320×240, 400×240, 480×320, 640×480 and 800×480. Desktop and Android use the same list. Restart the game after changing the size. |
 | **Frame rate limit** | Emulator default, 10/15/20/30/45/60/120 fps, Unlimited. Emulator default inherits the global choice; explicit Unlimited overrides it. |
 | **GPU compatibility profile** | **Generic OpenGL ES (1.1, Common)**, **NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)**, **Intel 2700G (OpenGL ES 1.0, Common-Lite)**, **Generic OpenGL ES (2.0, Common)**. Emulates guest driver capabilities; does not select the host GPU. |
-| **GAPI display compatibility** | **Linear scanlines** or **Rotated LCD columns** (Android: **Columns (early portrait LCD)**). Compatibility with guest framebuffer pitch/orientation expectations; not a general rotation control. |
+| **GAPI display compatibility** | **Linear scanlines** (default) or **Rotated LCD columns**. Try columns if the image wraps or appears shifted. |
 | **OpenGL ES surface format** | **Auto**, **RGB565 only**, **RGBA8888 only**. GLES 1.x configuration catalogue policy. Auto follows the chosen driver's catalogue/order and the game's EGL request; it is not a random format selection. |
 
 If a game runs too fast, try **Frame rate limit → 15 fps** or **30 fps**
@@ -467,17 +494,15 @@ For **Big Range Hunting 3D** (Hunting3D.exe), choose **Landscape** and **320×24
 and restart the game. This edition checks for landscape dimensions even though
 its warning asks for portrait. Rotating the picture cannot change that check.
 
-Import or an executable switch can detect GLES2 imports and select its profile.
-Ambiguous GLES1 Common applications can prompt for the driver; an imported profile
-is still user-selectable. Changing the profile does not translate a GLES1 binary
-into a GLES2 application. Information uses the selected launch executable for
-detection. See [import workflows](FRONTENDS.md#desktop-focus-and-import-launch-settings-prompt).
+Import and executable selection can detect GLES 2.0. Under Unicorn, the
+[compatibility dialog](FRONTENDS.md#pocket-pc-compatibility) can ask which
+GLES 1.x driver to use. Changing drivers cannot convert a GLES 1.x game to GLES 2.0.
 
 ### Misc and device identity
 
 | Option | Choices and behavior |
 | --- | --- |
-| **OS version** | **Default (WM 6.x)** reports CE 5.2. **Automatic** uses the [tile estimate](FRONTENDS.md#library-tile-metadata) at launch, falling back to 5.2 for unknown or managed EXEs. Fixed choices override detection. WM 2003 / SE report 4.20 / 4.21 and WM 5.0 reports 5.1. The setting affects version queries and related APIs without changing the shell. |
+| **OS version** | **Default (WM 6.x)** reports CE 5.2. **Automatic** uses the [tile estimate](FRONTENDS.md#library-tile-metadata) at launch, falling back to 5.2 for unknown or managed EXEs. Fixed choices include Pocket PC 2000 / 2002 (3.0), WM 2003 / SE (4.20 / 4.21), WM 5.0 (5.1), WM 6.x (5.2) and CE 2.11, 4.0, 4.10, 5.0 or 6.0. Only version queries and related APIs change. |
 | **OEM model (readable text)** | Optional reported device model override. |
 | **Platform type (readable text)** | Optional reported platform override. |
 | **Random seed override (compatibility)** | Empty uses normal behavior; a decimal value 0–4294967295 forces the supplied seed for intercepted `srand` calls. Not a hardware identifier. |
@@ -514,35 +539,32 @@ Existing Gizmondo profiles with explicit QVGA already have this option enabled.
 To restore a snapshot, use the same setting as when you saved it.
 
 Gizmondo uses the GoForce 4500 driver profile and its RGB565 EGL catalogue.
-There is no per-game GPU-profile selector or EGL surface-format override. Global
-GPU rendering and GLES internal-resolution choices still apply. Gizmondo has no
+The global GPU renderer applies. **Gizmondo Real Hardware Speed Emulation**
+forces **Native**, including the presentation size floor for non-GLES games.
+Otherwise the global multiplier applies. Gizmondo has no
 PocketPC Control mode, phone-key swap or per-game PocketPC identity section.
 Use **Settings → Platforms → Gizmondo** to configure hardware. PocketHLE-Reborn preserves the stored
 console identity automatically.
 
 ## Other launcher and in-game actions
 
-These are actions or live controls, rather than additional per-game settings.
-
 | Action | Availability and purpose |
 | --- | --- |
 | **Information** | Both; detected game/API/hardware information and the selected launch executable. |
 | **Switch Launch Executable** | Desktop and Android, for PocketPC and Windows CE. Lists installed executables, saves the selection and runs the shared launch-advice workflow where necessary. |
-| **Add/Replace Data** | Desktop and Android. Choose a destination and browse or create subfolders. Gizmondo adds **SD Card**. **Device Root** is shared on Pocket PC and private to each Windows CE image. ZIP extraction preserves folders. |
+| **Add/Replace Data** | Choose a [destination for the current platform](FRONTENDS.md#adding-data-to-an-installed-game), then browse or create subfolders. ZIP extraction preserves folders. |
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
 | **Upscale ×2** | Zoom the game image up to 2× inside the current Desktop window. If space is limited, the image fits proportionally. Press again to return to 1×. Direct Keyboard keeps the image just below Exit and Rotate. Fullscreen uses its own scaling. |
 | **Shaders** | [Manage files, assign effects and tune a preset](#shaders). |
-| **Scaling Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). The in-game rotation button (F7 on Desktop) turns the picture 90° clockwise per press and saves the angle for this game. F12 toggles fullscreen. |
+| **Scaling Filter**, **Rotation**, **Fullscreen** | See [per-application filters](#presentation-filter). F7 on either platform rotates the picture 90° clockwise and saves the angle. Gizmondo’s **90° Screen Rotation** takes priority at launch. F12 toggles fullscreen. |
 | **Screenshot**, **Record video** | Desktop F10 and F11 capture the rendered game rectangle with its rotation, filter and visible shader effects. A snapshot saves emulation state separately. |
 | **Save Snapshot**, **Restore Snapshot** | See [snapshot controls and slot locations](FRONTENDS.md#experimental-snapshots). |
 | **Volume**, **Brightness**, **Power**, **Geofence** | Gizmondo device controls. Colors can use the startup **Fake GPS** choice, manual coordinates or a randomized location near the Eiffel Tower; language, multiplayer origin and unlock workflow are described in [Colors](GIZMONDO.md#colors). |
+| [**ActSync**](FRONTENDS.md#local-actsync) | GTShell and Windows CE images. Open **Features → ActSync** on Desktop or **Menu → ActSync** on Android. F4 connects and syncs. |
 | **Backup**, **Restore**, updates | Both platforms; launcher maintenance. Backup restoration is distinct from loading a game snapshot. |
 | Capture library (**Recordings**) | Desktop only; browse screenshots and videos. See the [capture gallery](FRONTENDS.md#desktop-capture-gallery). |
 
-Import assistants configure the same settings listed here; they are not a
-second set of options. A diagnostic dialog offers details, copy and return to
-library, plus Continue when the current session can still run. See
-[session diagnostics](FRONTENDS.md#session-diagnostics) for error classification.
+See [session diagnostics](FRONTENDS.md#session-diagnostics) for error details and recovery options.
 
 ## Windows CE entries — Desktop and Android
 
@@ -553,7 +575,7 @@ profile. Screen, rotation, the [presentation filter](#presentation-filter)
 and [shader](#shaders) reuse the existing per-entry settings. The guest desktop uses
 [host keyboard and pointer input](FRONTENDS.md#android-controls).
 
-On Desktop and Android, Windows CE images default to **Direct Keyboard**. Under **Game Options → Controls → Control mode**, choose **Normal** to use the configured bindings instead. Relaunch the image after changing modes. Normal restores the on-screen controls.
+On Desktop and Android, Windows CE images default to **Direct Keyboard**. Choose **Controls → Control mode → Normal** in the image settings and relaunch to use configured bindings and on-screen controls.
 
 The [Windows CE guide](WINDOWS-CE.md) owns import requirements, storage isolation,
 Add/Replace Data destinations and launch-executable selection.

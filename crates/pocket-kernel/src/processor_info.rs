@@ -11,17 +11,6 @@ pub enum PocketPcProcessor {
     Pxa270At520,
 }
 impl PocketPcProcessor {
-    pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "pxa270_520" => Some(Self::Pxa270At520),
-            "pxa270" => Some(Self::Pxa270),
-            "pxa255" => Some(Self::Pxa255),
-            "sa1110" => Some(Self::Sa1110),
-            "s3c2440" => Some(Self::S3c2440),
-            "arm" => Some(Self::GenericArm),
-            _ => None,
-        }
-    }
     pub fn core_revision(self) -> u16 {
         if matches!(self, Self::Sa1110 | Self::S3c2440) {
             4

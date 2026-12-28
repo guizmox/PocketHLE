@@ -105,44 +105,7 @@ class SettingsActivity : HostKeyActivity() {
                     current = current.copy(pocketpcTouchLayout = value.toString()); writeConfig(); true
                 }
             })
-            val pocketpc=androidx.preference.PreferenceCategory(requireContext()).apply { title="Global device profile (all PocketPC games)" }
-            ppc.addPreference(pocketpc)
-            pocketpc.addPreference(ListPreference(requireContext()).apply {
-                key = "pocketpc_processor"
-                title = "Processor profile"
-                isPersistent = false
-                val profiles = linkedMapOf(
-                    "arm" to "Unicorn ARM CPU",
-                    "sa1110" to "StrongARM SA-1110 (206 MHz)",
-                    "s3c2440" to "Samsung S3C2440 (400 MHz)",
-                    "pxa255" to "Intel PXA255 (400 MHz)",
-                    "pxa270_520" to "Intel PXA270 (520 MHz, XDA Flame)",
-                    "pxa270" to "Intel PXA270 (624 MHz)",
-                )
-                entries = profiles.values.toTypedArray()
-                entryValues = profiles.keys.toTypedArray()
-                value = current.pocketpcProcessor.takeIf { it in profiles } ?: "arm"
-                dialogTitle = title
-                summaryProvider = Preference.SummaryProvider<ListPreference> { preference ->
-                    "${preference.entry}\nUnicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed at native resolution on next launch. MIPS games are unaffected."
-                }
-                setOnPreferenceChangeListener { _, id ->
-                    current = current.copy(pocketpcProcessor = id as String)
-                    writeConfig()
-                }
-            })
-            pocketpc.addPreference(SwitchPreferenceCompat(requireContext()).apply {
-                key = "pocketpc_gpu_timing"
-                title = "Emulate original GPU speed"
-                summary = "Approximate Intel 2700G or GoForce 5500 speed from the game’s GLES 1.x profile on next launch. Generic profiles are unaffected."
-                isPersistent = false
-                isChecked = current.pocketpcGpuTiming
-                setOnPreferenceChangeListener { _, enabled ->
-                    current = current.copy(pocketpcGpuTiming = enabled as Boolean)
-                    writeConfig()
-                }
-            })
-            pocketpc.addPreference(ListPreference(requireContext()).apply {
+            ppc.addPreference(ListPreference(requireContext()).apply {
                 key = "pocketpc_tilt_input"
                 title = "Tilt input (accelerometer)"
                 isPersistent = false
@@ -298,7 +261,7 @@ class SettingsActivity : HostKeyActivity() {
             findPreference<androidx.preference.PreferenceCategory>("graphics_options")!!.addPreference(CheckBoxPreference(requireContext()).apply {
                 key = "gles_resolution_all_sizes"
                 title = "Apply to all resolutions, including sizes other than 320×240"
-                summary = "When unchecked, only 320×240 and 240×320 are scaled. Applies the next time a game launches."
+                summary = "When unchecked, only 320×240 and 240×320 are scaled. Historical processor profiles always use Native. Applies on next launch."
                 isPersistent = false
                 isChecked = current.glesResolutionAllSizes
                 isEnabled = current.glesResolutionScale > 1

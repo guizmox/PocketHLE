@@ -95,7 +95,7 @@ pub(super) fn resolve_graph_export(
             "toolhelp.dll" => Some(pocket_kernel::TOOLHELP_MODULE_HANDLE),
             "hss.dll" => Some(pocket_kernel::HSS_MODULE_HANDLE),
             "htcsensorsdk.dll" => Some(pocket_kernel::HTCSENSOR_MODULE_HANDLE),
-            dll => gles_module_handle(dll),
+            dll => guest_3d_module(dll),
         };
         let published = owner
             .and_then(|m| ctx.kernel.dynamic_exports.get(&m))

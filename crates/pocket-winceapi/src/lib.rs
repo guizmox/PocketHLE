@@ -265,6 +265,8 @@ type CallFilter = fn(&mut CallCtx<'_>, &str) -> Result<bool, KernelError>;
 
 /// Top-level dispatcher that owns per-DLL handler tables.
 pub struct WinCeDispatcher {
+    /// Guest DLL availability, independent of the host renderer.
+    pub guest_3d: Guest3d,
     /// Key is `(dll_lowercased, friendly_name)`.
     by_name: HashMap<(String, String), Handler>,
     /// Image-owned export metadata is shared with the loader and child processes.
@@ -299,6 +301,38 @@ pub struct WinCeDispatcher {
     last_api_thread: Option<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Guest3d {
+    Full,
+    FixedFunction,
+    Disabled,
+}
+
+impl Guest3d {
+    fn blocks(self, dll: &str) -> bool {
+        match self {
+            Self::Full => false,
+            Self::FixedFunction => {
+                pocket_kernel::guest_3d_module(dll) == Some(pocket_kernel::GLES2_MODULE_HANDLE)
+            }
+            Self::Disabled => {
+                pocket_kernel::guest_3d_module(dll).is_some()
+                    || dll.eq_ignore_ascii_case("d3dm.com")
+            }
+        }
+    }
+
+    pub fn check_imports(self, image: &pocket_pe::LoadedImage) -> Result<(), KernelError> {
+        if let Some(import) = image.imports.iter().find(|import| self.blocks(&import.dll)) {
+            return Err(KernelError::Loader(format!(
+                "{} requires {}. The selected hardware profile does not provide it.",
+                image.source_path, import.dll
+            )));
+        }
+        Ok(())
+    }
+}
+
 impl Default for WinCeDispatcher {
     fn default() -> Self {
         Self::new()
@@ -314,6 +348,7 @@ impl WinCeDispatcher {
     /// Build the actual handler registry without resetting a running GPU session.
     pub fn capability_registry() -> Self {
         let mut d = Self {
+            guest_3d: Guest3d::Full,
             by_name: HashMap::new(),
             system_ordinals: Default::default(),
             by_name_constant: HashMap::new(),
@@ -461,6 +496,9 @@ impl WinCeDispatcher {
         binding: &ImportBinding,
         arch: pocket_cpu::Arch,
     ) -> bool {
+        if self.guest_3d.blocks(dll) {
+            return false;
+        }
         let thunk = Thunk {
             thunk_va: 0,
             iat_va: 0,
@@ -629,6 +667,9 @@ impl Dispatcher for WinCeDispatcher {
     }
 
     fn dynamic_names(&self, dll: &str) -> Vec<String> {
+        if self.guest_3d.blocks(dll) {
+            return Vec::new();
+        }
         let dll_key = dll.to_ascii_lowercase();
         if dll_key == "libglesv2.dll" {
             return gles2::EXPORTS

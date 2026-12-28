@@ -115,12 +115,13 @@ exception handler itself requires a Windows build.
 
 ## ARM32 work accounting
 
-Private control `0x504D` writes two words, low fields first. The 64-bit word
+Private control `0x504D` writes two 64-bit words, low fields first. The first
 packs four bytes (block, instruction, divide, VFP) then three 10-bit costs
-(single divide, double arithmetic, double divide). The 32-bit word optionally
-overrides four VFP costs with one byte each (single add/subtract, multiply,
-integer conversion and precision conversion). Reading returns the cumulative
-`uint64_t` through a pointer. Changing either word flushes translated code.
+(single divide, double arithmetic, double divide). The second optionally sets
+five one-byte costs in order: single add/subtract, single multiply, integer
+↔ single conversion, single ↔ double conversion and single comparison.
+Reading returns the cumulative `uint64_t` through a pointer.
+Changing either word flushes translated code.
 Zero weights emit no accounting code. A block weight of one alone counts entries.
 
 The ARM and Thumb decoders resolve one cost per block at translation time.
@@ -202,7 +203,10 @@ The model weights block entries, instructions, division and VFP arithmetic
 and charges completed CRT fills and copies. SA-1110 and XScale profiles estimate
 the cost of double-precision trigonometric, exponential and logarithmic functions
 executed by the host. This estimate comes from the Whetstone workload mix,
-not individual routine timings. Pacing leaves guest clocks unchanged. The PocketPC launcher also selects the corresponding OEM processor identity.
+not individual routine timings. Pacing leaves guest clocks unchanged.
+The [per-game profile](../../docs/OPTIONS.md#how-cpu-speed-profiles-work) also
+selects the reported PocketPC processor. Experimental fast VFP changes how
+the host executes floating-point work. It leaves the accounting weights intact.
 Caches, allocation, graphics and storage can differ substantially from
 hardware. A slow host limits throughput.
 

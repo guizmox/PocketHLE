@@ -646,13 +646,15 @@ impl Inspector {
             ui.weak("GoForce 5500 · PNG replacements only. Shared textures affect all matching objects.");
         }
         if let Some(input) = input {
-            if !self.goforce {
+            if draft.offers_gles2 {
                 ui.weak("Shared textures can affect several objects. For GLES 2.0, enable capture before launch.");
+            } else if !self.goforce {
+                ui.weak("Shared textures can affect several objects.");
             }
             if self.capture(ui, input) {
                 return Some(Action::ShowGame);
             }
-        } else if !self.goforce {
+        } else if draft.offers_gles2 {
             pad::checkbox(
                 ui,
                 &mut self.capture_gles2,
@@ -1152,6 +1154,8 @@ mod tests {
     fn draft(id: &str) -> super::super::Draft {
         super::super::Draft {
             goforce: false,
+            supports_packs: true,
+            offers_gles2: true,
             id: id.into(),
             shader: String::new(),
             pack: String::new(),
@@ -1163,6 +1167,7 @@ mod tests {
     fn goforce_offers_png_tools_without_material_controls() {
         let mut draft = draft("");
         draft.goforce = true;
+        draft.offers_gles2 = false;
         let mut editor = Inspector {
             goforce: true,
             ..Default::default()

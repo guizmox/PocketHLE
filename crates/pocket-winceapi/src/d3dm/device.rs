@@ -260,7 +260,11 @@ impl Session {
         }
         match name {
             "GetAdapterIdentifier" if a[1] == 0 => {
-                identifier(c, a[2], &adapter(self.display.as_ref()).name)?
+                if let Some(gpu) = crate::gles::pocketpc_adapter() {
+                    identifier(c, a[2], gpu.name)?
+                } else {
+                    identifier(c, a[2], &adapter(self.display.as_ref()).name)?
+                }
             }
             "GetAdapterDisplayMode" => mode(c, a[1])?,
             "EnumAdapterModes" if a[1] == 0 => mode(c, a[2])?,

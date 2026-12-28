@@ -25,6 +25,7 @@ pub fn detect_graphics_api(path: &std::path::Path) -> Option<&'static str> {
 
 #[derive(Clone)]
 struct ModuleGraphics {
+    native_arm: bool,
     ce_target: Option<(u16, u16)>,
     options: GraphicsOptions,
     label: Option<&'static str>,
@@ -161,6 +162,7 @@ fn read_graphics_module(path: &std::path::Path) -> Option<ModuleGraphics> {
     options.gles |= label.is_some_and(|api| api.starts_with(GLES_GENERIC));
     let label = managed.or(label);
     Some(ModuleGraphics {
+        native_arm: image.native_arm,
         ce_target: image.ce_target,
         options,
         high_resolution_aware: image.high_resolution_aware,
@@ -273,6 +275,10 @@ fn graphics_cache() -> std::sync::MutexGuard<'static, FileCache<Option<ModuleGra
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
+pub(crate) fn native_arm_cached(path: &std::path::Path) -> Option<bool> {
+    Some(graphics_cache().get(path, read_graphics_module)?.native_arm)
+}
+
 pub(crate) fn imported_gles_driver_cached(path: &std::path::Path) -> Option<String> {
     graphics_cache()
         .get(path, read_graphics_module)?
@@ -1603,6 +1609,7 @@ mod catalogue_cache_tests {
                 panic!("unreferenced DLL was scanned")
             };
             Some(ModuleGraphics {
+                native_arm: true,
                 ce_target: None,
                 options: GraphicsOptions::default(),
                 high_resolution_aware: false,

@@ -1735,9 +1735,10 @@ pub struct KernelState {
     /// that table names, so the host's confirm key has to be delivered
     /// as `vkA` — see [`gapi::remap_host_key`].
     pub gapi_keys_queried: bool,
-    /// Hardware action key advertised by GAPI. Legacy/Gizmondo keeps 0xD1;
-    /// Pocket PC uses the physical D-pad select key VK_RETURN.
+    /// OEM processor identity reported by this Pocket PC process.
     pub pocketpc_processor: Option<processor_info::PocketPcProcessor>,
+    /// Hardware action key advertised by GAPI. Legacy/Gizmondo keeps 0xD1.
+    /// Pocket PC uses the physical D-pad select key VK_RETURN.
     pub gapi_action_key: u16,
     /// Message previewed by `PeekMessageW` with PM_NOREMOVE. The next
     /// `GetMessageW` must return the same message instead of advancing
@@ -4805,6 +4806,22 @@ pub const HSS_MODULE_HANDLE: u32 = 0x1000_0006;
 pub const AYGSHELL_MODULE_HANDLE: u32 = 0x1000_0008;
 pub const TOOLHELP_MODULE_HANDLE: u32 = 0x1000_000f;
 pub const GLES2_MODULE_HANDLE: u32 = 0x1000_0010;
+
+/// Public 3D DLLs. D3DM COM method thunks have no guest DLL handle.
+pub const GUEST_3D_MODULES: [(&str, u32); 5] = [
+    ("libgles_cm.dll", GLES_CM_MODULE_HANDLE),
+    ("libgles_cl.dll", GLES_CL_MODULE_HANDLE),
+    ("libegl.dll", EGL_MODULE_HANDLE),
+    ("libglesv2.dll", GLES2_MODULE_HANDLE),
+    ("d3dm.dll", D3DM_MODULE_HANDLE),
+];
+
+pub fn guest_3d_module(request: &str) -> Option<u32> {
+    let name = module_file_name(request);
+    GUEST_3D_MODULES
+        .iter()
+        .find_map(|&(dll, handle)| (dll == name).then_some(handle))
+}
 
 /// The whole emulated process state owned by the kernel.
 fn build_dynamic_exports(thunks: &[Thunk]) -> HashMap<u32, HashMap<String, u32>> {

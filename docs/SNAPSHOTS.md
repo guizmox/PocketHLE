@@ -72,7 +72,9 @@ its raw bytes are checked against the captured SHA-256 identity.
 
 The semantic manifest compares the requested device/display policy, host rendering
 policy and internal resolution. Native sessions additionally compare the
-processor, ARM floating-point mode, EGL/vendor profile and device identity.
+effective [processor and GPU profile](OPTIONS.md#how-cpu-speed-profiles-work),
+ARM floating-point mode, active EGL format policy and device identity.
+A saved manual driver has no effect while a historical profile is active.
 Presentation rotation,
 FPS limits, keyboard/controller/grid assignments and physical-provider enablement
 are deliberately outside this manifest. Native restore applies the current host

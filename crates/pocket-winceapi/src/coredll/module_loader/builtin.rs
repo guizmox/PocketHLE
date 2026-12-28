@@ -1,6 +1,6 @@
 //! LoadLibrary eligibility is stricter than GetModuleHandle. A synthetic
 //! export-backed DLL must have thunks before the guest can load it.
-use super::{gles_module_handle, FAKE_MODULE_HANDLE, HSS_MODULE_HANDLE};
+use super::{guest_3d_module, FAKE_MODULE_HANDLE, HSS_MODULE_HANDLE};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Builtin {
@@ -39,7 +39,6 @@ pub(super) fn resolve(
         "aygshell.dll" => Exported(pocket_kernel::AYGSHELL_MODULE_HANDLE),
         "gx.dll" => Exported(0x1000_0001),
         "ddraw.dll" => Exported(pocket_kernel::DDRAW_MODULE_HANDLE),
-        "d3dm.dll" => Exported(pocket_kernel::D3DM_MODULE_HANDLE),
         "commctrl.dll" => Exported(0x1000_0002),
         "hss.dll" => Exported(HSS_MODULE_HANDLE),
         "wininet.dll" => Fixed(pocket_kernel::WININET_MODULE_HANDLE),
@@ -47,7 +46,7 @@ pub(super) fn resolve(
         "ws2.dll" if !native_ws2() => Fixed(pocket_kernel::WS2_MODULE_HANDLE),
         "ole32.dll" => Exported(pocket_kernel::OLE32_MODULE_HANDLE),
         "imgdecmp.dll" => Exported(FAKE_MODULE_HANDLE),
-        _ => Exported(gles_module_handle(request)?),
+        _ => Exported(guest_3d_module(request)?),
     })
 }
 #[cfg(test)]

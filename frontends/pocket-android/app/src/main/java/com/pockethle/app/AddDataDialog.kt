@@ -4,7 +4,12 @@ import android.content.Context
 import android.view.KeyEvent
 
 internal class AddDataDialog(context: Context, hostKey: (KeyEvent) -> Boolean) : ControllerDialog(context, hostKey) {
-    fun setChoices(items: List<String>, searchable: Boolean = false, choose: (Int) -> Unit) {
+    fun setChoices(
+        items: List<String>,
+        searchable: Boolean = false,
+        initialSelection: Int = 0,
+        choose: (Int) -> Unit,
+    ) {
         var visible = items.indices.toList()
         val adapter = android.widget.ArrayAdapter(context, android.R.layout.simple_list_item_1, items.toMutableList())
         val list = android.widget.ListView(context).apply {
@@ -36,6 +41,6 @@ internal class AddDataDialog(context: Context, hostKey: (KeyEvent) -> Boolean) :
                 (context.resources.displayMetrics.heightPixels * 0.45f).toInt()))
         }
         setView(container)
-        setOnShowListener { list.requestFocus(); list.setSelection(0) }
+        setOnShowListener { list.requestFocus(); list.setSelection(initialSelection.coerceAtLeast(0)) }
     }
 }

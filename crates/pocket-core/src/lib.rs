@@ -219,6 +219,16 @@ impl Emulator {
         pocket_winceapi::gles::set_nv_combiner_allowed(allowed);
     }
 
+    /// Before loading a PE, omit guest 3D libraries without disabling host rendering.
+    pub fn disable_guest_3d(&mut self) {
+        self.dispatcher.guest_3d = pocket_winceapi::Guest3d::Disabled;
+    }
+
+    /// Before loading a PE, keep only the fixed-function guest driver and D3DM.
+    pub fn disable_guest_gles2(&mut self) {
+        self.dispatcher.guest_3d = pocket_winceapi::Guest3d::FixedFunction;
+    }
+
     /// Select the separate programmable guest EGL/GLES implementation.
     pub fn set_programmable_gles(&mut self, enabled: bool) {
         pocket_winceapi::gles2::set_enabled(enabled);
@@ -274,6 +284,7 @@ impl Emulator {
         let raw = std::fs::read(path).context("reading PE")?;
         let mut image = pe::load_bytes(&raw).context("loading PE")?;
         image.source_path = path.display().to_string();
+        self.dispatcher.guest_3d.check_imports(&image)?;
         colors_wallet::apply(&raw, &mut image).context("Colors wallet compatibility")?;
         pocket_winceapi::reset_media_backends();
         let arch = self.cpu.arch();
@@ -419,7 +430,7 @@ impl Emulator {
         }
     }
 
-    /// Select the global PocketPC OEM processor identity for this process.
+    /// Select the PocketPC OEM processor identity for this process.
     pub fn set_pocketpc_processor(
         &mut self,
         profile: pocket_kernel::processor_info::PocketPcProcessor,

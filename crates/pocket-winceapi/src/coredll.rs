@@ -287,13 +287,13 @@ use message_dispatch::*;
 mod module_loader;
 pub(crate) use module_loader::attach_static_imports;
 pub(crate) use module_loader::free_library;
-pub(crate) use module_loader::gles_module_handle;
 pub(crate) use module_loader::native_dsa_import;
 pub(crate) use module_loader::native_import;
 pub(crate) use module_loader::native_import_available;
 pub(crate) use module_loader::native_import_preferred;
 pub(crate) use module_loader::runtime_hle_dll;
 use module_loader::*;
+use pocket_kernel::guest_3d_module;
 
 mod multimedia_timers;
 use multimedia_timers::*;

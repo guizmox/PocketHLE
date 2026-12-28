@@ -4647,6 +4647,60 @@ pub(super) fn loader_fixture_dll(import: Option<(&str, &str)>) -> Vec<u8> {
 }
 
 #[test]
+fn guest_3d_child_rejects_missing_driver_before_allocating_handles() {
+    let root = tempfile::tempdir().unwrap();
+    let mut bytes = loader_fixture_dll(Some(("libGLESv2.dll", "glCreateShader")));
+    bytes[0x96..0x98].copy_from_slice(&0x0102u16.to_le_bytes()); // Clear IMAGE_FILE_DLL.
+    std::fs::write(root.path().join("child.exe"), &bytes).unwrap();
+    let mut kernel = fresh_kernel();
+    kernel.vfs.mount_read_only(r"\Programs\", root.path());
+    kernel.launches.enable();
+    kernel
+        .dynamic_exports
+        .entry(pocket_kernel::GLES_CM_MODULE_HANDLE)
+        .or_default();
+    let mut cpu = scanf_cpu();
+    let thunk = dummy_thunk();
+    let mut launch = |kernel: &mut KernelState| {
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            thunk: &thunk,
+            kernel,
+        };
+        queue_child_launch(
+            &mut ctx,
+            r"\Programs\child.exe".into(),
+            String::new(),
+            0,
+            (0, 0, 0),
+        )
+        .unwrap()
+    };
+    let processes = kernel.object_handles.checkpoint_process_ids();
+    assert_eq!(launch(&mut kernel), DispatchOutcome::ReturnedR0(0));
+    assert_eq!(kernel.last_error(), 126);
+    assert!(kernel.launches.pending().is_none());
+    assert_eq!(kernel.object_handles.checkpoint_process_ids(), processes);
+
+    let mut image = pocket_pe::load_bytes(&bytes).unwrap();
+    kernel.ce_version = Some((5, 0, 0));
+    assert!(!missing_graphics_import(&kernel, &image));
+    kernel.ce_version = None;
+    image.machine = pocket_pe::machine::MIPS_R4000;
+    assert!(!missing_graphics_import(&kernel, &image));
+    image.machine = pocket_pe::machine::ARM;
+    image.managed_runtime = Some("v2.0".into());
+    assert!(!missing_graphics_import(&kernel, &image));
+
+    kernel
+        .dynamic_exports
+        .entry(pocket_kernel::GLES2_MODULE_HANDLE)
+        .or_default();
+    assert_eq!(launch(&mut kernel), DispatchOutcome::JumpTo(thunk.thunk_va));
+    assert!(kernel.launches.pending().is_some());
+}
+
+#[test]
 fn ce_native_loader_uses_the_mounted_overlay_for_dependency_resolution() {
     let installed = tempfile::tempdir().unwrap();
     let overlay = tempfile::tempdir().unwrap();
@@ -11445,15 +11499,15 @@ fn processor_information_layout_and_all_arm_profiles() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let thunk = dummy_thunk();
-    for (id, name, level) in [
-        ("pxa270", "PXA270", 5),
-        ("pxa270_520", "PXA270", 5),
-        ("pxa255", "PXA255", 5),
-        ("sa1110", "SA-1110", 4),
-        ("s3c2440", "S3C2440", 4),
-        ("arm", "ARM", 5),
+    for (processor, name, level) in [
+        (PocketPcProcessor::Pxa270, "PXA270", 5),
+        (PocketPcProcessor::Pxa270At520, "PXA270", 5),
+        (PocketPcProcessor::Pxa255, "PXA255", 5),
+        (PocketPcProcessor::Sa1110, "SA-1110", 4),
+        (PocketPcProcessor::S3c2440, "S3C2440", 4),
+        (PocketPcProcessor::GenericArm, "ARM", 5),
     ] {
-        kernel.pocketpc_processor = PocketPcProcessor::from_id(id);
+        kernel.pocketpc_processor = Some(processor);
         for (reg, value) in [
             (ArmReg::R0, 0x01010064),
             (ArmReg::R1, 0),

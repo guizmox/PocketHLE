@@ -4,7 +4,7 @@ use super::*;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-/// Guest throughput models. These do not identify or configure the guest driver.
+/// Guest throughput models. The launcher selects the corresponding driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
     Intel2700G,
@@ -100,6 +100,11 @@ pub fn with_profile<T>(profile: Option<Profile>, run: impl FnOnce() -> T) -> (T,
     let _restore = Restore(QUEUE.replace(profile.map(Queue::new)));
     let result = run();
     (result, QUEUE.get().map_or_else(Work::default, |q| q.work))
+}
+
+/// The active model follows the run scope, including suspended parent processes.
+pub fn active_profile() -> Option<Profile> {
+    Some(QUEUE.get()?.profile)
 }
 
 /// Absolute completion time, unchanged across cooperative wait retries.

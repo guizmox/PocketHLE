@@ -23,7 +23,9 @@ the [Windows CE guide](WINDOWS-CE.md).
 Run `pockethle-gui` normally or with `--steam-deck`. The profiles use `config.json`
 and `config-steamdeck.json`, respectively, while sharing the game catalogue and
 per-game data. Both start windowed at 1280×800 physical pixels, capped to the
-monitor. An explicit launch display argument of `0` requests fullscreen.
+monitor. To start a game directly, pass its library ID or unique display name.
+For example, `pockethle-gui "Game name" 0` requests fullscreen. Use `1` for
+windowed play or omit the display argument.
 See [Steam Deck setup](STEAMDECK.md) for Proton and Steam shortcuts.
 
 ## Local ActSync
@@ -40,7 +42,7 @@ It cannot recover records that existed only on the host. Other PCs keep their sl
   On touchscreens, tap **Menu → ActSync** or hold the **Menu** button.
   Other titles have no ActSync entry.
 
-**Enable ActSync** or **F4** connects and syncs. To sync changes in both directions,
+**Enable ActSync** or **F4** connects and syncs a running image. To sync changes in both directions,
 choose **Sync now** in PocketHLE-Reborn or **Sync Now** in the ROM’s
 **Connection Status** dialog.
 A successful sync leaves the device connected and up to date unless
@@ -65,11 +67,12 @@ PocketHLE-Reborn creates a new `library.mail` folder there.
 - **Import contacts from this device** (Android) asks for Contacts access
   and imports one card per distinct name and phone number into the current
   library. The same limits and sync rules apply. Android contacts stay unchanged.
-- **Export library** defaults to `library.zip` with this image’s database and
+- **Export library** offers `library.zip` with this image’s database and
   one file per contact, event, task and message. Sync first to include guest
   changes. The ZIP is unencrypted and cannot be imported directly.
-  For individual collections choose `.vcf`, `.ics`, `.eml` (one message)
-  or `.mail` (a new folder of messages).
+  Choose `.vcf` for contacts or `.ics` for events and tasks together.
+  Use `.eml` when the Inbox contains one message, or `.mail` for a new
+  folder containing all messages.
 - **Send Files** and **Receive Files** create a new file up to 16 MiB.
   The original name is suggested when saving on Android.
   With only `rapisrv.exe`, device access is limited to file transfers.
@@ -96,7 +99,8 @@ rules are unsupported.
 Base64 and quoted-printable. The library keeps the original MIME message until
 a device edit. WinCE gets a text representation and up to 32 attachments in
 `\Windows\Attachments`. Device edits can produce a simpler text message with
-attachments. Keep bodies under 30,000 UTF-16 units. Sync never sends mail.
+attachments. The device limits inline headers to 4,096 UTF-16 units and
+bodies to 30,000. Sync never sends mail.
 
 **Deletions.** Sync automatically propagates deletions in both directions
 for previously synced records. If a synced field changed on the remaining
@@ -120,8 +124,8 @@ change library tabs. **West** opens search on the games page.
 Use the D-pad or left stick to navigate. In the library, directions stop at
 row edges. Down reaches the nearest card in a shorter final row. In the file
 browser, L goes to the parent folder, R cycles zones and East refreshes.
-In settings, up/down moves between
-controls and left/right adjusts sliders. **South** (bottom) activates the
+In settings, up/down moves between controls and left/right adjusts sliders.
+**South** (bottom) activates the
 control. In an open list, up/down browses, South confirms and **North** (top)
 goes back without changing the value. **East** (right) opens the game menu,
 refreshes the file browser or switches symbols on the virtual keyboard.
@@ -129,13 +133,14 @@ The bottom bar shows SDL3's face button labels (A/B/X/Y or × ○ □ △).
 Arrows (↓ → ← ↑) indicate positions when a label is unknown. Shoulders
 and triggers are named by position.
 See the [Steam Deck controls](STEAMDECK.md#library-and-settings).
-**Return to game** resumes a session running behind a settings page.
+While a game runs behind a settings page, **Return to game** replaces
+**Backup** and **Restore** in the **Game library** group.
 
 Features provides **Upscale ×2**, **Scaling Filter**, **Rotation**,
 [**Shaders (F3)**](OPTIONS.md#shaders), **Fullscreen**,
 **Screenshot**, **Record video** and [**ActSync (F4)**](#local-actsync).
-Click **Shaders** to open the library.
-Press **F3** to toggle the current display shader. See [display actions and settings](OPTIONS.md#other-launcher-and-in-game-actions)
+Click **Shaders** to open the shader library. During play, press **F3**
+to toggle the current display shader. See [display actions and settings](OPTIONS.md#other-launcher-and-in-game-actions)
 for window sizing, and [Scaling Filter](OPTIONS.md#presentation-filter) for the selection
 saved to each entry. Fullscreen gameplay hides the host toolbar.
 
@@ -165,27 +170,21 @@ settings files.
 
 ## First-import setup
 
-Both launchers ask `PreparedImport::next_review()` after each choice.
-The order is cabinet, platform, CE profile, executable, update confirmation
-and ready. Only an explicit confirmation may overwrite an installation.
-After commit, `ImportedGames::apply` handles first-use prompts and GPU defaults
-for the whole batch.
+When offered, setup runs once per platform in a batch, before individual
+game settings. **Keep current settings** preserves the current defaults.
 
-Deploy the Android UI and JNI library together. The prepared response uses
-`review.step` instead of the former `platform_choices` and `ce_profile_choices`
-queues. The platform and CE steps include the current game's ID and name.
-Android cancels the pending import on an unknown or missing step.
-
-The first Gizmondo import offers global defaults. Android also previews
-Gizmondo and PocketPC control layouts and sizes on their first import. Rotating the Android preview only changes the preview. **Keep current settings** leaves defaults
-unchanged. A multi-game import opens the assistant once. Windows CE instead
-shows a brief introduction to the required filesystem, profile and private device
-storage; it does not change emulation settings. See [Windows CE images](WINDOWS-CE.md).
+- **Gizmondo** offers graphics and hardware connection defaults on both hosts.
+- **Android** also previews Gizmondo and PocketPC touch controls. Rotating
+  the preview only changes the preview.
+- **Windows CE** introduces [image requirements and storage](WINDOWS-CE.md)
+  without changing emulation settings.
 
 ## Desktop focus and import launch-settings prompt
 
-The import and executable-selection workflow below applies to both Desktop and
-Android; Desktop additionally manages focus between its toolbar and dialogs.
+Double-click a game on Desktop, tap it on Android or press **South** to start.
+Open the tile’s **…** menu or press **East** for **Settings** and file
+actions. On Desktop, **Game options** opens settings for the running
+game or, when idle, the selected game.
 
 ### Import a game, collection or operating system
 
@@ -194,7 +193,8 @@ such as **Harry Putters Crazy Golf v1.0** (PackageForTheWeb) or **Geopod 1.0** (
 select the original `.exe` in **Import**. PocketHLE-Reborn extracts the game directly.
 
 Follow the prompts that apply to your file. PocketHLE-Reborn skips choices it can
-resolve automatically. You can cancel before installation.
+resolve automatically. You can cancel before installation. Replacing an
+installation requires explicit confirmation.
 
 ```mermaid
 flowchart TD
@@ -234,18 +234,23 @@ OpenGL ES. Check the proposed settings and choose **Confirm**, or choose
 **Save and open game settings** to apply them before reviewing other options. Use the D-pad or
 stick to navigate and the south button to select.
 
+- **Processor profile** comes first for native ARM games. Keep **Unicorn ARM CPU**
+  for full speed or choose a [historical profile](OPTIONS.md#how-cpu-speed-profiles-work)
+  to approximate the original speed. For 3D, choose Unicorn or a profile
+  that includes a GPU. Change it later in the game's **Settings**.
 - **Orientation** and **Resolution** set the dimensions the game sees.
   **Auto** estimates a portrait size from the executable. If the image is cropped, try an explicit resolution. Choosing landscape switches
   to a matching explicit size when available. If only the picture is sideways,
   use the rotation button during play. It leaves the game dimensions unchanged.
-- **OpenGL ES profile** appears only when the driver is ambiguous. Keep the
-  proposed profile if unsure. [GPU profiles](GPU.md) explains detection.
+- **OpenGL ES profile** appears when detection leaves the driver choice open.
+  A CPU/GPU pair selects its own driver. See [GPU detection](GPU.md#pocketpc-graphics-compatibility-options).
 - Some games also show advice about the frame rate limit in this dialog.
 
 ### Switch an executable or add files
 
-**Switch Launch Executable** selects a file already installed. To install a
-different EXE or additional files, choose **Add/Replace Data** instead.
+**Switch Launch Executable** selects a file already installed in a Pocket PC
+game or Windows CE image. To install a different EXE or additional files,
+choose **Add/Replace Data** while no game is running or stopping.
 
 ```mermaid
 flowchart TD
@@ -265,25 +270,37 @@ flowchart TD
     L --> J
 ```
 
+## Adding data to an installed game
+
 Check the destination shown above the conflicts. **Merge** overwrites the
 listed files and keeps the others. **Clear folder and import** removes all
 writable files and subfolders there, including unrelated files. Read-only
-files remain available. At **Device Root**, conflicts allow only **Merge**
-or **Cancel**. To clear a folder, select a subfolder first.
+files remain available. Clearing requires a fully readable folder. At
+**Device Root**, use **Merge** or **Cancel**. Select a subfolder to clear it.
 
 | Entry | Available destinations |
 | --- | --- |
-| Pocket PC | Application folder, My Documents, Device Root (shared) |
-| Windows CE image | Application folder, My Documents, device root |
-| Gizmondo game | Application folder, My Documents, SD Card |
+| Pocket PC | Application Folder, My Documents, Device Root (shared) |
+| Windows CE image | Application Folder, My Documents, Device Root |
+| Gizmondo game | Application Folder, My Documents, SD Card |
 | GTShell | Flash Disk2, Flash Disk, Windows, SD Card |
 
 On Pocket PC, use **My Documents** for private files or **Device Root (shared)**
 for files other games can use. See [library storage](VFS.md) for path precedence.
 
+Select **Use this folder** at the destination root or in a subfolder.
 **New folder** creates and opens one folder at a time. Repeat for nested
-folders, then select **Use this folder**. Created folders remain if you cancel
-the import. Extracting a ZIP preserves its folder tree.
+folders. Created folders remain if you cancel the import.
+**Extract contents** preserves the ZIP directory structure.
+**Copy ZIP unchanged** stores the archive as a file.
+
+An EXE added to **Application Folder** can become the launch executable.
+**Device Root** offers this choice only for Windows CE images. A Gizmondo
+game’s **SD Card** serves both `\SD Card` and `\Storage Card`.
+
+PocketHLE-Reborn rejects unsafe archive paths and special files. It stages the
+files before installation and rolls back changes if an operation fails.
+If recovery needs manual action, the error gives the retained recovery path.
 
 To replace a whole GTShell card, use **Import SD card** in the shell launch
 options. Select a ZIP or VHD and confirm replacement if the card is nonempty.
@@ -316,29 +333,11 @@ from the game through `ShellExecuteEx`.
 Registered guest applications keep priority. Neither viewer launches an
 application on the host.
 
-## Adding data to an installed game
-
-See [Switch an executable or add files](#switch-an-executable-or-add-files)
-for destinations and conflict handling. Choose **Use this folder** at the
-destination root or in a subfolder. **Extract contents** preserves the ZIP
-directory structure. **Copy ZIP unchanged** stores the archive as a file.
-
-An EXE added to **Application Folder** can become the launch executable.
-**Device Root** offers this choice only for Windows CE images.
-
-Gizmondo SD Card additions use the game's writable card backing, which is
-shared by the guest's `\SD Card` and `\Storage Card` aliases.
-
-PocketHLE-Reborn rejects unsafe archive paths and special files. It stages the files
-before installation and rolls back changes if an operation fails.
-If recovery needs manual action, the error gives the retained recovery path.
-Additions are unavailable while a game is running or stopping.
-
 ## Removing library games
 
 **Remove** asks for confirmation and deletes installed files, saves and per-game
 settings. It is unavailable while a game session is running or stopping.
-Game and capture deletion start on **Cancel**. Press down to select removal,
+The confirmation starts on **Cancel**. Press down to select removal,
 then South to confirm. North cancels. On Desktop, Enter confirms game removal
 and Escape cancels.
 
@@ -366,15 +365,17 @@ loaded catalogue, and unchanged cards reuse their artwork and metadata.
 <a id="experimental-desktop-snapshots"></a>
 ## Experimental snapshots
 
-Desktop and Android share one snapshot slot per library entry.
+Each library entry has one snapshot slot. Disconnect ActSync first.
 
 | Action | Desktop | Android |
 | --- | --- | --- |
 | Save | **Save Snapshot**, F5 | **S**, upper-left physical window corner |
 | Restore | **Restore Snapshot**, F6 | **L**, upper-right physical window corner |
 
-Save becomes available after the game produces a frame. Restore can use the
-running or selected game; an empty slot does nothing. Both commands can also be
+Save becomes available after the game produces a frame. On Desktop, restore
+the running game or select an entry in the library and press **F6**. On Android,
+start the game first. **S** and **L** appear after its first frame and hide
+while tuning a shader. An empty slot does nothing. Both commands can also be
 assigned to a controller. A successful save replaces `snapshots/snapshot-01.bin`
 under the [library entry's directory](VFS.md#inside-each-entry).
 The saved timestamp appears in Desktop tooltips and Android success messages.
@@ -407,6 +408,7 @@ Number-row keys work with AZERTY and QWERTY layouts.
 | Keyboard ² / grave | Center tap | Unassigned |
 | Keyboard T | Turbo | Unassigned |
 | Keyboard P | Stylus click / mode | Unassigned |
+| D-pad / left stick | Directions | Directions |
 | Controller L1 / R1 | P1 / P2 | Volume / Home |
 | Controller L2 / R2 | P3 / P4 | L1 / R1 |
 | Controller North / South | A / Action | Stop / Play |
@@ -430,9 +432,9 @@ for SDL3 labels.
 
 ## Android controller navigation
 
-In PocketHLE menus, the bottom button activates and the top button goes back.
-In the library, use L/R for tabs, ZL/ZR for toolbar actions, the right button
-for game options and the left button for search. Back leaves the toolbar before
+In PocketHLE menus, **South** (bottom) activates and **North** (top) goes back.
+In the library, use L/R for tabs, ZL/ZR for toolbar actions, **East** (right)
+for the game menu and **West** (left) for search. Back leaves the toolbar before
 closing a search. Controller hints appear in the launcher and settings during
 controller use. Android controls system file
 pickers and the on-screen keyboard. In Input, up/down moves between controls
@@ -481,6 +483,10 @@ binding replaces the short View press during gameplay. Holding View still works.
 | View/Select | Fullscreen | Return to library |
 | Menu/Start | Next scaling filter, or capture actions during Desktop texture capture | Toggle recording on Desktop or open the Android session menu |
 
+During Desktop texture capture, tap **Menu/Start**, use up/down to choose
+**Save** or **Cancel** and press **South**. **North** resumes play with the
+capture still running.
+
 Host shortcuts take priority over assignments and touch grids. Desktop reserves
 physical F3–F12; Android reserves F3–F4 and F7–F12. In this table, unqualified actions
 apply to both platforms:
@@ -505,7 +511,7 @@ Gizmondo Power can still send guest F11 through the default keyboard **5**.
 
 ## Direct keyboard input
 
-In **Game Options → Controls → Control mode**, choose **Direct Keyboard** and relaunch
+In the game's **Settings → Controls → Control mode**, choose **Direct Keyboard** and relaunch
 the application to send keys directly to it. On Desktop and Android, only the
 centered orange system buttons remain visible in this mode. Select **Normal**
 to restore the on-screen controls. Direct Keyboard is the default for Windows CE
@@ -615,8 +621,9 @@ strokes take priority. The default key is **² / grave**; Guide sends Tab instea
 
 Guest sensor input comes from a physical accelerometer or simulated directions.
 Choose the source in [PocketPC settings](OPTIONS.md#global-pocketpc-options).
-On Desktop, physical input uses the SDL host sensor, then the selected controller's
-sensor; Android uses the device sensor.
+Override the source per game in **Settings → Controls → Tilt input (accelerometer)**.
+Desktop tries the SDL host sensor, then the selected controller's sensor.
+Android uses the device sensor.
 
 Simulated buttons override the stick on their axis; opposite directions cancel.
 Full input supplies up to 0.5 g per enabled axis. Neutral rests flat, screen up.
@@ -656,9 +663,11 @@ motion out of snapshots; stick output uses `StylusAim`.
 
 ## Android controls
 
-**Menu → Settings** opens the current title’s options. Press Back to resume.
-Launch options apply on the next start. Open the grid editor from the library.
-Use **Menu → Exit emulation** to quit.
+Tap **Menu** or hold **Start** during play. **Settings** opens the current
+title’s options. Press Back to resume. Launch options apply on the next start.
+**Shaders** opens shader settings. Live tuning requires leaving controller
+fullscreen and the grid session. Open the grid editor from the library.
+Use **Exit emulation** to quit.
 
 PocketPC offers **Classic** and **Controller** layouts, with separate **Normal / Big**
 control sizing. Both keep touch controls outside the game image. Portrait uses a
@@ -672,14 +681,19 @@ Bigger controls can reduce the fitted image size. Layout previews use the same
 controls and geometry as gameplay. FPS/IPS and CPU/GPU/RAM counters stay inside the game image. Snapshot
 S/L stay at the physical window corners.
 
-Imported Windows CE images use the available display area without the onscreen
-game controls. Desktop uses the host keyboard and pointer. Android accepts a
-physical keyboard, mouse, finger or stylus on the guest display. Finger and stylus
-contact use the guest's primary pointer. An external mouse also sends hover and
-right-button events. Desktop keeps
-Exit and Rotate in the layout, with fullscreen and snapshots in the PocketHLE-Reborn
-toolbar. Android keeps Menu, Full and Rotate in the layout and the snapshot
-controls in the physical corners.
+### Standalone Windows CE images
+
+These images default to [Direct Keyboard](#direct-keyboard-input). Choose
+**Normal** to show the game controls.
+
+- **Desktop** uses the host keyboard and pointer. A running CE image ignores
+  gamepad input outside host dialogs. **Exit** and **Rotate** remain available
+  in the layout. Use the toolbar for fullscreen and snapshots.
+- **Android** accepts a physical keyboard, mouse, finger or stylus. Touch and
+  stylus use the primary pointer. **Menu**, **Full** and **Rotate** remain available. Hold **Start**
+  to open the session menu even in Direct Keyboard mode.
+
+Both hosts forward mouse hover, wheel and right-button events inside the guest display.
 
 ## Image geometry and input
 
@@ -689,17 +703,20 @@ read ordinal imports in supported UPX WinCE files (NRV2E-8) without changing the
 file. If detection fails, the card omits the label. See [graphics settings](OPTIONS.md#graphics)
 for the options that appear for each API.
 
-On Desktop and Android, open **Game settings → Graphics** to change the same
-**Orientation** and **Resolution** choices used at import. Choose the orientation
-first to see only matching sizes. Restart the game to apply the new dimensions.
+For Pocket PC games, open the tile’s **Settings → Graphics** to change the
+**Orientation** and **Resolution** chosen at import. Choose orientation first
+to see matching sizes. Standalone Windows CE images use **Screen** instead.
+Restart the game to apply the new dimensions.
 
-If the picture is sideways, press the rotation button during play (F7 on Desktop).
+If the picture is sideways, press the rotation button during play or use **F7**
+on a physical keyboard on Desktop or Android.
 Each press turns the image 90° clockwise and adjusts touch and directional input.
 PocketHLE-Reborn remembers the angle for this game without changing its screen size.
 
-GLES internal resolution changes
-rendering density. These settings are independent, and input uses logical guest
-coordinates through the displayed image rectangle with inverse rotation once.
+GLES internal resolution changes rendering density. [Historical speed profiles](OPTIONS.md#how-cpu-speed-profiles-work)
+always use **Native** without changing the saved scale. The Pocket PC processor
+choice does not affect standalone Windows CE images. Input uses logical guest
+coordinates mapped through the displayed rectangle, reversing rotation once.
 
 Android fits standard PocketPC images to whole QVGA steps (240×320 portrait,
 320×240 landscape), including native VGA and internally scaled GLES images.
@@ -707,30 +724,26 @@ Nonstandard aspect ratios fit proportionally. Gizmondo uses produced-image integ
 fitting; controller fullscreen uses aspect fitting. Images too large to fit are
 downscaled proportionally. Controls reserve space according to their layout.
 Desktop fullscreen uses whole QVGA or WQVGA steps (320×240 or 400×240, with
-portrait equivalents). Window zoom and [GPU render scaling](GPU.md#internal-resolution)
-are separate.
+portrait equivalents) for exact multiples of those sizes. Other images scale
+in whole steps of the rendered size or shrink proportionally if needed.
+Window zoom and [GPU render scaling](GPU.md#internal-resolution) are separate.
 
 ## Guest input delivery
 
-For a key-state query, use the newest pending event for that key, including
-the C1/D1 aliases. A pending release overrides stale pressed state; unrelated
-keys and diagonal holds keep their own state. Frontends send edges. The guest
-pump's `key_repeat_if_due` emits WM_KEYDOWN with lParam bit 30, round-robin over
-`held_keys` after real/posted messages and before synthetic paint/timer work.
-Built-in controls handle their own repeat. GetKeyState and GetAsyncKeyState
-still read `pressed_keys`.
+`GetKeyState` and `GetAsyncKeyState` use the latest pending event for the
+queried key, falling back to its held state. A release takes precedence over
+a stale press without disturbing other keys. Pocket PC keeps application
+buttons (`0xC1–0xC4`) separate from GAPI face buttons (`0xD1–0xD4`).
+Gizmondo retains the aliases.
 
-Repeat advances from now after a 400 ms initial delay and every 33 ms when
-held. JumpyBall moves a menu row per message and overshot deliberate taps
-with the old 120 ms delay. Preserve keydown/keyup and WM_TIMER/WM_PAINT
-ordering.
+The guest message pump repeats held keys in turn, setting bit 30 of
+`WM_KEYDOWN`'s `lParam`. The defaults are 400 ms before the first repeat and
+33 ms between rounds. Device keyboard settings can override these delays.
+Built-in controls handle their own repeat.
 
-`FrameHook` drains input and stop requests every `FRONTEND_POLL_INTERVAL` (4 ms),
-or immediately for a frame or child launch. Pixel readback keeps its separate
-4 ms / 250 ms leased cadence and GUI snapshot throttling. Publication counters
-track actual images. Polling input only on image changes delays releases in
-Classic Compendium and loses release/repress edges in FIFA. Preserve the 60 Hz
-DirectDraw model and the existing key semantics.
+`FrameHook` checks input and stop requests every 4 ms even on a static screen,
+or sooner for a new frame or child launch. Pixel readback has a separate
+4 ms polling interval that backs off to 250 ms during direct presentation.
 [Static-image input validation](history/VALIDATION.md#static-directdraw-input-polling)
 
 ## PocketPC shell strip
@@ -847,9 +860,10 @@ following decisions in the owners under `frontends/pocket-desktop/src/app/compon
 | Game settings change | `CardCache` invalidates the affected presentation and analysis entries. |
 
 The game menu uses one filtered list for controller navigation and pointer
-selection. Keep Android labels and the two update-confirmation branches covered
-by `tools/tests/test_frontend_parity.py`. That test checks source contracts.
-Exercise the actual Android dialog separately when testing a release.
+selection. Both frontends follow `PreparedImport::next_review()` until commit.
+Android reads `review.step` from JNI and cancels an unknown or missing step.
+`tools/tests/test_frontend_parity.py` checks source contracts for labels and
+update confirmation. Exercise the Android dialog separately when testing a release.
 
 ### Startup and input transitions
 

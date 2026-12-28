@@ -33,7 +33,9 @@ pub fn load(root: &Path, name: &str, id: &str) -> anyhow::Result<pack::Pack> {
 }
 
 pub fn goforce_5500(root: &Path, game: &pocket_library::GameEntry) -> bool {
-    game.settings.gpu_compatibility_profile.nvidia_combiners()
+    game.effective_pocketpc_profile(root)
+        .driver(game.settings.gpu_compatibility_profile)
+        .is_some_and(|driver| driver.nvidia_combiners())
         && !pocket_library::is_gizmondo_game(game, root)
 }
 
@@ -43,7 +45,7 @@ pub fn enter(root: &Path, game: &pocket_library::GameEntry) -> pack::Scope {
 
 pub(crate) fn selected(root: &Path, game: &pocket_library::GameEntry) -> Option<pack::Pack> {
     let name = &game.settings.graphics_pack;
-    if is_pack(name) {
+    if is_pack(name) && game.effective_pocketpc_profile(root).has_3d() {
         load(root, name, &game.id)
             .map_err(|e| log::warn!("Ignoring {name}: {e}"))
             .ok()

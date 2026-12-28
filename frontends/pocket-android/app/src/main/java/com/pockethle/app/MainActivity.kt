@@ -1078,6 +1078,7 @@ class MainActivity : HostKeyActivity() {
             importOptionsDialog != null || dataDialog?.isShowing == true) return
         val entry = importOptionsQueue.peekFirst() ?: return
         val id = entry.getString("id")
+        val currentProcessor = entry.optString("pocketpc_profile", "unicorn")
         val currentProfile = entry.optString("current_profile")
         val currentScreen = entry.getString("current_screen")
         fun options(key: String): List<JSONObject> {
@@ -1086,6 +1087,9 @@ class MainActivity : HostKeyActivity() {
         }
         val screens = options("screens")
         val profiles = options("profiles")
+        val processors = options("processor_profiles")
+        var processor = processors.firstOrNull { it.getString("id") == entry.optString("draft_processor", currentProcessor) }
+            ?: processors.firstOrNull()
         var screen = screens.first { it.getString("id") == entry.optString("draft_screen", currentScreen) }
         var profile = entry.optString("draft_profile", currentProfile)
         val dialog = ControllerDialog(this, ::handleHostKeyEvent).apply {
@@ -1098,11 +1102,8 @@ class MainActivity : HostKeyActivity() {
             setPadding(pad, pad, pad, pad)
         }
         dialog.setView(android.widget.ScrollView(this).apply { addView(content) })
-        fun label(value: String) {
-            content.addView(TextView(this).apply { text = value })
-        }
+        fun label(value: String) = TextView(this).apply { text = value; content.addView(this) }
         fun selector(title: String, items: () -> List<JSONObject>, select: (JSONObject) -> Unit): android.widget.Button {
-            label(title)
             return android.widget.Button(this).apply {
                 isAllCaps = false
                 content.addView(this)
@@ -1110,7 +1111,8 @@ class MainActivity : HostKeyActivity() {
                     val list = items()
                     val picker = AddDataDialog(this@MainActivity, ::handleHostKeyEvent)
                     picker.setTitle(title)
-                    picker.setChoices(list.map { it.getString("label") }) { index ->
+                    val labels = list.map { it.getString("label") }
+                    picker.setChoices(labels, initialSelection = labels.indexOf(text.toString())) { index ->
                         picker.dismiss()
                         select(list[index])
                         text = list[index].getString("label")
@@ -1121,6 +1123,24 @@ class MainActivity : HostKeyActivity() {
             }
         }
         label(entry.getString("display_name"))
+        val driverControls = mutableListOf<View>()
+        fun updateDriver() {
+            val visible = processor?.getBoolean("allows_driver_choice") != false
+            driverControls.forEach { it.visibility = if (visible) View.VISIBLE else View.GONE }
+        }
+        val processorButton = processor?.let { selected ->
+            label("Processor profile")
+            lateinit var description: TextView
+            val button = selector("Processor profile", { processors }) {
+                processor = it
+                entry.put("draft_processor", it.getString("id"))
+                description.text = it.getString("description")
+                updateDriver()
+            }
+            button.text = selected.getString("label")
+            description = label(selected.getString("description"))
+            button
+        }
         label(entry.getString("message"))
         label("Orientation")
         val orientation = android.widget.RadioGroup(this).apply {
@@ -1135,6 +1155,7 @@ class MainActivity : HostKeyActivity() {
                 isChecked = landscape == screen.getBoolean("landscape")
             })
         }
+        label("Resolution")
         val resolution = selector("Resolution", {
             screens.filter { it.getBoolean("landscape") == screen.getBoolean("landscape") }
         }) {
@@ -1150,10 +1171,12 @@ class MainActivity : HostKeyActivity() {
             }
         }
         if (profiles.isNotEmpty()) {
-            selector("OpenGL ES profile", { profiles }) {
+            driverControls += label("OpenGL ES profile")
+            driverControls += selector("OpenGL ES profile", { profiles }) {
                 profile = it.getString("id")
                 entry.put("draft_profile", profile)
-            }.text = profiles.first { it.getString("id") == profile }.getString("label")
+            }.apply { text = profiles.first { it.getString("id") == profile }.getString("label") }
+            updateDriver()
         }
 
         fun openSettings() {
@@ -1165,7 +1188,9 @@ class MainActivity : HostKeyActivity() {
 
         fun applyChoice(settings: Boolean) {
             val selectedScreen = screen.getString("id")
-            if (selectedScreen == currentScreen && profile == currentProfile) {
+            val selectedProcessor = processor?.getString("id") ?: currentProcessor
+            val selectedDriver = profile
+            if (selectedScreen == currentScreen && selectedDriver == currentProfile && selectedProcessor == currentProcessor) {
                 if (settings) openSettings()
                 dialog.dismiss()
                 return
@@ -1182,7 +1207,8 @@ class MainActivity : HostKeyActivity() {
                         val config = JSONObject(NativeBridge.readGameSettings(rootDir, id))
                         check(!config.has("error")) { config.optString("error") }
                         config.put("screen", selectedScreen)
-                        if (profiles.isNotEmpty()) config.put("gpu_compatibility_profile", profile)
+                        if (processors.isNotEmpty()) config.put("pocketpc_profile", selectedProcessor)
+                        if (profiles.isNotEmpty()) config.put("gpu_compatibility_profile", selectedDriver)
                         val saved = JSONObject(NativeBridge.writeGameSettings(rootDir, id, config.toString()))
                         check(saved.optBoolean("ok")) { saved.optString("error") }
                     }
@@ -1216,7 +1242,7 @@ class MainActivity : HostKeyActivity() {
         dialog.show()
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener { applyChoice(false) }
         dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener { applyChoice(true) }
-        orientation.findViewById<View>(orientation.checkedRadioButtonId)?.requestFocus()
+        (processorButton ?: orientation.findViewById<View>(orientation.checkedRadioButtonId))?.requestFocus()
     }
 
     private fun confirmImportedNames(entries: List<JSONObject>, afterClose: () -> Unit) {

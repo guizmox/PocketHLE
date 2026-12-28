@@ -211,6 +211,13 @@ fn invoke(c: &mut CallCtx) -> std::result::Result<DispatchOutcome, KernelError> 
         if args[2..4] != [0, 0] {
             return UNAVAILABLE.dispatch();
         }
+        // Native D3DM draws enter the same queue as GLES 1.x draws.
+        #[cfg(feature = "experimental-gpu-timing")]
+        if let (Some(end), false) = crate::gles::timing::sync_timing() {
+            if let Some(wait) = crate::coredll::wait_display_until(c, end)? {
+                return Ok(wait);
+            }
+        }
         if let Some(wait) = crate::ddraw::wait_display(c, None)? {
             return Ok(wait);
         }

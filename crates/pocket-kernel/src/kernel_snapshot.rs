@@ -781,6 +781,17 @@ impl KernelSnapshot {
     }
     /// Check saved thunk bindings before replacing the running CPU.
     pub fn validate_driver_ordinals(&self, state: &KernelState) -> Result<(), String> {
+        // Saved code may hold export addresses. Never restore thunks from a
+        // different set of guest graphics libraries into the new process.
+        for (dll, handle) in GUEST_3D_MODULES {
+            if self.dynamic_exports.contains_key(&handle)
+                != state.dynamic_exports.contains_key(&handle)
+            {
+                return Err(format!(
+                    "Snapshot uses a different graphics profile ({dll}). Restart the game."
+                ));
+            }
+        }
         for dll in ["ws2.dll", "btd.dll"] {
             if self.gles_local_ordinals.get(dll) != state.gles_local_ordinals.get(dll) {
                 return Err(format!(

@@ -36,7 +36,7 @@ pub(super) fn ui_graphics_settings(ui: &mut egui::Ui, draft: &mut LauncherConfig
                         ui,
                         scale > 1,
                         egui::Checkbox::new(&mut all_resolutions, "Apply to all resolutions, including sizes other than 320×240"),
-                    ).on_hover_text("When unchecked, only 320×240 and 240×320 are scaled. Applies the next time a game launches.");
+                    ).on_hover_text("When unchecked, only 320×240 and 240×320 are scaled. Historical processor profiles always use Native. Applies on next launch.");
                 });
                 ui.end_row();
                 draft.set_gles_resolution_selection(scale, all_resolutions);
@@ -188,12 +188,45 @@ pub(super) fn game_identity_grid(ui: &mut egui::Ui, draft: &mut GameSettings, is
                     row(ui, "PocketPC ID (Platform ID — hexadecimal)", &mut draft.pocketpc_device_id, "Device default");
                 });
 }
+/// Return the active profile without changing stored options for unsupported executables.
+pub(super) fn processor_profile(
+    ui: &mut egui::Ui,
+    display: Option<DisplayChoices>,
+    selected: &mut PocketPcProfile,
+) -> PocketPcProfile {
+    if !display.is_some_and(|choices| choices.supports_arm_profile) {
+        return PocketPcProfile::default();
+    }
+    ui.label("Processor profile");
+    crate::controller_ui::ComboBox::from_id_source("pocketpc_profile")
+        .selected_text(selected.label())
+        .show_ui(ui, |ui| {
+            for profile in PocketPcProfile::ALL {
+                crate::controller_ui::selectable_value(ui, selected, profile, profile.label());
+            }
+        });
+    ui.add(egui::Label::new(selected.description()).wrap(true));
+    *selected
+}
+
+pub(super) fn gpu_driver(ui: &mut egui::Ui, selected: &mut GpuCompatibilityProfile) {
+    crate::controller_ui::ComboBox::from_id_source("game_gpu_compatibility_profile")
+        .selected_text(selected.label())
+        .show_ui(ui, |ui| {
+            for profile in GpuCompatibilityProfile::ALL {
+                crate::controller_ui::selectable_value(ui, selected, profile, profile.label());
+            }
+        })
+        .response
+        .on_hover_text("Choose the GPU targeted by this game. Generic OpenGL ES 2.0 uses the host GPU for OpenGL ES 2.0.");
+}
+
 pub(super) fn game_graphics_grid(
     library: &Library,
     ui: &mut egui::Ui,
-    id: &str,
     draft: &mut GameSettings,
-    display: &mut Option<DisplayChoices>,
+    display: Option<DisplayChoices>,
+    profile: PocketPcProfile,
     is_gizmondo: bool,
     is_windows_ce: bool,
 ) {
@@ -216,9 +249,8 @@ pub(super) fn game_graphics_grid(
                     }
                     ui.end_row();
                 } else {
-                    if let Some(game) = library.get(id).filter(|_| !is_windows_ce) {
-                        let choices = display.get_or_insert_with(|| DisplayChoices::for_game(game, library.root()));
-                        compatibility_display(ui, *choices, &mut draft.screen);
+                    if let Some(choices) = display {
+                        compatibility_display(ui, choices, &mut draft.screen);
                         ui.end_row();
                     } else {
                         ui.label("Screen");
@@ -251,16 +283,10 @@ pub(super) fn game_graphics_grid(
                 });
                 ui.end_row();
                 let graphics = display.as_ref().map(|choices| choices.graphics).unwrap_or_default();
-                let show_gles = !is_gizmondo && (is_windows_ce || graphics.gles);
-                if show_gles {
+                let show_gles = !is_gizmondo && (is_windows_ce || graphics.gles) && profile.has_3d();
+                if show_gles && profile.allows_driver_choice() {
                     ui.label("GPU compatibility profile");
-                    crate::controller_ui::ComboBox::from_id_source("game_gpu_compatibility_profile")
-                        .selected_text(draft.gpu_compatibility_profile.label())
-                        .show_ui(ui, |ui| {
-                            for profile in pocket_library::gpu_profile::GpuCompatibilityProfile::ALL {
-                                crate::controller_ui::selectable_value(ui, &mut draft.gpu_compatibility_profile, profile, profile.label());
-                            }
-                        }).response.on_hover_text("Choose the GPU targeted by this game. Generic OpenGL ES 2.0 uses the host GPU for OpenGL ES 2.0.");
+                    gpu_driver(ui, &mut draft.gpu_compatibility_profile);
                     ui.end_row();
                 }
                 if !is_gizmondo && (is_windows_ce || graphics.gapi) {

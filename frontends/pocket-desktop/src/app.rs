@@ -41,7 +41,7 @@ use add_data_prompt::{DataPrompt, FolderRequest};
 mod library_search;
 #[path = "title_scroll.rs"]
 mod title_scroll;
-use pocket_library::gpu_profile::DisplayChoices;
+use pocket_library::gpu_profile::{DisplayChoices, GpuCompatibilityProfile, PocketPcProfile};
 use pocket_library::stylus_grid::{ControlsMode, GridRouter, HostInput};
 use pocket_library::{analyze_game, GameAnalysis};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -1385,13 +1385,14 @@ impl PocketLauncher {
                 self.release_all_keys();
                 self.game_settings_draft = None;
                 self.shader_library.refresh(self.library.root());
-                let game = self.toolbar_game();
-                if !self.shader_library.return_from_highlight
-                    || self.shader_library.draft.as_ref().map(|d| &d.id) != game.map(|g| &g.id)
-                {
-                    self.shader_library.draft =
-                        game.map(|g| crate::shader_library::Draft::new(g, self.library.root()));
-                }
+                let previous = self
+                    .shader_library
+                    .draft
+                    .take()
+                    .filter(|_| self.shader_library.return_from_highlight);
+                self.shader_library.draft = self
+                    .toolbar_game()
+                    .map(|g| crate::shader_library::Draft::open(g, self.library.root(), previous));
                 self.shader_library.return_from_highlight = false;
                 self.screen = Screen::Shaders;
             }
@@ -2204,38 +2205,6 @@ impl PocketLauncher {
         ui.add(egui::Label::new("Approximate the 400 MHz S3C2440 CPU and GoForce 4500 GPU speeds at native resolution on next launch.").wrap(true));
         } else if pocketpc {
         egui::Grid::new("pocketpc_options_grid").num_columns(2).show(ui, |ui| {
-                ui.label("PocketPC");
-                ui.label("Global device profile (all PocketPC games)");
-                ui.end_row();
-                ui.label("Processor profile");
-                const PROFILES: [(&str, &str); 6] = [
-                    ("arm", "Unicorn ARM CPU"),
-                    ("sa1110", "StrongARM SA-1110 (206 MHz)"),
-                    ("s3c2440", "Samsung S3C2440 (400 MHz)"),
-                    ("pxa255", "Intel PXA255 (400 MHz)"),
-                    ("pxa270_520", "Intel PXA270 (520 MHz, XDA Flame)"),
-                    ("pxa270", "Intel PXA270 (624 MHz)"),
-                ];
-                let selected = PROFILES.iter()
-                    .find(|(id, _)| *id == draft.pocketpc_processor)
-                    .unwrap_or(&PROFILES[0]);
-                crate::controller_ui::ComboBox::from_id_source("pocketpc_processor")
-                    .selected_text(selected.1)
-                    .show_ui(ui, |ui| {
-                        for (id, label) in PROFILES {
-                            crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_processor, id.to_owned(), label);
-                        }
-                    });
-                ui.end_row();
-                ui.label("");
-                ui.add(egui::Label::new("Unicorn ARM CPU runs at full speed. Other profiles report the selected CPU and approximate its speed at native resolution on next launch. MIPS games are unaffected.").wrap(true));
-                ui.end_row();
-                ui.label("");
-                crate::controller_ui::checkbox(ui, &mut draft.pocketpc_gpu_timing, "Emulate original GPU speed");
-                ui.end_row();
-                ui.label("");
-                ui.add(egui::Label::new("Approximate Intel 2700G or GoForce 5500 speed from the game’s GLES 1.x profile on next launch. Generic profiles are unaffected.").wrap(true));
-                ui.end_row();
                 ui.label("Tilt input (accelerometer)");
                 crate::controller_ui::ComboBox::from_id_source("pocketpc_tilt_input")
                     .selected_text(draft.pocketpc_tilt_input.label())
@@ -2447,6 +2416,10 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
         let mut cancel_clicked = false;
         ui.heading(format!("Settings: {display_name}"));
 
+        if let Some(game) = game.filter(|_| !is_gizmondo && !is_windows_ce) {
+            display.get_or_insert_with(|| DisplayChoices::for_game(game, self.library.root()));
+        }
+        let profile = settings_view::processor_profile(ui, display, &mut draft.pocketpc_profile);
         settings_view::game_controls_grid(
             &mut self.grid,
             &mut self.stylus,
@@ -2459,9 +2432,9 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
         settings_view::game_graphics_grid(
             &self.library,
             ui,
-            &id,
             &mut draft,
-            &mut display,
+            display,
+            profile,
             is_gizmondo,
             is_windows_ce,
         );
@@ -2602,7 +2575,7 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
                     .choose(ui, &id, self.library.root(), &mut draft, live);
                 ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
-                    let complete = !draft.pack.is_empty() && draft.shader.to_ascii_lowercase().ends_with(".glslp");
+                    let complete = draft.supports_packs && !draft.pack.is_empty() && draft.shader.to_ascii_lowercase().ends_with(".glslp");
                     if crate::controller_ui::add_enabled(ui, complete, egui::Button::new("Export complete pack…"))
                             .on_hover_text("Bundle both selections, their settings, sources and textures. The ZIP filename names the pack.")
                             .clicked()
@@ -2702,9 +2675,11 @@ settings_view::ui_diagnostics_settings(ui,&mut draft);
             .running_game
             .as_ref()
             .is_some_and(|game| game.id == draft.id);
-        let restart = settings.graphics_pack != draft.pack && running;
+        let restart = draft.supports_packs && settings.graphics_pack != draft.pack && running;
         settings.display_shader = draft.shader.clone();
-        settings.graphics_pack = draft.pack.clone();
+        if draft.supports_packs {
+            settings.graphics_pack = draft.pack.clone();
+        }
         settings.shader_parameters = draft.values.clone();
         if let Err(error) = self.library.update_settings(&draft.id, settings) {
             self.status = format!("Could not save shader settings: {error}");
@@ -3715,8 +3690,7 @@ mod tests {
         assert_eq!(toolbar_game_id(running.as_ref(), None), None);
     }
 
-    #[test]
-    fn controller_selects_landscape_in_compatibility() {
+    fn pocketpc_display() -> DisplayChoices {
         let game: GameEntry = serde_json::from_value(serde_json::json!({
             "platform":"pocket_pc", "id":"test", "display_name":"Test",
             "source_cab":"test.cab", "executable":"extracted/test.exe",
@@ -3726,10 +3700,88 @@ mod tests {
         let advice =
             pocket_library::gpu_profile::ImportAdvice::for_game(&game, std::path::Path::new("."))
                 .unwrap();
+        let mut display = advice.display;
+        display.supports_arm_profile = true;
+        display
+    }
+
+    #[test]
+    fn processor_restricts_only_relevant_game_options_without_overwriting_the_driver() {
+        let home = tempfile::tempdir().unwrap();
+        let library = Library::open(home.path()).unwrap();
+        let mut display = pocketpc_display();
+        display.graphics.gles = true;
+        display.graphics.gapi = true;
+        for (supported, saved, manual, egl) in [
+            (true, PocketPcProfile::Unicorn, true, true),
+            (true, PocketPcProfile::Axim, false, true),
+            (true, PocketPcProfile::Pxa270At624, false, false),
+            (false, PocketPcProfile::Pxa270At624, true, true),
+        ] {
+            display.supports_arm_profile = supported;
+            let mut draft = GameSettings {
+                pocketpc_profile: saved,
+                gpu_compatibility_profile: GpuCompatibilityProfile::Adreno200,
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            let mut draw = |ctx: &egui::Context| {
+                crate::controller_ui::begin_frame(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let profile = settings_view::processor_profile(
+                        ui,
+                        Some(display),
+                        &mut draft.pocketpc_profile,
+                    );
+                    settings_view::game_graphics_grid(
+                        &library,
+                        ui,
+                        &mut draft,
+                        Some(display),
+                        profile,
+                        false,
+                        false,
+                    );
+                });
+            };
+            let _ = ctx.run(Default::default(), &mut draw); // Size the grid.
+            let output = ctx.run(Default::default(), draw);
+            let visible = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+            };
+            assert_eq!(visible("Processor profile"), supported);
+            assert_eq!(visible("GPU compatibility profile"), manual);
+            assert_eq!(visible("OpenGL ES surface format"), egl);
+            assert!(visible("GAPI display compatibility"));
+            assert_eq!(draft.pocketpc_profile, saved);
+            assert_eq!(
+                draft.gpu_compatibility_profile,
+                GpuCompatibilityProfile::Adreno200
+            );
+        }
+    }
+
+    #[test]
+    fn controller_selects_processor_then_landscape_in_compatibility() {
+        let display = pocketpc_display();
         let ctx = egui::Context::default();
         let mut nav = crate::controller_ui::Navigation::default();
+        let mut processor = PocketPcProfile::default();
         let mut screen = ScreenPref::Portrait;
-        for key in [None, None, Some("DPadRight"), Some("South")] {
+        for key in [
+            None,
+            None,
+            Some("South"),
+            None, // egui sizes the popup before accepting input.
+            Some("DPadDown"),
+            Some("South"),
+            Some("DPadDown"),
+            Some("DPadDown"),
+            Some("South"),
+        ] {
             if let Some(key) = key {
                 nav.press(key);
             }
@@ -3739,10 +3791,11 @@ mod tests {
                 crate::controller_ui::begin_frame(ctx);
                 egui::CentralPanel::default().show(ctx, |ui| {
                     crate::controller_ui::page_scope(ui, "pocketpc_launch_options", |ui| {
+                        settings_view::processor_profile(ui, Some(display), &mut processor);
                         egui::Grid::new("compatibility_display")
                             .num_columns(2)
                             .show(ui, |ui| {
-                                compatibility_display(ui, advice.display, &mut screen);
+                                compatibility_display(ui, display, &mut screen);
                                 ui.end_row();
                             });
                     });
@@ -3753,6 +3806,7 @@ mod tests {
                 nav.release(key);
             }
         }
+        assert_eq!(processor, PocketPcProfile::ALL[1]);
         assert_eq!(screen, ScreenPref::Landscape);
     }
 

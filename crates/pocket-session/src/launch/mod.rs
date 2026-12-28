@@ -32,25 +32,7 @@ use pocket_core::{
 use pocket_library::{GameEntry, LauncherConfig};
 use std::path::Path;
 
-/// Resolve timing independently of CPU identity and host renderer selection.
-pub(crate) fn gpu_timing(
-    game: &GameEntry,
-    config: &LauncherConfig,
-    gizmondo: bool,
-) -> Option<GpuTiming> {
-    use pocket_library::gpu_profile::GpuCompatibilityProfile;
-    if gizmondo {
-        return config.gizmondo_real_speed.then_some(GpuTiming::GoForce4500);
-    }
-    if game.is_windows_ce() || !config.pocketpc_gpu_timing {
-        return None;
-    }
-    match game.settings.gpu_compatibility_profile {
-        GpuCompatibilityProfile::Intel2700g => Some(GpuTiming::Intel2700G),
-        GpuCompatibilityProfile::NvidiaGoforce5500 => Some(GpuTiming::GoForce5500),
-        GpuCompatibilityProfile::Generic | GpuCompatibilityProfile::Adreno200 => None,
-    }
-}
+use pocket_library::gpu_profile::{GpuCompatibilityProfile, PocketPcProfile};
 
 /// Borrow the launcher's pinned configuration and the already decoded PE metadata.
 pub struct NativeLaunch<'a> {
@@ -60,6 +42,7 @@ pub struct NativeLaunch<'a> {
     image: Option<&'a LoadedImage>,
     gizmondo: bool,
     processor: PocketPcProcessor,
+    pub(crate) profile: PocketPcProfile,
 }
 
 impl<'a> NativeLaunch<'a> {
@@ -70,22 +53,29 @@ impl<'a> NativeLaunch<'a> {
         image: Option<&'a LoadedImage>,
     ) -> Self {
         let gizmondo = pocket_library::is_gizmondo_game(game, root);
-        let processor = if gizmondo {
-            if config.gizmondo_real_speed {
-                PocketPcProcessor::S3c2440
+        let profile = if gizmondo || game.is_windows_ce() {
+            PocketPcProfile::Unicorn
+        } else if let Some(pe) = image {
+            if pe.is_native_arm() {
+                game.settings.pocketpc_profile
             } else {
-                PocketPcProcessor::GenericArm
+                PocketPcProfile::Unicorn
             }
-        } else if game.is_windows_ce() {
-            PocketPcProcessor::GenericArm
         } else {
-            PocketPcProcessor::from_id(&config.pocketpc_processor).unwrap_or_else(|| {
-                log::warn!(
-                    "Unknown PocketPC processor {:?}, using Unicorn ARM CPU",
-                    config.pocketpc_processor
-                );
-                PocketPcProcessor::default()
-            })
+            game.effective_pocketpc_profile(root)
+        };
+        let processor = match profile {
+            PocketPcProfile::Unicorn if gizmondo && config.gizmondo_real_speed => {
+                PocketPcProcessor::S3c2440
+            }
+            PocketPcProfile::Unicorn => PocketPcProcessor::GenericArm,
+            PocketPcProfile::Sa1110 => PocketPcProcessor::Sa1110,
+            PocketPcProfile::S3c2440 => PocketPcProcessor::S3c2440,
+            PocketPcProfile::Pxa255 => PocketPcProcessor::Pxa255,
+            PocketPcProfile::Pxa270At520 | PocketPcProfile::XdaFlame => {
+                PocketPcProcessor::Pxa270At520
+            }
+            PocketPcProfile::Pxa270At624 | PocketPcProfile::Axim => PocketPcProcessor::Pxa270,
         };
         Self {
             game,
@@ -94,6 +84,26 @@ impl<'a> NativeLaunch<'a> {
             image,
             gizmondo,
             processor,
+            profile,
+        }
+    }
+
+    pub(crate) fn driver(&self) -> Option<GpuCompatibilityProfile> {
+        self.profile
+            .driver(self.game.settings.gpu_compatibility_profile)
+    }
+
+    pub(crate) fn gpu_timing(&self) -> Option<GpuTiming> {
+        if self.gizmondo {
+            return self
+                .config
+                .gizmondo_real_speed
+                .then_some(GpuTiming::GoForce4500);
+        }
+        match self.profile {
+            PocketPcProfile::Axim => Some(GpuTiming::Intel2700G),
+            PocketPcProfile::XdaFlame => Some(GpuTiming::GoForce5500),
+            _ => None,
         }
     }
 
@@ -130,6 +140,12 @@ impl<'a> NativeLaunch<'a> {
         path: &Path,
         cached: &mut Option<crate::ce::Environment>,
     ) -> Result<Option<std::sync::Arc<WindowsCeImage>>, LaunchError> {
+        // Static imports must see the same GPU as later LoadLibrary calls.
+        if !self.profile.has_3d() {
+            emu.disable_guest_3d();
+        } else if !self.profile.allows_driver_choice() {
+            emu.disable_guest_gles2();
+        }
         let image = crate::ce::prepare(emu, self.game, self.root, cached).map_err(|error| {
             LaunchError::new(
                 Failure::CeImage,

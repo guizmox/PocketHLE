@@ -90,8 +90,11 @@ class GameSettingsActivity : HostKeyActivity() {
                 value = current.gpuCompatibilityProfile
                 summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> { "${it.entry}\nChoose the GPU targeted by this game. Generic OpenGL ES 2.0 uses the host GPU for OpenGL ES 2.0." }
                 setOnPreferenceChangeListener { _, newValue ->
+                    val previous = current
                     current = current.copy(gpuCompatibilityProfile = newValue.toString())
-                    writeGameSettings(); true
+                    val saved = writeGameSettings()
+                    if (!saved) current = previous
+                    saved
                 }
             }
             if (!isGizmondo) {
@@ -268,11 +271,14 @@ class GameSettingsActivity : HostKeyActivity() {
                         "${it.entry}\nControls the formats offered to OpenGL ES 1.x games. Restart the game to apply."
                     }
                     setOnPreferenceChangeListener { _, value ->
+                        val previous = current
                         current = current.copy(eglSurfaceFormat = value.toString())
-                        writeGameSettings()
-                        true
+                        val saved = writeGameSettings()
+                        if (!saved) current = previous
+                        saved
                     }
                 })
+            configureProcessorProfiles(display, showGles)
             val controlsCategory = findPreference<androidx.preference.PreferenceCategory>("controls_category")!!
             val tiltPreference = ListPreference(requireContext()).apply {
                 key = "pocketpc_tilt_input"
@@ -354,6 +360,38 @@ class GameSettingsActivity : HostKeyActivity() {
                     isSelectable = false
                 })
             }
+        }
+
+        private fun configureProcessorProfiles(display: JSONObject?, showGles: Boolean) {
+            val choices = display?.optJSONArray("processor_profiles") ?: return
+            val profiles = List(choices.length()) { choices.getJSONObject(it) }.associateBy { it.getString("id") }
+            if (profiles.isEmpty()) return
+            fun updateGraphics() {
+                val selected = profiles[current.pocketpcProfile] ?: return
+                findPreference<ListPreference>("gpu_compatibility_profile")?.isVisible =
+                    showGles && selected.getBoolean("allows_driver_choice")
+                findPreference<ListPreference>("egl_surface_format")?.isVisible =
+                    showGles && selected.getBoolean("has_3d")
+            }
+            requireNotNull(findPreference<ListPreference>("pocketpc_profile")).apply {
+                entries = profiles.values.map { it.getString("label") }.toTypedArray()
+                entryValues = profiles.keys.toTypedArray()
+                value = current.pocketpcProfile
+                isVisible = true
+                dialogTitle = title
+                summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> {
+                    val description = profiles[it.value.orEmpty()]?.getString("description").orEmpty()
+                    "${it.entry}\n$description"
+                }
+                setOnPreferenceChangeListener { _, newValue ->
+                    val previous = current
+                    current = current.copy(pocketpcProfile = newValue.toString())
+                    val saved = writeGameSettings()
+                    if (saved) updateGraphics() else current = previous
+                    saved
+                }
+            }
+            updateGraphics()
         }
 
         private fun configureDisplay(json: JSONArray?) {
@@ -443,7 +481,10 @@ class GameSettingsActivity : HostKeyActivity() {
             val filterSaved = saved?.optString("upscale_filter") == current.upscaleFilter
             val keyboardSaved = saved != null && (if (saved.isNull("direct_keyboard_input")) null
                 else saved.optBoolean("direct_keyboard_input")) == current.directKeyboardInput
-            val succeeded = keyboardSaved && result?.optBoolean("ok", false) == true && frameLimitSaved && versionSaved && eglFormatSaved && filterSaved && saved?.optString("screen") == current.screen
+            val profileSaved = saved?.optString("pocketpc_profile", "unicorn") == current.pocketpcProfile
+            val succeeded = profileSaved && keyboardSaved && result?.optBoolean("ok", false) == true &&
+                frameLimitSaved && versionSaved && eglFormatSaved && filterSaved &&
+                saved?.optString("screen") == current.screen
             if (!succeeded) {
                 android.widget.Toast.makeText(context, "Could not save settings. Rebuild and install the updated native libraries and APK.", android.widget.Toast.LENGTH_LONG).show()
             }

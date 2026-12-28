@@ -76,6 +76,33 @@ pub(super) fn call(c: &mut CallCtx, id: u32, name: &str, args: &[u32]) -> Result
     a[..args.len()].copy_from_slice(args);
     SESSION.with_borrow_mut(|s| s.call(c, id, name, a))
 }
+#[cfg(feature = "experimental-gpu-timing")]
+#[test]
+fn adapter_description_follows_the_paired_gpu() {
+    use crate::gles::timing::{with_profile, Profile};
+    fixture(false, |c, factory, device| {
+        for (profile, name) in [
+            (Profile::Intel2700G, "Intel 2700G"),
+            (Profile::GoForce5500, "NVIDIA GoForce 5500"),
+        ] {
+            with_profile(Some(profile), || {
+                call(c, factory, "GetAdapterIdentifier", &[0, 0, 0x1200]).unwrap();
+                let expected: Vec<_> = name
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                assert_eq!(
+                    c.cpu.read_mem(0x1600, expected.len() as u32).unwrap(),
+                    expected
+                );
+            });
+        }
+        call(c, factory, "Release", &[]).unwrap();
+        call(c, device, "Release", &[]).unwrap();
+    });
+}
+
 #[test]
 fn com_identity_caps_and_session_isolation() {
     assert_eq!(
@@ -113,6 +140,17 @@ fn com_identity_caps_and_session_isolation() {
         assert_eq!(call(c, d, "Release", &[]), Ok(0));
     });
 }
+#[cfg(feature = "experimental-gpu-timing")]
+#[test]
+fn native_draws_feed_the_paired_gpu_queue() {
+    use crate::gles::timing::{with_profile, Profile};
+    for profile in [Profile::Intel2700G, Profile::GoForce5500] {
+        let (_, work) = with_profile(Some(profile), || indexed_triangle(1));
+        assert!(work.triangles > 0);
+        assert!(!work.busy.is_zero());
+    }
+}
+
 #[test]
 fn indexed_triangle_survives_release_and_failed_lock() {
     indexed_triangle(1);

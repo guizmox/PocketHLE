@@ -71,7 +71,7 @@ impl PocketLauncher {
                         if draft.step == 0 {
                             crate::controller_ui::checkbox(ui, &mut draft.supersampling, "Enable supersampling (2x to start)");
                             ui.label("Renders 3D games at a higher internal resolution for a cleaner image. Requires GPU rendering and more GPU power; it adds no detail to 2D artwork.");
-                            ui.label("This is the global OpenGL ES setting and also affects PocketPC GPU games. An existing higher scale is kept. Per-game renderer overrides still apply.");
+                            ui.label("This global setting also applies to PocketPC games with the default CPU. Historical CPU profiles always use Native. An existing higher scale is kept.");
                         } else {
                             ui.label("Each bridge lets a game use the corresponding host service. Host permissions still apply.");
                             crate::controller_ui::checkbox(ui, &mut draft.camera, "Camera");

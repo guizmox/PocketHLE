@@ -10,8 +10,6 @@ pub type Reply = Sender<Result<u64, String>>;
 #[derive(Clone)]
 struct ExecutionSettings {
     experimental_vfp: bool,
-    pocketpc_processor: String,
-    pocketpc_gpu_timing: bool,
     gizmondo_real_speed: bool,
 }
 
@@ -41,15 +39,9 @@ impl ProcessSnapshots {
             .execution_settings
             .get_or_insert_with(|| ExecutionSettings {
                 experimental_vfp: config.experimental_vfp,
-                pocketpc_processor: config.pocketpc_processor.clone(),
-                pocketpc_gpu_timing: config.pocketpc_gpu_timing,
                 gizmondo_real_speed: config.gizmondo_real_speed,
             });
         config.experimental_vfp = settings.experimental_vfp;
-        config
-            .pocketpc_processor
-            .clone_from(&settings.pocketpc_processor);
-        config.pocketpc_gpu_timing = settings.pocketpc_gpu_timing;
         config.gizmondo_real_speed = settings.gizmondo_real_speed;
     }
 
@@ -118,9 +110,7 @@ mod tests {
         let mut parent = ProcessSnapshots::default();
         let mut config = pocket_library::LauncherConfig::default();
         config.experimental_vfp = true;
-        config.pocketpc_gpu_timing = true;
         config.gizmondo_real_speed = true;
-        config.pocketpc_processor = "pxa270".into();
         parent.pin_execution_settings(&mut config);
         parent.register(1).unwrap();
         let (reply, rx) = channel();
@@ -130,8 +120,6 @@ mod tests {
         child.pin_execution_settings(&mut config);
         assert!(config.experimental_vfp);
         assert!(config.gizmondo_real_speed);
-        assert!(config.pocketpc_gpu_timing);
-        assert_eq!(config.pocketpc_processor, "pxa270");
         assert!(!child.requested(2, true));
         assert!(!parent.requested(1, false));
         assert!(parent.requested(1, true));

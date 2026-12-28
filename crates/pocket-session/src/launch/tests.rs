@@ -70,45 +70,55 @@ fn unavailable_unicorn_preserves_each_frontends_policy() {
 }
 
 #[test]
-fn gpu_timing_follows_the_driver_independently_of_cpu_and_console_speed() {
-    use pocket_library::gpu_profile::GpuCompatibilityProfile as Driver;
-    let mut config = LauncherConfig::default();
-    assert!(!config.pocketpc_gpu_timing);
+fn per_game_profiles_bind_cpu_gpu_and_native_resolution() {
+    use GpuCompatibilityProfile as Driver;
+    let config = LauncherConfig {
+        gles_internal_resolution: 4,
+        ..Default::default()
+    };
+    let mut game = game(GamePlatform::PocketPc);
+    for driver in Driver::ALL {
+        game.settings.gpu_compatibility_profile = driver;
+        for profile in PocketPcProfile::ALL {
+            game.settings.pocketpc_profile = profile;
+            let launch = NativeLaunch::new(&game, Path::new("."), &config, None);
+            let (expected, timing, resolution) = match profile {
+                PocketPcProfile::Unicorn => (Some(driver), None, 4),
+                PocketPcProfile::Axim => (Some(Driver::Intel2700g), Some(GpuTiming::Intel2700G), 1),
+                PocketPcProfile::XdaFlame => (
+                    Some(Driver::NvidiaGoforce5500),
+                    Some(GpuTiming::GoForce5500),
+                    1,
+                ),
+                _ => (None, None, 1),
+            };
+            assert_eq!(launch.driver(), expected);
+            assert_eq!(launch.gpu_timing(), timing);
+            assert_eq!(launch.internal_resolution(), resolution);
+        }
+    }
+}
+
+#[test]
+fn console_and_ce_ignore_saved_pocket_pc_profiles() {
     for platform in [
-        GamePlatform::PocketPc,
-        GamePlatform::WindowsCe,
         GamePlatform::Gizmondo,
         GamePlatform::GizmondoShell,
+        GamePlatform::WindowsCe,
     ] {
         let mut game = game(platform);
-        for (driver, expected) in [
-            (Driver::Intel2700g, Some(GpuTiming::Intel2700G)),
-            (Driver::NvidiaGoforce5500, Some(GpuTiming::GoForce5500)),
-            (Driver::Generic, None),
-            (Driver::Adreno200, None),
-        ] {
-            game.settings.gpu_compatibility_profile = driver;
-            for cpu in ["arm", "pxa270_520", "pxa270", "s3c2440"] {
-                config.pocketpc_processor = cpu.into();
-                for enabled in [false, true] {
-                    config.pocketpc_gpu_timing = enabled;
-                    config.gizmondo_real_speed = !enabled;
-                    let saved = serde_json::to_string(&config).unwrap();
-                    let config = serde_json::from_str(&saved).unwrap();
-                    let launch = NativeLaunch::new(&game, Path::new("."), &config, None);
-                    let effective = if matches!(
-                        platform,
-                        GamePlatform::Gizmondo | GamePlatform::GizmondoShell
-                    ) {
-                        config.gizmondo_real_speed.then_some(GpuTiming::GoForce4500)
-                    } else if enabled && platform == GamePlatform::PocketPc {
-                        expected
-                    } else {
-                        None
-                    };
-                    assert_eq!(gpu_timing(&game, &config, launch.gizmondo), effective);
-                }
-            }
+        game.settings.pocketpc_profile = PocketPcProfile::Axim;
+        for enabled in [false, true] {
+            let config = LauncherConfig {
+                gizmondo_real_speed: enabled,
+                gles_internal_resolution: 3,
+                ..Default::default()
+            };
+            let launch = NativeLaunch::new(&game, Path::new("."), &config, None);
+            let paced = enabled && platform != GamePlatform::WindowsCe;
+            assert_eq!(launch.profile, PocketPcProfile::Unicorn);
+            assert_eq!(launch.gpu_timing(), paced.then_some(GpuTiming::GoForce4500));
+            assert_eq!(launch.internal_resolution(), if paced { 1 } else { 3 });
         }
     }
 }

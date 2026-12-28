@@ -48,14 +48,12 @@ impl NativeLaunch<'_> {
     /// GLES2 entry points can coexist with a GLES1 client. Keep the renderer
     /// selection independent of the programmable pipeline.
     pub fn configure_graphics(&self, emu: &mut Emulator, capture_gles2: bool) {
-        let graphics = Graphics::resolve(
-            self.gizmondo,
-            self.game.settings.gpu_compatibility_profile,
-            || {
-                self.image
+        let graphics = Graphics::resolve(self.gizmondo, self.driver().unwrap_or_default(), || {
+            self.profile.allows_driver_choice()
+                && self
+                    .image
                     .is_some_and(pocket_library::uses_programmable_gles)
-            },
-        );
+        });
         let (programmable, goforce, intel) = match graphics {
             Graphics::Gizmondo => (false, false, false),
             Graphics::PocketPc {
@@ -88,7 +86,7 @@ impl NativeLaunch<'_> {
             settings.screen.resolve_image(self.image)
         };
         emu.set_screen_size(size.0, size.1);
-        if !self.gizmondo {
+        if !self.gizmondo && self.profile.has_3d() {
             emu.set_egl_surface_format(settings.egl_surface_format);
         }
         emu.set_pocketpc_gapi_columns(if self.gizmondo {

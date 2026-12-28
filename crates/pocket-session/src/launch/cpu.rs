@@ -100,24 +100,25 @@ mod tests {
     use super::*;
     use crate::launch::tests::game;
     use pocket_core::cpu::unicorn::ArmProfile;
-    use pocket_library::{GamePlatform, LauncherConfig};
+    use pocket_library::{gpu_profile::PocketPcProfile, GamePlatform, LauncherConfig};
     use std::path::Path;
 
     #[test]
     fn launcher_profiles_select_the_matching_arm_engine() {
-        let game = game(GamePlatform::PocketPc);
+        let mut game = game(GamePlatform::PocketPc);
         let mut config = LauncherConfig::default();
-        assert_eq!(config.pocketpc_processor, "arm");
-        for (id, expected) in [
-            ("arm", ArmProfile::PocketHleCpu),
-            ("sa1110", ArmProfile::Sa1110),
-            ("s3c2440", ArmProfile::S3c2440),
-            ("pxa255", ArmProfile::Pxa255),
-            ("pxa270", ArmProfile::Pxa270),
-            ("pxa270_520", ArmProfile::Pxa270At520),
-            ("unknown", ArmProfile::PocketHleCpu),
+        assert_eq!(game.settings.pocketpc_profile, PocketPcProfile::Unicorn);
+        for (profile, expected) in [
+            (PocketPcProfile::Unicorn, ArmProfile::PocketHleCpu),
+            (PocketPcProfile::Sa1110, ArmProfile::Sa1110),
+            (PocketPcProfile::S3c2440, ArmProfile::S3c2440),
+            (PocketPcProfile::Pxa255, ArmProfile::Pxa255),
+            (PocketPcProfile::Pxa270At624, ArmProfile::Pxa270),
+            (PocketPcProfile::Axim, ArmProfile::Pxa270),
+            (PocketPcProfile::Pxa270At520, ArmProfile::Pxa270At520),
+            (PocketPcProfile::XdaFlame, ArmProfile::Pxa270At520),
         ] {
-            config.pocketpc_processor = id.into();
+            game.settings.pocketpc_profile = profile;
             for vfp in [false, true] {
                 config.experimental_vfp = vfp;
                 let launch = NativeLaunch::new(&game, Path::new("."), &config, None);
@@ -133,13 +134,13 @@ mod tests {
     fn platform_speed_settings_are_independent_and_survive_config_reload() {
         let mut config = LauncherConfig::default();
         assert!(!config.gizmondo_real_speed);
-        config.pocketpc_processor = "pxa270".into();
         for enabled in [false, true] {
             config.gizmondo_real_speed = enabled;
             let saved = serde_json::to_string(&config).unwrap();
             let reloaded = serde_json::from_str(&saved).unwrap();
             let profile = |platform| {
-                let game = game(platform);
+                let mut game = game(platform);
+                game.settings.pocketpc_profile = PocketPcProfile::Axim;
                 arm_profile(&NativeLaunch::new(&game, Path::new("."), &reloaded, None))
             };
             let expected = if enabled {

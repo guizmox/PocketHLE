@@ -3988,12 +3988,8 @@ No game-name branch, registry/registration modification or codec implementation.
 
 #### Global PocketPC processor identity and IOCTL (2026-10-28)
 
-LauncherConfig.pocketpc_processor is a global string (default pxa270), never
-a GameSettings field. Desktop/Deck/Linux and Android global Emulator Settings
-PocketPC section expose pxa270,pxa255,sa1110,arm. Android keeps the shared key
-in originalJson and writes through the existing config pipeline. Both runners
-apply the selected profile after loading, before any PocketPC guest instruction;
-Gizmondo never enables it. Unknown config values log and use default PXA270.
+The original global processor setting was replaced by a
+[per-game profile](../OPTIONS.md#how-cpu-speed-profiles-work) defaulting to Unicorn ARM CPU.
 
 KernelIoControl IOCTL_PROCESSOR_INFORMATION=0x01010064 implements Microsoft's
 576-byte PROCESSOR_INFO layout: version WORD at0; UTF16 core[40] at2; core

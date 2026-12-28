@@ -18,8 +18,10 @@ On Desktop and Android, open **Emulator Options → Graphics**.
 
 ## PocketPC graphics compatibility options
 
-Choose **Graphics → GPU compatibility profile** and relaunch the game.
-This setting selects the guest GLES driver. D3DM and Gizmondo use their own settings.
+With **Unicorn ARM CPU**, choose **Graphics → GPU compatibility profile**
+and relaunch. The table describes guest GLES drivers. The host renderer stays
+independent. [Historical profiles](OPTIONS.md#how-cpu-speed-profiles-work)
+either select a fixed GLES 1.x driver or disable EGL, GLES and Direct3D Mobile.
 
 | Profile | Selection on import | Behavior |
 | --- | --- | --- |
@@ -33,10 +35,12 @@ ambiguous imports. Reimport preserves the saved profile.
 
 ### Experimental GLES 1.x timing
 
-- **PocketPC → Emulate original GPU speed** follows the game's Intel 2700G or NVIDIA GoForce 5500 driver independently of the CPU. These models use peak rates and remain uncalibrated.
+- **PocketPC** enables timing only with the PXA270 + GPU profiles. The 624 MHz Axim uses the Intel 2700G and the 520 MHz XDA Flame uses the GoForce 5500. Both estimates use peak rates pending device measurements. Choosing the same driver manually under Unicorn leaves timing off.
 - **Gizmondo → Gizmondo Real Hardware Speed Emulation** pairs the S3C2440 with GoForce 4500 timing. Three console runs of HARDWARE DIAG (driver 1.1.10.3200) measured about 323k triangles/s in large batches and 56.9 MPixel/s opaque or 29.3 MPixel/s blended.
 
-Each draw queues the slower of geometry and estimated fill. Disabling timing skips sampling. Finish, readback and swap wait for outstanding work.
+Each draw queues the slower of geometry and estimated fill. Disabling timing skips sampling.
+GLES finish, readback and swap wait for outstanding work. On paired PocketPC
+profiles, native Direct3D Mobile draws share the queue and `Present` waits for it.
 
 On the 4500, HARDWARE DIAG measurements give these estimates:
 
@@ -55,6 +59,7 @@ as many pixels. Oversized surfaces stay native.
 
 An active [CPU speed profile](OPTIONS.md#how-cpu-speed-profiles-work) forces
 **Native**, including on Gizmondo. The saved multiplier returns at full speed.
+Display shaders and 2D filters remain available.
 
 Scaling keeps game controls and touch coordinates unchanged. If performance
 drops, lower the multiplier or switch back to **Native**.
@@ -164,6 +169,10 @@ A failed managed GLES swap returns false and keeps the last published image.
 
 ### Renderer identity
 
+The two paired PocketPC profiles report **Intel 2700G** or **NVIDIA GoForce
+5500** through GLES `GL_RENDERER` and native Direct3D Mobile
+`GetAdapterIdentifier`. Other configurations use the values below.
+
 | Query | Reported value |
 | --- | --- |
 | GLES 1.x `GL_RENDERER` | Host renderer for the current EGL surface |
@@ -178,7 +187,8 @@ Host GL can also run on the CPU, for example through llvmpipe.
 Each context has separate state. Both APIs share vertex conversion, lighting,
 texture stages and rasterization. GLES 2.0 manages its own shaders and buffers.
 
-GLES 1.x reports Common or Common-Lite according to the calling library.
+The Axim reports GLES 1.0 Common-Lite and the XDA Flame reports GLES 1.1 Common.
+Other GLES 1.x configurations report Common or Common-Lite according to the calling library.
 With point or line smoothing enabled, both backends estimate pixel coverage
 on a 4×4 grid and scale alpha before the alpha test. Point sprites stay square.
 

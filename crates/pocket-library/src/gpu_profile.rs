@@ -39,6 +39,98 @@ impl GpuCompatibilityProfile {
     }
 }
 
+/// A single stored choice prevents mixing historical CPUs with unrelated GPUs.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PocketPcProfile {
+    #[default]
+    Unicorn,
+    Sa1110,
+    S3c2440,
+    Pxa255,
+    #[serde(rename = "pxa270_520")]
+    Pxa270At520,
+    #[serde(rename = "pxa270_520_goforce5500")]
+    XdaFlame,
+    #[serde(rename = "pxa270_624")]
+    Pxa270At624,
+    #[serde(rename = "pxa270_624_intel2700g")]
+    Axim,
+}
+
+impl PocketPcProfile {
+    pub const ALL: [Self; 8] = [
+        Self::Unicorn,
+        Self::Sa1110,
+        Self::S3c2440,
+        Self::Pxa255,
+        Self::Pxa270At520,
+        Self::XdaFlame,
+        Self::Pxa270At624,
+        Self::Axim,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unicorn => "Unicorn ARM CPU",
+            Self::Sa1110 => "StrongARM SA-1110 (206 MHz)",
+            Self::S3c2440 => "Samsung S3C2440 (400 MHz)",
+            Self::Pxa255 => "Intel PXA255 (400 MHz)",
+            Self::Pxa270At520 => "Intel PXA270 (520 MHz)",
+            Self::XdaFlame => "Intel PXA270 (520 MHz) + GoForce 5500 (O₂ XDA Flame)",
+            Self::Pxa270At624 => "Intel PXA270 (624 MHz)",
+            Self::Axim => "Intel PXA270 (624 MHz) + Intel 2700G (Dell Axim X50v/X51v)",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        if self.allows_driver_choice() {
+            "Unicorn runs at full speed. Other profiles approximate the original CPU speed at native resolution."
+        } else if self.has_3d() {
+            "Emulates the original CPU and GPU speeds at native resolution and selects the matching graphics driver."
+        } else {
+            "Emulates the original CPU speed at native resolution. OpenGL ES and Direct3D Mobile are unavailable."
+        }
+    }
+
+    pub fn allows_driver_choice(self) -> bool {
+        self == Self::Unicorn
+    }
+
+    pub fn has_3d(self) -> bool {
+        self.driver(GpuCompatibilityProfile::Generic).is_some()
+    }
+
+    /// The saved manual choice survives switching to a fixed device and back.
+    pub fn driver(self, manual: GpuCompatibilityProfile) -> Option<GpuCompatibilityProfile> {
+        match self {
+            Self::Unicorn => Some(manual),
+            Self::XdaFlame => Some(GpuCompatibilityProfile::NvidiaGoforce5500),
+            Self::Axim => Some(GpuCompatibilityProfile::Intel2700g),
+            Self::Sa1110 | Self::S3c2440 | Self::Pxa255 | Self::Pxa270At520 | Self::Pxa270At624 => {
+                None
+            }
+        }
+    }
+}
+
+impl crate::GameEntry {
+    fn supports_arm_profile(&self, root: &std::path::Path) -> bool {
+        !self.is_windows_ce()
+            && !crate::is_gizmondo_game(self, root)
+            && crate::analysis::native_arm_cached(&self.launch_path(root)) != Some(false)
+    }
+
+    pub fn effective_pocketpc_profile(&self, root: &std::path::Path) -> PocketPcProfile {
+        let saved = self.settings.pocketpc_profile;
+        if saved == PocketPcProfile::Unicorn || self.supports_arm_profile(root) {
+            saved
+        } else {
+            PocketPcProfile::Unicorn
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ImportAdvice {
     pub may_run_fast: bool,
@@ -67,7 +159,11 @@ impl ImportAdvice {
     pub fn message(self) -> String {
         let mut paragraphs = vec!["Choose the size the game expects. If the picture is cut off, try another resolution. For a sideways image, use the rotation button during play. The game remembers the angle."];
         if self.choose_gpu_profile {
-            paragraphs.push("This executable uses OpenGL ES. Keep the current GPU compatibility profile if you are unsure which one the game needs.");
+            paragraphs.push(if self.display.supports_arm_profile {
+                "This game uses OpenGL ES. Choose a device with a GPU or use Unicorn ARM CPU to select the GPU compatibility profile manually."
+            } else {
+                "This game uses OpenGL ES. Keep the proposed GPU compatibility profile if unsure."
+            });
         }
         if self.may_run_fast {
             paragraphs.push("This game may run too fast at higher frame rates. If that happens, try setting an FPS limit in the game settings.");
@@ -79,6 +175,7 @@ impl ImportAdvice {
 /// Screen choices for the compatibility dialog and per-game graphics settings.
 #[derive(Debug, Clone, Copy)]
 pub struct DisplayChoices {
+    pub supports_arm_profile: bool,
     pub graphics: crate::analysis::GraphicsOptions,
     automatic_size: (u32, u32),
 }
@@ -86,6 +183,7 @@ pub struct DisplayChoices {
 impl DisplayChoices {
     pub fn for_game(game: &crate::GameEntry, root: &std::path::Path) -> Self {
         Self {
+            supports_arm_profile: game.supports_arm_profile(root),
             graphics: crate::analysis::graphics_options(&game.launch_path(root)),
             automatic_size: crate::analysis::default_screen_size_cached(&game.launch_path(root)),
         }
@@ -123,6 +221,98 @@ impl DisplayChoices {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn processor_profiles_are_per_game_and_keep_the_manual_driver() {
+        let config = crate::LauncherConfig::default();
+        let defaults: crate::GameSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.pocketpc_profile, PocketPcProfile::Unicorn);
+        assert_eq!(PocketPcProfile::ALL[0], defaults.pocketpc_profile);
+        let mut settings = defaults.clone();
+        let mut ids = std::collections::BTreeSet::new();
+        for profile in PocketPcProfile::ALL {
+            settings.pocketpc_profile = profile;
+            assert_eq!(
+                settings.has_custom_settings(&config),
+                profile != PocketPcProfile::Unicorn
+            );
+            let mut selected = settings.clone();
+            selected.gpu_compatibility_profile = GpuCompatibilityProfile::Adreno200;
+            let json = serde_json::to_value(&selected).unwrap();
+            assert!(ids.insert(json["pocketpc_profile"].as_str().unwrap().to_owned()));
+            let saved: crate::GameSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(saved, selected);
+            assert_eq!(
+                saved.pocketpc_profile.allows_driver_choice(),
+                profile == PocketPcProfile::Unicorn
+            );
+        }
+    }
+
+    #[test]
+    fn changing_the_executable_rechecks_processor_support_without_resetting_it() {
+        use pocket_pe::machine::{ARM, MIPS_R4000, THUMB};
+        let root = tempfile::tempdir().unwrap();
+        let mut game: crate::GameEntry = serde_json::from_value(serde_json::json!({
+            "id": "test", "display_name": "Test", "executable": "extracted/arm.exe",
+            "source_cab": "test.cab", "platform": "pocket_pc"
+        }))
+        .unwrap();
+        game.settings.pocketpc_profile = PocketPcProfile::Axim;
+        for (name, machine, managed, supported) in [
+            ("arm.exe", ARM, false, true),
+            ("mips.exe", MIPS_R4000, false, false),
+            ("managed.exe", ARM, true, false),
+            ("thumb.exe", THUMB, false, true),
+        ] {
+            game.executable = std::path::Path::new("extracted").join(name);
+            let path = game.executable_path(root.path());
+            crate::tests::write_pe_importing(&path, &["coredll.dll"]);
+            let mut pe = std::fs::read(&path).unwrap();
+            pe[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+            if managed {
+                // Extend .idata with a CLR header and an empty metadata root.
+                let optional = 0x80 + 24;
+                let section = optional + 0xe0;
+                let dir = optional + 208;
+                pe[section + 8..section + 12].copy_from_slice(&160u32.to_le_bytes());
+                pe[section + 16..section + 20].copy_from_slice(&160u32.to_le_bytes());
+                pe[dir..dir + 4].copy_from_slice(&0x1040u32.to_le_bytes());
+                pe[dir + 4..dir + 8].copy_from_slice(&72u32.to_le_bytes());
+                pe.resize(0x2a0, 0);
+                pe[0x240..0x244].copy_from_slice(&72u32.to_le_bytes());
+                pe[0x248..0x24c].copy_from_slice(&0x1088u32.to_le_bytes());
+                pe[0x24c..0x250].copy_from_slice(&24u32.to_le_bytes());
+                pe[0x288..0x28c].copy_from_slice(b"BSJB");
+            }
+            std::fs::write(&path, pe).unwrap();
+            let image = pocket_pe::load_file(&path).unwrap();
+            assert_eq!(image.is_native_arm(), supported, "{name}");
+            let advice = ImportAdvice::for_game(&game, root.path()).unwrap();
+            assert_eq!(advice.display.supports_arm_profile, supported, "{name}");
+            let expected = if supported {
+                PocketPcProfile::Axim
+            } else {
+                PocketPcProfile::Unicorn
+            };
+            assert_eq!(game.effective_pocketpc_profile(root.path()), expected);
+        }
+    }
+
+    #[test]
+    fn import_advice_does_not_offer_an_unavailable_processor() {
+        let advice = ImportAdvice {
+            may_run_fast: false,
+            choose_gpu_profile: true,
+            display: DisplayChoices {
+                supports_arm_profile: false,
+                graphics: Default::default(),
+                automatic_size: (240, 320),
+            },
+        };
+        assert!(!advice.message().contains("Unicorn"));
+        assert!(advice.message().contains("GPU compatibility profile"));
+    }
+
     #[test]
     fn profiles_round_trip_and_keep_vendor_behaviors_exclusive() {
         let default: crate::GameSettings = serde_json::from_str("{}").unwrap();
@@ -165,6 +355,9 @@ mod tests {
         )
         .unwrap();
         let json = serde_json::to_value(config).unwrap();
+        assert!(json.get("pocketpc_processor").is_none());
+        assert!(json.get("pocketpc_profile").is_none());
+        assert!(json.get("pocketpc_gpu_timing").is_none());
         assert!(json.get("pocketpc_intel2700g_depth_bias").is_none());
         assert!(json.get("pocketpc_nv_combiners").is_none());
         let ids = ["generic", "nvidia_goforce5500", "intel2700g", "adreno200"];
@@ -176,6 +369,7 @@ mod tests {
     #[test]
     fn orientation_uses_detected_size_and_keeps_explicit_modes() {
         let advice = DisplayChoices {
+            supports_arm_profile: true,
             graphics: Default::default(),
             automatic_size: (480, 640),
         };
@@ -208,6 +402,7 @@ mod tests {
                     may_run_fast,
                     choose_gpu_profile: uses_opengl_es,
                     display: DisplayChoices {
+                        supports_arm_profile: true,
                         graphics: Default::default(),
                         automatic_size: (240, 320),
                     },

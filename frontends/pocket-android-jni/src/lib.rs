@@ -788,6 +788,45 @@ fn screen_choices(display: pocket_library::gpu_profile::DisplayChoices) -> Vec<s
         .collect()
 }
 
+fn processor_profiles(supported: bool) -> Vec<serde_json::Value> {
+    if !supported {
+        return Vec::new();
+    }
+    pocket_library::gpu_profile::PocketPcProfile::ALL
+        .into_iter()
+        .map(|profile| {
+            serde_json::json!({
+                "id": profile,
+                "label": profile.label(),
+                "description": profile.description(),
+                "allows_driver_choice": profile.allows_driver_choice(),
+                "has_3d": profile.has_3d(),
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn processor_choices_hide_unsupported_titles_and_keep_unicorn_first() {
+    use pocket_library::gpu_profile::PocketPcProfile;
+
+    assert!(processor_profiles(false).is_empty());
+    let choices = processor_profiles(true);
+    assert_eq!(choices.len(), PocketPcProfile::ALL.len());
+    assert_eq!(choices[0]["id"], "unicorn");
+    assert_eq!(choices[0]["allows_driver_choice"], true);
+    for (choice, profile) in choices.iter().zip(PocketPcProfile::ALL) {
+        assert_eq!(choice["id"], serde_json::to_value(profile).unwrap());
+        assert_eq!(choice["label"], profile.label());
+        assert_eq!(choice["description"], profile.description());
+        assert_eq!(choice["has_3d"], profile.has_3d());
+        assert_eq!(
+            choice["allows_driver_choice"],
+            profile.allows_driver_choice()
+        );
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_pockethle_app_NativeBridge_displayChoices<'local>(
     mut env: JNIEnv<'local>,
@@ -802,6 +841,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_displayChoices<'local
         let game = library.get(&id).context("unknown game")?;
         let display = pocket_library::gpu_profile::DisplayChoices::for_game(game, &root);
         Ok(serde_json::json!({
+            "processor_profiles": processor_profiles(display.supports_arm_profile),
             "screens": screen_choices(display),
             "graphics": display.graphics,
             "ce_versions": pocket_library::windows_ce::PocketPcVersion::ALL.map(|version|
@@ -838,6 +878,8 @@ fn launch_options_json(
         "id": game.id,
         "display_name": game.display_name,
         "message": advice.message(),
+        "processor_profiles": processor_profiles(advice.display.supports_arm_profile),
+        "pocketpc_profile": game.settings.pocketpc_profile,
         "screens": screen_choices(advice.display),
         "current_screen": game.settings.screen,
         "profiles": profiles,
@@ -903,6 +945,9 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_readGameSettings<'loc
             .ok_or_else(|| anyhow::anyhow!("unknown game"))?;
         let mut settings = serde_json::to_value(&entry.settings)?;
         settings["is_windows_ce"] = entry.is_windows_ce().into();
+        let profile = entry.effective_pocketpc_profile(&root);
+        settings["effective_gpu_driver"] =
+            serde_json::to_value(profile.driver(entry.settings.gpu_compatibility_profile))?;
         settings["support_libraries"] = pocket_library::analysis::support_libraries(entry).into();
         settings["presentation_rotation_degrees"] = entry
             .settings

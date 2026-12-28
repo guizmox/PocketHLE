@@ -1038,7 +1038,10 @@ pub struct GameSettings {
         deserialize_with = "deserialize_egl_surface_format"
     )]
     pub egl_surface_format: EglSurfaceFormat,
-    /// PocketPC-only vendor compatibility, independent of the host renderer.
+    /// Device selected for this native Pocket PC game.
+    #[serde(default)]
+    pub pocketpc_profile: gpu_profile::PocketPcProfile,
+    /// Manual driver retained while a historical profile is active.
     #[serde(default)]
     pub gpu_compatibility_profile: gpu_profile::GpuCompatibilityProfile,
     #[serde(default)]
@@ -1288,6 +1291,7 @@ impl Default for GameSettings {
             pocketpc_platform_type: String::new(),
             pocketpc_gapi_columns: false,
             egl_surface_format: EglSurfaceFormat::Auto,
+            pocketpc_profile: Default::default(),
             gpu_compatibility_profile: Default::default(),
             import_executable_selected: false,
             cpu_backend: CpuBackendPref::default(),
@@ -1563,10 +1567,6 @@ pub struct LauncherConfig {
     #[serde(default = "default_desktop_vsync")]
     pub desktop_vsync: bool,
 
-    #[serde(default = "default_pocketpc_processor")]
-    pub pocketpc_processor: String,
-    #[serde(default)]
-    pub pocketpc_gpu_timing: bool,
     #[serde(default)]
     pub gizmondo_real_speed: bool,
     #[serde(default)]
@@ -1909,10 +1909,6 @@ impl LauncherConfig {
     }
 }
 
-fn default_pocketpc_processor() -> String {
-    "arm".into()
-}
-
 fn default_desktop_vsync() -> bool {
     true
 }
@@ -1923,8 +1919,6 @@ impl Default for LauncherConfig {
             experimental_vfp: false,
             frame_rate_limit: FrameRateLimit::Fps60,
             desktop_vsync: true,
-            pocketpc_processor: default_pocketpc_processor(),
-            pocketpc_gpu_timing: false,
             gizmondo_real_speed: false,
             pocketpc_tilt_input: TiltInput::default(),
             recording_quality: default_recording_quality(),

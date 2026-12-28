@@ -133,6 +133,35 @@ mod tests {
         image
     }
     #[test]
+    fn guest_3d_rejects_unavailable_static_imports_by_module() {
+        use crate::Guest3d;
+        for (dll, fixed_function) in [
+            ("libgles_cm.dll", true),
+            ("libgles_cl.dll", true),
+            (r"\Windows\LibEGL", true),
+            ("libGLESv2.dll", false),
+            ("D3DM", true),
+        ] {
+            let mut pe = image(dll, 1);
+            for binding in [
+                ImportBinding::Ordinal(1),
+                ImportBinding::Name("entry".into()),
+            ] {
+                pe.imports[0].binding = binding;
+                assert!(Guest3d::Full.check_imports(&pe).is_ok());
+                assert_eq!(
+                    Guest3d::FixedFunction.check_imports(&pe).is_ok(),
+                    fixed_function
+                );
+                assert!(Guest3d::Disabled.check_imports(&pe).is_err());
+            }
+        }
+        for dll in ["gx.dll", "ddraw.dll", "coredll.dll"] {
+            assert!(Guest3d::Disabled.check_imports(&image(dll, 1)).is_ok());
+        }
+    }
+
+    #[test]
     fn local_cm_and_cl_use_export_names_without_running_driver() {
         for dll in ["libGLES_CM.dll", "libGLES_CL.dll"] {
             let dir = tempfile::tempdir().unwrap();

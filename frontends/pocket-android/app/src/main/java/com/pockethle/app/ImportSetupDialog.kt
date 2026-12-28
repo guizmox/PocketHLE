@@ -109,7 +109,7 @@ internal class ImportSetupDialog(
                 text("Sharper graphics", true)
                 checkbox("Enable supersampling (2x to start)", supersampling) { supersampling = it }
                 text("Renders 3D games at a higher internal resolution for a cleaner image. Requires GPU rendering and more GPU power; it adds no detail to 2D artwork.")
-                text("This is the global OpenGL ES setting and also affects PocketPC GPU games. An existing higher scale is kept. Per-game renderer overrides still apply.")
+                text("This global setting also affects PocketPC games. Historical profiles always use native resolution. An existing higher scale is kept.")
             }
             gizmondo && step == 1 -> {
                 text("Hardware connections", true)

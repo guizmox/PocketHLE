@@ -142,7 +142,10 @@ class ShadersActivity : HostKeyActivity() {
                     val names = available.getOrDefault(emptyList())
                     val settings = runCatching { readSettings() }.getOrNull()
                     bindChoice("display_shader", names.filterNot(ExternalShader::isPack), settings)
-                    bindChoice("graphics_pack", names.filter(ExternalShader::isPack), settings)
+                    val supportsPacks = settings?.isNull("effective_gpu_driver") == false
+                    requireNotNull(findPreference<ListPreference>("graphics_pack")).isVisible = supportsPacks
+                    requireNotNull(findPreference<Preference>("export_complete")).isVisible = supportsPacks
+                    if (supportsPacks) bindChoice("graphics_pack", names.filter(ExternalShader::isPack), settings)
                     updateTuner(settings?.optString("display_shader").orEmpty())
                     updateExport()
                 }

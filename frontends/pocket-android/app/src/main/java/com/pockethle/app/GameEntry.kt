@@ -117,6 +117,7 @@ data class GameSettings(
     val displayShader: String = "",
     val graphicsPack: String = "",
     val shaderParameters: Map<String, Float> = emptyMap(),
+    val pocketpcProfile: String = "unicorn",
     val gpuCompatibilityProfile: String = "generic",
     val windowsCe: String? = null,
     val directKeyboardInput: Boolean? = null,
@@ -147,11 +148,13 @@ data class GameSettings(
 
     fun toJson(): JSONObject = JSONObject(originalJson).apply {
         remove("is_windows_ce")
+        remove("effective_gpu_driver")
         remove("optimizations")
         remove("anisotropic_filtering")
         optJSONObject("stylus_stick")?.apply { remove("enabled");remove("controller") }
         put("frame_rate_limit", frameRateLimit ?: JSONObject.NULL)
         remove("gpu_renderer")
+        put("pocketpc_profile", pocketpcProfile)
         put("gpu_compatibility_profile", gpuCompatibilityProfile)
         put("windows_ce", windowsCe ?: JSONObject.NULL)
         put("direct_keyboard_input", directKeyboardInput)
@@ -262,6 +265,7 @@ data class GameSettings(
             directKeyboardInput = if (obj.isNull("direct_keyboard_input")) null else obj.getBoolean("direct_keyboard_input"),
             imageEntry = if (obj.isNull("is_windows_ce")) null else obj.getBoolean("is_windows_ce"),
             windowsCe = if (obj.isNull("windows_ce")) null else obj.optString("windows_ce").ifEmpty { null },
+            pocketpcProfile = obj.optString("pocketpc_profile", "unicorn"),
             gpuCompatibilityProfile = when (val profile = obj.optString("gpu_compatibility_profile", "generic")) {
                 "generic", "nvidia_goforce5500", "intel2700g", "adreno200" -> profile
                 "qualcomm_snapdragon" -> "adreno200"
@@ -311,8 +315,6 @@ data class LauncherConfig(
     val pocketpcTouchLayout: String = "classic",
     val pocketpcTiltInput: TiltInput = TiltInput.ACCELEROMETER,
     val gizmondoControlsSize: String = "normal",
-    val pocketpcProcessor: String = "arm",
-    val pocketpcGpuTiming: Boolean = false,
     val gizmondoRealSpeed: Boolean = false,
     val gizmondoMaximizeScreen: Boolean = false,
     /**
@@ -390,8 +392,6 @@ data class LauncherConfig(
         put("android_pocketpc_touch_layout", pocketpcTouchLayout)
         put("pocketpc_tilt_input", pocketpcTiltInput.id)
         put("android_gizmondo_controls_size", gizmondoControlsSize)
-        put("pocketpc_processor", pocketpcProcessor)
-        put("pocketpc_gpu_timing", pocketpcGpuTiming)
         put("gizmondo_real_speed", gizmondoRealSpeed)
         put("android_gizmondo_maximize_screen", gizmondoMaximizeScreen)
         if (keybindingsJson != null) {
@@ -444,8 +444,6 @@ data class LauncherConfig(
             colorsServerUrl = obj.optString("colors_server_url", "").ifBlank { "https://vps-50cdd0fc.vps.ovh.ca" },
             colorsTerminalId = obj.optString("colors_terminal_id", ""),
             colorsLanguage = obj.optString("colors_language", "english").takeIf { it in listOf("english", "french", "german", "italian", "spanish") } ?: "english",
-            pocketpcProcessor = obj.optString("pocketpc_processor", "arm"),
-            pocketpcGpuTiming = obj.optBoolean("pocketpc_gpu_timing", false),
             gizmondoRealSpeed = obj.optBoolean("gizmondo_real_speed", false),
             gizmondoMaximizeScreen = obj.optBoolean("android_gizmondo_maximize_screen", false),
             gizmondoControlsSize = obj.optString("android_gizmondo_controls_size", "normal").takeIf { it == "normal" || it == "big" } ?: "normal",

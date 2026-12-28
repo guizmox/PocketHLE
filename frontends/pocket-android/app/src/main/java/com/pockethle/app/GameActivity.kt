@@ -589,9 +589,14 @@ class GameActivity : AppCompatActivity() {
         content.addView(controllerFullscreenHost)
         gameControls = findViewById(R.id.game_controls)
         gameControls.alpha = controlsOpacity
+        var shareOpenGlContext = config.gpuRenderer
         val launchSettings = runCatching {
             val settings = JSONObject(NativeBridge.readGameSettings(gameRoot, gameId))
             rotationDegrees = settings.optInt("presentation_rotation_degrees", 0)
+            if (!gizmondoGame) {
+                shareOpenGlContext = !settings.isNull("effective_gpu_driver") &&
+                    (config.gpuRenderer || settings.optString("effective_gpu_driver") == "adreno200")
+            }
             GameSettings.fromJson(settings)
         }.getOrDefault(GameSettings.default())
         supportsActSync = intent.getBooleanExtra(EXTRA_SUPPORTS_ACT_SYNC, false)
@@ -630,8 +635,6 @@ class GameActivity : AppCompatActivity() {
                 presentationStart?.let { (root,id) -> presentationStart=null; startSession(root,id) }
             }
         }
-        val shareOpenGlContext = config.gpuRenderer ||
-            (!gizmondoGame && launchSettings.gpuCompatibilityProfile == "adreno200")
         sharedEglFactory = SharedEglContextFactory(presentationHandle, glRenderer, shareOpenGlContext)
         glRenderer.sharedContextAvailable = { sharedEglFactory.isShared() }
         findViewById<View>(R.id.btn_fullscreen).setOnClickListener { setControllerFullscreen(true) }

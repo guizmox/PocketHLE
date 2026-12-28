@@ -580,7 +580,12 @@ pub(crate) mod tests {
     use sha2::{Digest, Sha256};
 
     pub(crate) fn fixture(initial_value: u32) -> Emulator {
+        fixture_with_setup(initial_value, |_| {})
+    }
+
+    fn fixture_with_setup(initial_value: u32, configure: impl FnOnce(&mut Emulator)) -> Emulator {
         let mut emulator = Emulator::with_unicorn_cpu().unwrap();
+        configure(&mut emulator);
         let mut code = [0xe3a00000u32 | initial_value, 0xe2800002, 0xe12fff1e]
             .into_iter()
             .flat_map(u32::to_le_bytes)
@@ -1290,6 +1295,71 @@ pub(crate) mod tests {
             panic!("unexpected callback")
         };
         value
+    }
+
+    #[test]
+    fn guest_3d_modules_follow_the_hardware_profile() {
+        use pocket_kernel::{D3DM_COM_HANDLE, DDRAW_MODULE_HANDLE, GLES2_MODULE_HANDLE};
+        for (setup, fixed, programmable) in [
+            (
+                Emulator::disable_guest_3d as fn(&mut Emulator),
+                false,
+                false,
+            ),
+            (Emulator::disable_guest_gles2, true, false),
+            (|_: &mut Emulator| {}, true, true),
+        ] {
+            let mut e = fixture_with_setup(3, setup);
+            let exports = &e.process.as_ref().unwrap().state.dynamic_exports;
+            assert_eq!(exports.contains_key(&D3DM_COM_HANDLE), fixed);
+            assert!(exports.contains_key(&DDRAW_MODULE_HANDLE));
+            let addr = 0x60000000;
+            e.cpu
+                .map_region(addr, 4096, pocket_cpu::Prot::READ | pocket_cpu::Prot::WRITE)
+                .unwrap();
+            for (dll, handle) in pocket_kernel::GUEST_3D_MODULES {
+                let allowed = if handle == GLES2_MODULE_HANDLE {
+                    programmable
+                } else {
+                    fixed
+                };
+                let request = format!(r"\Windows\{}", dll.trim_end_matches(".dll").to_uppercase());
+                let name: Vec<_> = request
+                    .encode_utf16()
+                    .chain([0])
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                e.cpu.write_mem(addr, &name).unwrap();
+                for api in ["GetModuleHandleW", "LoadLibraryW"] {
+                    let result = invoke(&mut e, "coredll.dll", api, &[addr]);
+                    assert_eq!(result, if allowed { handle } else { 0 }, "{api} {dll}");
+                    if !allowed {
+                        assert_eq!(e.process.as_ref().unwrap().state.last_error(), 126);
+                    }
+                }
+                if !allowed {
+                    assert_eq!(
+                        invoke(&mut e, "coredll.dll", "GetProcAddressW", &[handle, 1]),
+                        0
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn guest_3d_snapshot_cannot_reintroduce_unavailable_thunks() {
+        let mut source = fixture(3);
+        let point = ResumePoint {
+            main_entry: 0x11000,
+            pc: 0x11000,
+        };
+        let saved =
+            SessionSnapshot::capture(source.cpu.as_mut(), source.process.as_mut().unwrap(), point)
+                .unwrap();
+        let mut destination = fixture_with_setup(3, Emulator::disable_guest_gles2);
+        let error = destination.restore_snapshot(saved).err().unwrap();
+        assert!(error.to_string().contains("libglesv2.dll"), "{error}");
     }
 
     #[test]

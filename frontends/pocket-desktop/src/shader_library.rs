@@ -355,6 +355,8 @@ impl Tuner {
 
 pub struct Draft {
     goforce: bool,
+    pub supports_packs: bool,
+    offers_gles2: bool,
     pub id: String,
     pub shader: String,
     pub pack: String,
@@ -362,9 +364,26 @@ pub struct Draft {
 }
 
 impl Draft {
-    pub fn new(game: &pocket_library::GameEntry, root: &Path) -> Self {
+    pub fn open(game: &pocket_library::GameEntry, root: &Path, previous: Option<Self>) -> Self {
+        let profile = game.effective_pocketpc_profile(root);
+        let goforce = pocket_session::graphics_pack::goforce_5500(root, game);
+        let supports_packs = profile.has_3d();
+        let offers_gles2 = !goforce
+            && profile.allows_driver_choice()
+            && !pocket_library::is_gizmondo_game(game, root);
+        // Keep edits across a preview but refresh capabilities after settings changes.
+        if let Some(draft) = previous.filter(|draft| draft.id == game.id) {
+            return Self {
+                goforce,
+                supports_packs,
+                offers_gles2,
+                ..draft
+            };
+        }
         Self {
-            goforce: pocket_session::graphics_pack::goforce_5500(root, game),
+            goforce,
+            supports_packs,
+            offers_gles2,
             id: game.id.clone(),
             shader: game.settings.display_shader.clone(),
             pack: game.settings.graphics_pack.clone(),
@@ -409,6 +428,9 @@ impl ShaderLibrary {
         root: &Path,
         draft: &mut Draft,
     ) -> bool {
+        if !draft.supports_packs {
+            return false;
+        }
         match self.inspector.show(ui, input, root, draft) {
             Some(material_inspector::Action::Created(file)) => {
                 self.refresh(root);
@@ -482,6 +504,10 @@ impl ShaderLibrary {
             ("Display shader", &mut draft.shader, false),
             ("Graphics pack", &mut draft.pack, true),
         ] {
+            if pack && !draft.supports_packs {
+                ui.weak("Graphics packs require a processor profile with 3D support.");
+                continue;
+            }
             let before = selection.clone();
             let available = |name: &String| {
                 if pack {
@@ -532,7 +558,9 @@ impl ShaderLibrary {
                 self.preset_actions(ui, root, selection, &draft.values, live);
             }
         }
-        ui.weak("Restart the game after changing the graphics pack.");
+        if draft.supports_packs {
+            ui.weak("Restart the game after changing the graphics pack.");
+        }
     }
 
     fn preset_actions(
@@ -698,12 +726,64 @@ mod tests {
     }
 
     #[test]
+    fn processor_restrictions_preserve_display_shaders_and_dormant_pack_selection() {
+        use pocket_library::{gpu_profile::PocketPcProfile, GamePlatform};
+        let mut game: pocket_library::GameEntry = serde_json::from_value(serde_json::json!({
+            "id": "game", "display_name": "Test", "executable": "extracted/probe.exe",
+            "source_cab": "probe.cab", "platform": "pocket_pc"
+        }))
+        .unwrap();
+        game.settings.graphics_pack = "Saved.phgfx".into();
+        let mut previous = None;
+        for profile in PocketPcProfile::ALL {
+            game.settings.pocketpc_profile = profile;
+            let mut library = ShaderLibrary::default();
+            // The installed pack is listed only when the game has 3D support.
+            if profile.has_3d() {
+                let name = &game.settings.graphics_pack;
+                library.names.push(name.clone());
+                library.targets.insert(name.clone(), game.id.clone());
+            }
+            let mut draft = Draft::open(&game, Path::new(""), previous);
+            let output = controller_frame(
+                &egui::Context::default(),
+                &mut controller_ui::Navigation::default(),
+                "",
+                |ui| {
+                    library.choose(ui, "game", Path::new(""), &mut draft, false);
+                    library.inspect(ui, None, Path::new(""), &mut draft);
+                },
+            );
+            let visible = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+            };
+            assert!(visible("Display shader"));
+            assert_eq!(visible("Graphics pack"), profile.has_3d());
+            assert_eq!(
+                visible("Capture GLES 2.0 textures on next launch"),
+                profile.allows_driver_choice()
+            );
+            assert_eq!(draft.pack, "Saved.phgfx");
+            previous = Some(draft);
+        }
+        game.platform = Some(GamePlatform::Gizmondo);
+        let console = Draft::open(&game, Path::new(""), previous);
+        assert!(console.supports_packs);
+        assert!(!console.offers_gles2);
+    }
+
+    #[test]
     fn shader_list_scrolls_to_focused_row_before_confirming() {
         let ctx = egui::Context::default();
         let mut nav = controller_ui::Navigation::default();
         let mut library = ShaderLibrary::default();
         let mut draft = Draft {
             goforce: false,
+            supports_packs: true,
+            offers_gles2: true,
             id: "game".into(),
             shader: String::new(),
             pack: String::new(),

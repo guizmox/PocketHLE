@@ -94,29 +94,34 @@ class FrontendParity(unittest.TestCase):
     def test_emulator_options(self):
         android = read(APP / "SettingsActivity.kt")
         for label in (
-            "Global device profile (all PocketPC games)", "Processor profile",
             "Tilt input (accelerometer)", "GPU rendering", "Frame rate limit",
             "Show FPS on game screen", "Show IPS on game screen", "Show CPU/GPU/RAM usage",
         ):
             self.assertIn(label, android)
             self.assertIn(label, self.desktop)
-        profiles = [
-            ("arm", "Unicorn ARM CPU"),
-            ("sa1110", "StrongARM SA-1110 (206 MHz)"),
-            ("s3c2440", "Samsung S3C2440 (400 MHz)"),
-            ("pxa255", "Intel PXA255 (400 MHz)"),
-            ("pxa270_520", "Intel PXA270 (520 MHz, XDA Flame)"),
-            ("pxa270", "Intel PXA270 (624 MHz)"),
-        ]
-        for key, label in profiles:
-            self.assertIn(f'"{key}" to "{label}"', android)
-            self.assertIn(f'("{key}", "{label}")', self.desktop)
         for source in (android, self.desktop):
             self.assertIn("Gizmondo Real Hardware Speed Emulation", source)
             self.assertIn("gizmondo_real_speed", source)
             self.assertIn("400 MHz S3C2440 CPU and GoForce 4500 GPU", source)
-            self.assertIn("pocketpc_gpu_timing", source)
-            self.assertIn("Emulate original GPU speed", source)
+            self.assertNotIn("pocketpc_gpu_timing", source)
+            self.assertNotIn("pocketpc_processor", source)
+
+    def test_per_game_processor_choices(self):
+        jni = read(ROOT / "frontends/pocket-android-jni/src/lib.rs")
+        self.assertIn("PocketPcProfile::ALL", jni)
+        self.assertIn("PocketPcProfile::ALL", self.desktop)
+        self.assertIn('optJSONArray("processor_profiles")', self.game)
+        self.assertIn("&mut draft.pocketpc_profile", self.desktop)
+        root = ET.parse(ANDROID / "res/xml/preferences_game.xml").getroot()
+        self.assertEqual(root[0].get("{http://schemas.android.com/apk/res/android}key"),
+                         "pocketpc_profile")
+        activity = read(APP / "MainActivity.kt")
+        self.assertIn('options("processor_profiles")', activity)
+        self.assertLess(activity.index('label("Processor profile")'),
+                        activity.index('label("Orientation")'))
+        prompt = read(ROOT / "frontends/pocket-desktop/src/app/import_prompts.rs")
+        self.assertLess(prompt.index("settings_view::processor_profile("),
+                        prompt.index("advice.choose_gpu_profile"))
 
     def test_device_and_graphics(self):
         jni = read(ROOT / "frontends/pocket-android-jni/src/lib.rs")

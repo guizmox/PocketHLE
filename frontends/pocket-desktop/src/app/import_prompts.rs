@@ -1,5 +1,14 @@
 //! Import setup, compatibility and naming prompts.
 use super::*;
+
+#[derive(Clone)]
+struct CompatibilityDraft {
+    processor: PocketPcProfile,
+    screen: ScreenPref,
+    driver: GpuCompatibilityProfile,
+    error: Option<String>,
+}
+
 impl PocketLauncher {
     pub(super) fn queue_executable_compatibility(&mut self, id: &str) -> bool {
         if let Some(advice) = self.library.get(id).and_then(|game| {
@@ -28,19 +37,15 @@ impl PocketLauncher {
         let id = id.clone();
         let advice = *advice;
         let name = game.display_name.clone();
-        type Draft = (
-            ScreenPref,
-            pocket_library::gpu_profile::GpuCompatibilityProfile,
-            Option<String>,
-        );
         let draft_id = egui::Id::new(("pocketpc_compatibility", &id));
-        let (mut screen, mut profile, mut error) = ctx
-            .data(|data| data.get_temp::<Draft>(draft_id))
-            .unwrap_or((
-                game.settings.screen,
-                game.settings.gpu_compatibility_profile,
-                None,
-            ));
+        let mut draft = ctx
+            .data(|data| data.get_temp::<CompatibilityDraft>(draft_id))
+            .unwrap_or(CompatibilityDraft {
+                processor: game.settings.pocketpc_profile,
+                screen: game.settings.screen,
+                driver: game.settings.gpu_compatibility_profile,
+                error: None,
+            });
         let mut open_settings = false;
         let mut dismiss = false;
         egui::CentralPanel::default().show(ctx, |_| {});
@@ -53,31 +58,23 @@ impl PocketLauncher {
                 crate::controller_ui::page_scope(ui, "pocketpc_launch_options", |ui| {
                     ui.set_max_width(480.0);
                     ui.strong(name);
+                    let profile = settings_view::processor_profile(
+                        ui,
+                        Some(advice.display),
+                        &mut draft.processor,
+                    );
                     ui.label(advice.message());
                     egui::Grid::new("compatibility_display")
                         .num_columns(2)
                         .show(ui, |ui| {
-                            compatibility_display(ui, advice.display, &mut screen);
+                            compatibility_display(ui, advice.display, &mut draft.screen);
                             ui.end_row();
                         });
-                    if advice.choose_gpu_profile {
+                    if advice.choose_gpu_profile && profile.allows_driver_choice() {
                         ui.label("OpenGL ES profile");
-                        crate::controller_ui::ComboBox::from_id_source("launch_gpu_profile")
-                            .selected_text(profile.label())
-                            .show_ui(ui, |ui| {
-                                for choice in
-                                    pocket_library::gpu_profile::GpuCompatibilityProfile::ALL
-                                {
-                                    crate::controller_ui::selectable_value(
-                                        ui,
-                                        &mut profile,
-                                        choice,
-                                        choice.label(),
-                                    );
-                                }
-                            });
+                        settings_view::gpu_driver(ui, &mut draft.driver);
                     }
-                    if let Some(message) = &error {
+                    if let Some(message) = &draft.error {
                         ui.colored_label(ui.visuals().error_fg_color, message);
                     }
                     dismiss = crate::controller_ui::button(ui, "Confirm").clicked();
@@ -86,17 +83,18 @@ impl PocketLauncher {
                 });
             });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ctx.data_mut(|data| data.remove::<Draft>(draft_id));
+            ctx.data_mut(|data| data.remove::<CompatibilityDraft>(draft_id));
             self.imports.dismiss_options();
             ctx.request_repaint();
         } else if dismiss || open_settings {
             let mut settings = game.settings.clone();
-            if settings.screen != screen || settings.gpu_compatibility_profile != profile {
-                settings.screen = screen;
-                settings.gpu_compatibility_profile = profile;
+            settings.pocketpc_profile = draft.processor;
+            settings.screen = draft.screen;
+            settings.gpu_compatibility_profile = draft.driver;
+            if settings != game.settings {
                 if let Err(reason) = self.library.update_settings(&id, settings.clone()) {
-                    error = Some(format!("Could not save compatibility settings. {reason}"));
-                    ctx.data_mut(|data| data.insert_temp(draft_id, (screen, profile, error)));
+                    draft.error = Some(format!("Could not save compatibility settings. {reason}"));
+                    ctx.data_mut(|data| data.insert_temp(draft_id, draft));
                     return true;
                 }
             }
@@ -105,11 +103,11 @@ impl PocketLauncher {
                 self.game_settings_draft = Some((id.clone(), settings, Some(advice.display)));
                 self.screen = Screen::GameSettings;
             }
-            ctx.data_mut(|data| data.remove::<Draft>(draft_id));
+            ctx.data_mut(|data| data.remove::<CompatibilityDraft>(draft_id));
             self.imports.dismiss_options();
             ctx.request_repaint();
         } else {
-            ctx.data_mut(|data| data.insert_temp(draft_id, (screen, profile, error)));
+            ctx.data_mut(|data| data.insert_temp(draft_id, draft));
         }
         self.controller_ui.show(ctx);
         true

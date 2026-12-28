@@ -24,8 +24,6 @@ pub(super) fn get_module_handle_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         0x1000_0001
     } else if name == "commctrl.dll" || name == "commctrl" {
         0x1000_0002
-    } else if name == "d3dm.dll" || name == "d3dm" {
-        pocket_kernel::D3DM_MODULE_HANDLE
     } else if name == "ddraw.dll" || name == "ddraw" {
         pocket_kernel::DDRAW_MODULE_HANDLE
     } else if name == "toolhelp.dll" || name == "toolhelp" {
@@ -40,32 +38,16 @@ pub(super) fn get_module_handle_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         pocket_kernel::WS2_MODULE_HANDLE
     } else if matches!(name.as_str(), "htcsensorsdk" | "htcsensorsdk.dll") {
         pocket_kernel::HTCSENSOR_MODULE_HANDLE
-    } else if let Some(h) = gles_module_handle(&name) {
+    } else if let Some(h) = guest_3d_module(&name) {
+        if !ctx.kernel.dynamic_exports.contains_key(&h) {
+            set_thread_error(ctx, 126);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
         h
     } else {
         FAKE_MODULE_HANDLE
     };
     Ok(DispatchOutcome::ReturnedR0(handle))
-}
-
-/// Map a `libGLES_*` module name to the handle
-/// [`pocket_kernel::build_dynamic_exports`] filed its thunks under.
-/// Returns `None` for anything other than our GL client/EGL libraries.
-pub(crate) fn gles_module_handle(name: &str) -> Option<u32> {
-    let stem = name.rsplit(['\\', '/']).next().unwrap_or(name);
-    // Guests spell these every which way — `libGLES_CM.dll`,
-    // `libgles_cm`, `\Windows\libGLES_CL.dll`. WinCE filenames are
-    // case-insensitive, so fold before matching or the real-world
-    // spelling misses and `GetProcAddress` hands back null.
-    let stem = stem.to_ascii_lowercase();
-    let stem = stem.strip_suffix(".dll").unwrap_or(&stem);
-    match stem {
-        "libgles_cm" => Some(pocket_kernel::GLES_CM_MODULE_HANDLE),
-        "libgles_cl" => Some(pocket_kernel::GLES_CL_MODULE_HANDLE),
-        "libegl" => Some(pocket_kernel::EGL_MODULE_HANDLE),
-        "libglesv2" => Some(pocket_kernel::GLES2_MODULE_HANDLE),
-        _ => None,
-    }
 }
 
 pub(super) fn get_module_information(
@@ -379,7 +361,6 @@ pub(crate) fn runtime_hle_dll(dll: &str) -> bool {
             | "imgdecmp.dll"
             | "gx.dll"
             | "ddraw.dll"
-            | "d3dm.dll"
             | "ole32.dll"
             | "sdlaunch.dll"
             | "hss.dll"
@@ -391,7 +372,7 @@ pub(crate) fn runtime_hle_dll(dll: &str) -> bool {
             | "mmtimer.dll"
             | "winmm.dll"
             | "zlib.dll"
-    ) || gles_module_handle(&name).is_some()
+    ) || guest_3d_module(&name).is_some()
 }
 
 #[test]
@@ -1083,6 +1064,21 @@ struct ModulePlan {
     copy_helper_size: u32,
 }
 
+/// A native ARM child and its DLLs inherit the launching process's guest
+/// graphics libraries. CE images and other execution engines choose their own.
+pub(super) fn missing_graphics_import(
+    kernel: &KernelState,
+    image: &pocket_pe::LoadedImage,
+) -> bool {
+    kernel.ce_version.is_none()
+        && image.is_native_arm()
+        && !kernel.dynamic_exports.is_empty()
+        && image.imports.iter().any(|import| {
+            guest_3d_module(&import.dll)
+                .is_some_and(|handle| !kernel.dynamic_exports.contains_key(&handle))
+        })
+}
+
 fn prepare_module(
     ctx: &mut CallCtx<'_>,
     host_path: &std::path::Path,
@@ -1107,6 +1103,10 @@ fn prepare_module(
             return Ok(None);
         }
     };
+    if mode != ModuleLoadMode::DataFile && missing_graphics_import(ctx.kernel, &image) {
+        set_thread_error(ctx, 126);
+        return Ok(None);
+    }
     let mut local_gles = if mode == ModuleLoadMode::DataFile {
         std::collections::HashMap::new()
     } else {
@@ -1626,6 +1626,14 @@ pub(super) fn get_proc_address_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 }
 
 pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str) -> u32 {
+    // A graphics handle must never fall back to another module's ordinal.
+    if pocket_kernel::GUEST_3D_MODULES
+        .iter()
+        .any(|&(_, id)| module == id)
+        && !ctx.kernel.dynamic_exports.contains_key(&module)
+    {
+        return 0;
+    }
     // Image WS2 ordinals and native exports are module-local. In particular,
     // a missing ordinal must not resolve to an unrelated OLE32 export.
     if (module == pocket_kernel::WS2_MODULE_HANDLE

@@ -10,7 +10,8 @@ pub enum Engine {
 pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, String> {
     let game = &context.game;
     let config = &context.config;
-    let gizmondo = pocket_library::is_gizmondo_game(game, &context.library);
+    let launch = crate::launch::NativeLaunch::new(game, &context.library, config, None);
+    let gizmondo = launch.is_gizmondo();
     let mut fields = BTreeMap::new();
     let native = matches!(engine, Engine::Arm);
     fields.insert(
@@ -58,8 +59,7 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
     fields.insert(
         "Internal resolution policy".into(),
         if native {
-            crate::launch::NativeLaunch::new(game, &context.library, config, None)
-                .internal_resolution()
+            launch.internal_resolution()
         } else {
             config.gles_internal_resolution
         }
@@ -78,7 +78,7 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         };
         fields.insert("Device preset".into(), preset.to_ascii_lowercase());
         fields.insert("Device platform".into(), platform.to_ascii_lowercase());
-        if crate::launch::gpu_timing(game, config, gizmondo).is_some() {
+        if launch.gpu_timing().is_some() {
             fields.insert("GPU timing".into(), "Enabled".into());
         }
         if gizmondo && config.gizmondo_real_speed {
@@ -86,16 +86,15 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         }
         if !gizmondo {
             if !game.is_windows_ce() {
-                fields.insert("Processor".into(), config.pocketpc_processor.clone());
+                fields.insert("Processor".into(), launch.profile.label().into());
             }
-            fields.insert(
-                "Graphics profile".into(),
-                game.settings.gpu_compatibility_profile.label().into(),
-            );
-            fields.insert(
-                "EGL formats".into(),
-                format!("{:?}", game.settings.egl_surface_format),
-            );
+            if let Some(driver) = launch.driver() {
+                fields.insert("Graphics profile".into(), driver.label().into());
+                fields.insert(
+                    "EGL formats".into(),
+                    format!("{:?}", game.settings.egl_surface_format),
+                );
+            }
             // Keep the existing snapshot fingerprint for the default identity.
             if let Some((major, minor, _)) =
                 pocket_library::analysis::pocketpc_version(game, &context.library, gizmondo)
@@ -190,6 +189,7 @@ mod tests {
 #[cfg(test)]
 mod policy_tests {
     use super::*;
+    use pocket_library::gpu_profile::PocketPcProfile;
     fn fixture() -> LaunchContext {
         let game=pocket_library::GameEntry{
             ..serde_json::from_value(serde_json::json!({"id":"fixture","display_name":"Fixture","executable":"extracted/game.exe","source_cab":"fixture.cab","platform":"pocket_pc"})).unwrap()
@@ -205,12 +205,11 @@ mod policy_tests {
     fn snapshots_match_the_launched_resolution_without_changing_preferences() {
         let mut ctx = fixture();
         ctx.config.gles_internal_resolution = 7;
-        ctx.config.pocketpc_gpu_timing = true;
         assert_eq!(
             environment(&ctx, Engine::Arm)["Internal resolution policy"],
             "7"
         );
-        ctx.config.pocketpc_processor = "pxa270".into();
+        ctx.game.settings.pocketpc_profile = PocketPcProfile::Pxa270At624;
         assert_eq!(
             environment(&ctx, Engine::Arm)["Internal resolution policy"],
             "1"
@@ -235,13 +234,17 @@ mod policy_tests {
         use pocket_library::gpu_profile::GpuCompatibilityProfile;
         let mut context = fixture();
         context.game.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Generic;
-        context.config.pocketpc_gpu_timing = true;
         assert!(!environment(&context, Engine::Arm).contains_key("GPU timing"));
-        context.game.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Intel2700g;
+        context.game.settings.pocketpc_profile = PocketPcProfile::Axim;
         let timed = environment(&context, Engine::Arm);
         assert!(timed.contains_key("GPU timing"));
-        context.config.pocketpc_gpu_timing = false;
-        assert!(validate(&timed, &environment(&context, Engine::Arm)).is_err());
+        context.game.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Adreno200;
+        assert_eq!(timed, environment(&context, Engine::Arm));
+        context.game.settings.pocketpc_profile = PocketPcProfile::Pxa270At624;
+        let without_gpu = environment(&context, Engine::Arm);
+        assert!(!without_gpu.contains_key("Graphics profile"));
+        assert!(!without_gpu.contains_key("EGL formats"));
+        assert!(validate(&timed, &without_gpu).is_err());
     }
 
     #[test]
@@ -250,12 +253,12 @@ mod policy_tests {
         let pocket = environment(&context, Engine::Arm);
         context.config.gizmondo_real_speed = true;
         assert_eq!(pocket, environment(&context, Engine::Arm));
-        context.config.pocketpc_processor = "pxa270".into();
+        context.game.settings.pocketpc_profile = PocketPcProfile::Pxa270At624;
         assert!(validate(&pocket, &environment(&context, Engine::Arm)).is_err());
 
         context.game.platform = Some(pocket_library::GamePlatform::Gizmondo);
         let giz = environment(&context, Engine::Arm);
-        context.config.pocketpc_processor = "arm".into();
+        context.game.settings.pocketpc_profile = PocketPcProfile::Unicorn;
         assert_eq!(giz, environment(&context, Engine::Arm));
         context.config.gizmondo_real_speed = false;
         assert!(validate(&giz, &environment(&context, Engine::Arm)).is_err());
@@ -328,7 +331,7 @@ mod policy_tests {
     fn native_requirements_are_not_imposed_on_the_managed_interpreter() {
         let context = fixture();
         let mut changed = context.clone();
-        changed.config.pocketpc_processor = "arm1136".into();
+        changed.game.settings.pocketpc_profile = PocketPcProfile::Sa1110;
         changed.game.settings.gpu_compatibility_profile =
             pocket_library::gpu_profile::GpuCompatibilityProfile::NvidiaGoforce5500;
         assert_ne!(

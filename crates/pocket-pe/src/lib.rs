@@ -158,7 +158,16 @@ fn is_resolution_flag(r: &ResourceEntry) -> bool {
         && matches!(&r.name, ResourceKey::Name(s) if s == "HI_RES_AWARE")
 }
 
+fn native_arm(machine: u16, managed: bool) -> bool {
+    !managed && matches!(machine, machine::ARM | machine::THUMB | machine::ARMNT)
+}
+
 impl LoadedImage {
+    /// True for native ARM or Thumb executables, excluding managed stubs.
+    pub fn is_native_arm(&self) -> bool {
+        native_arm(self.machine, self.managed_runtime.is_some())
+    }
+
     /// Read the Windows Mobile native-resolution flag before paging the sections.
     pub fn high_resolution_aware(&self) -> bool {
         self.resources
@@ -515,6 +524,8 @@ fn resource_bytes<'a>(
 /// Read launcher metadata without allocating a guest virtual image or its BSS.
 #[derive(Debug)]
 pub struct FileMetadata {
+    /// Matches the loaded image without allocating its virtual sections.
+    pub native_arm: bool,
     /// Only native Windows CE subsystem versions describe a CE target.
     pub ce_target: Option<(u16, u16)>,
     pub machine: u16,
@@ -581,6 +592,7 @@ pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
         .then_some((w.major_subsystem_version, w.minor_subsystem_version))
     });
     Ok(FileMetadata {
+        native_arm: native_arm(machine, clr_runtime_version(bytes, &pe).is_some()),
         ce_target,
         machine,
         imports,

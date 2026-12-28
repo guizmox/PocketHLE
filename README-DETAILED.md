@@ -43,9 +43,9 @@ PocketHLE-Reborn can currently:
 
 The desktop frontend offers fullscreen (F12), screenshots (F10), video
 recording (F11), and separate VSync and game FPS settings. Desktop and Android
-offer global rendering options. Both GLES profiles support Native,
-2×, 3× and 4× internal resolution, with a checkbox to include surfaces other
-than 320×240 and 240×320. The Android frontend offers per-game settings,
+offer Native, 2×, 3× and 4× internal resolution for supported 3D games.
+[Historical hardware profiles](docs/OPTIONS.md#how-cpu-speed-profiles-work)
+use Native. The Android frontend offers per-game settings,
 orientation controls and on-screen controls. See the [frontend guide](docs/FRONTENDS.md) and
 [GPU guide](docs/GPU.md) for platform-specific behavior. The [settings reference](docs/OPTIONS.md)
 covers emulator-wide options and entry settings for PocketPC, Gizmondo and Windows CE.
@@ -117,8 +117,8 @@ extracts [supported installers](#pocket-pc-installers) without running them.
    to the game, regardless of which computer or phone you use today.
 3. If asked to choose an executable, select the game itself. You can change
    this later with **Switch Launch Executable** in the game's menu.
-4. Confirm or edit the name. For a new game, check the orientation and
-   resolution in [Compatibility](docs/FRONTENDS.md#pocket-pc-compatibility).
+4. Confirm or edit the name. For a new game, review the processor profile (native ARM),
+   orientation and resolution in [Compatibility](docs/FRONTENDS.md#pocket-pc-compatibility).
    Choose **Confirm** to accept the proposed settings or **Save and open game settings**
    for more options. Launch the game from the **PocketPC** library.
 

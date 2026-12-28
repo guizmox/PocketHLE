@@ -1178,7 +1178,7 @@ pub(super) fn queue_child_launch(
         set_thread_error(ctx, 2);
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
-    match pocket_pe::load_file(&path) {
+    let image = match pocket_pe::load_file(&path) {
         Ok(image)
             if image.entry_point != 0
                 && matches!(
@@ -1188,11 +1188,18 @@ pub(super) fn queue_child_launch(
                         | pocket_pe::machine::ARMNT
                         | pocket_pe::machine::MIPS_R3000
                         | pocket_pe::machine::MIPS_R4000
-                ) => {}
+                ) =>
+        {
+            image
+        }
         _ => {
             set_thread_error(ctx, 193);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
+    };
+    if missing_graphics_import(ctx.kernel, &image) {
+        set_thread_error(ctx, 126);
+        return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let Some((handle, table)) = ctx.kernel.object_handles.new_child() else {
         set_thread_error(ctx, 8);

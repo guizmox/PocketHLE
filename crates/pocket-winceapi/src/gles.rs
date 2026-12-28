@@ -1853,19 +1853,54 @@ fn common_lite(ctx: &CallCtx<'_>) -> bool {
         .any(|dll| ctx.thunk.dll.eq_ignore_ascii_case(dll))
 }
 
+pub(crate) struct PocketPcAdapter {
+    pub name: &'static str,
+    vendor: &'static str,
+    version: &'static str,
+}
+
+/// Only paired Pocket PC profiles replace the guest's renderer identity.
+/// Manual compatibility settings and the console keep their usual strings.
+pub(crate) fn pocketpc_adapter() -> Option<PocketPcAdapter> {
+    #[cfg(not(feature = "experimental-gpu-timing"))]
+    return None;
+    #[cfg(feature = "experimental-gpu-timing")]
+    match timing::active_profile()? {
+        timing::Profile::Intel2700G => Some(PocketPcAdapter {
+            name: "Intel 2700G",
+            vendor: "Intel",
+            version: "OpenGL ES-CL 1.0",
+        }),
+        timing::Profile::GoForce5500 => Some(PocketPcAdapter {
+            name: "NVIDIA GoForce 5500",
+            vendor: "NVIDIA",
+            version: "OpenGL ES-CM 1.1",
+        }),
+        timing::Profile::GoForce4500 => None,
+    }
+}
+
 /// `glGetString`. The guest keeps the returned pointer, so the strings
 /// live in a guest-side block allocated once and cached for the
 /// process's lifetime.
 fn gl_get_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let name = ctx.arg_u32(0)?;
+    let adapter = pocketpc_adapter();
     let text = match name {
-        pocket_gles::GL_VENDOR => "PocketHLE",
+        pocket_gles::GL_VENDOR => adapter.map_or("PocketHLE", |gpu| gpu.vendor),
         pocket_gles::GL_RENDERER => {
-            let renderer = with_ctx(|c| c.renderer_name().to_owned());
-            return Ok(DispatchOutcome::ReturnedR0(intern_string(ctx, &renderer)?));
+            if let Some(gpu) = adapter {
+                gpu.name
+            } else {
+                let renderer = with_ctx(|c| c.renderer_name().to_owned());
+                return Ok(DispatchOutcome::ReturnedR0(intern_string(ctx, &renderer)?));
+            }
         }
-        pocket_gles::GL_VERSION if common_lite(ctx) => "OpenGL ES-CL 1.1",
-        pocket_gles::GL_VERSION => "OpenGL ES-CM 1.1",
+        pocket_gles::GL_VERSION => match adapter {
+            Some(gpu) => gpu.version,
+            None if common_lite(ctx) => "OpenGL ES-CL 1.1",
+            None => "OpenGL ES-CM 1.1",
+        },
         // The ARB combine tokens and operations are identical to GLES 1.1 core.
         // Older clients (including OGLESVirgin) still query the extension name.
         pocket_gles::GL_EXTENSIONS => {
@@ -8341,6 +8376,48 @@ mod tests {
             .any(|name| name == "GL_ARB_texture_env_combine"));
     }
 
+    #[cfg(feature = "experimental-gpu-timing")]
+    #[test]
+    fn paired_graphics_identity_is_scoped_to_the_running_game() {
+        let _g = guard();
+        reset_for_test(16, 16);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        for (profile, vendor, name, version) in [
+            (
+                timing::Profile::Intel2700G,
+                "Intel",
+                "Intel 2700G",
+                "OpenGL ES-CL 1.0",
+            ),
+            (
+                timing::Profile::GoForce5500,
+                "NVIDIA",
+                "NVIDIA GoForce 5500",
+                "OpenGL ES-CM 1.1",
+            ),
+        ] {
+            timing::with_profile(Some(profile), || {
+                for (key, text) in [
+                    (pocket_gles::GL_VENDOR, vendor),
+                    (pocket_gles::GL_RENDERER, name),
+                    (pocket_gles::GL_VERSION, version),
+                ] {
+                    let ptr = call(&mut cpu, &mut kernel, gl_get_string, &[key]);
+                    assert_eq!(kernel.gles_strings.get(text), Some(&ptr));
+                }
+                timing::with_profile(None, || assert!(pocketpc_adapter().is_none()));
+                assert_eq!(pocketpc_adapter().unwrap().name, name);
+            });
+            assert!(pocketpc_adapter().is_none());
+        }
+        timing::with_profile(Some(timing::Profile::GoForce4500), || {
+            assert!(pocketpc_adapter().is_none());
+        });
+    }
+
     #[test]
     fn renderer_reports_software_when_no_gpu_is_active() {
         let _g = guard();
@@ -8623,7 +8700,7 @@ mod tests {
         assert!(!names.contains("glDrawElements"));
         assert!(!names.contains("ord:29"));
         assert_eq!(
-            crate::coredll::gles_module_handle("\\Windows\\libEGL.dll"),
+            pocket_kernel::guest_3d_module("\\Windows\\libEGL.dll"),
             Some(pocket_kernel::EGL_MODULE_HANDLE)
         );
     }
@@ -8633,14 +8710,14 @@ mod tests {
         // The dynamic-export table is keyed by these handles, so a
         // mismatch would make every `GetProcAddress` return null.
         assert_eq!(
-            crate::coredll::gles_module_handle("\\Windows\\libGLES_CL.dll"),
+            pocket_kernel::guest_3d_module("\\Windows\\libGLES_CL.dll"),
             Some(pocket_kernel::GLES_CL_MODULE_HANDLE)
         );
         assert_eq!(
-            crate::coredll::gles_module_handle("libgles_cm"),
+            pocket_kernel::guest_3d_module("libgles_cm"),
             Some(pocket_kernel::GLES_CM_MODULE_HANDLE)
         );
-        assert_eq!(crate::coredll::gles_module_handle("gx.dll"), None);
+        assert_eq!(pocket_kernel::guest_3d_module("gx.dll"), None);
     }
 
     /// Call of Duty 2 opens GAPI for its key mapping but renders only
