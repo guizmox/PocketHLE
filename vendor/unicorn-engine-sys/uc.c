@@ -3019,7 +3019,8 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
      * This is not valid for arbitrary virtual-to-physical TLB callbacks. */
     case 0x5049: {
         UC_INIT(uc);
-        if (rw != UC_CTL_IO_WRITE || uc->arch != UC_ARCH_ARM || uc->nested_level) {
+        if (control != UC_CTL_WRITE(0x5049, 1) || uc->arch != UC_ARCH_ARM ||
+            uc->nested_level) {
             err = UC_ERR_ARG;
         } else {
             uint64_t policy = va_arg(args, uint64_t);
@@ -3038,7 +3039,7 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
      * only, without reading or changing the running guest CPU state. */
     case 0x504A: {
         UC_INIT(uc);
-        if (rw != UC_CTL_IO_WRITE || uc->arch != UC_ARCH_MIPS ||
+        if (control != UC_CTL_WRITE(0x504A, 1) || uc->arch != UC_ARCH_MIPS ||
             !(uc->mode & UC_MODE_MIPS32) || uc->nested_level) {
             err = UC_ERR_ARG;
         } else {
@@ -3056,11 +3057,15 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
     /* Read the last non-probe virtual TLB fault without enabling
      * hooks on ordinary memory accesses. */
     case 0x504B: {
-        if (rw != UC_CTL_IO_READ || uc->ph_vtlb_fault_access == 0) {
+        if (control != UC_CTL_READ(0x504B, 2) || uc->ph_vtlb_fault_access == 0) {
             err = UC_ERR_ARG;
         } else {
             uint64_t *address = va_arg(args, uint64_t *);
             unsigned int *access = va_arg(args, unsigned int *);
+            if (!address || !access) {
+                err = UC_ERR_ARG;
+                break;
+            }
             *address = uc->invalid_addr;
             *access = uc->ph_vtlb_fault_access;
         }
@@ -3071,7 +3076,8 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
      * depend on this setting and must be discarded when it changes. */
     case 0x504C: {
         UC_INIT(uc);
-        if (rw != UC_CTL_IO_WRITE || uc->arch != UC_ARCH_ARM || uc->nested_level) {
+        if (control != UC_CTL_WRITE(0x504C, 1) || uc->arch != UC_ARCH_ARM ||
+            uc->nested_level) {
             err = UC_ERR_ARG;
         } else {
             unsigned int enabled = va_arg(args, unsigned int);
@@ -3141,7 +3147,8 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
 
     // A zero budget records work without preempting the guest.
     case 0x504E:
-        if (uc->arch != UC_ARCH_ARM || uc->nested_level || rw != UC_CTL_IO_WRITE) {
+        if (control != UC_CTL_WRITE(0x504E, 1) || uc->arch != UC_ARCH_ARM ||
+            uc->nested_level) {
             err = UC_ERR_ARG;
         } else {
             uc->arm_slice_budget = va_arg(args, unsigned int);

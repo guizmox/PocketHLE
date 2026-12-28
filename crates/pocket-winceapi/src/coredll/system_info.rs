@@ -528,28 +528,30 @@ pub(super) fn flush_instruction_cache(
 pub(super) fn get_system_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let p = ctx.arg_u32(0)?;
     if p != 0 {
+        // WinCE SYSTEM_INFO (WinBase.h) and PROCESSOR_* (WinNT.h).
+        // Both MIPS PE targets run on the same virtual MIPS32 processor.
+        let (architecture, processor_type, level): (u16, u32, u16) = match ctx.cpu.arch() {
+            pocket_cpu::Arch::Mips => (1, 4000, 4), // PROCESSOR_MIPS_R4000
+            pocket_cpu::Arch::Arm => {
+                let level = ctx
+                    .kernel
+                    .pocketpc_processor
+                    .map_or(4, |p| p.core_revision());
+                (5, 2577, level) // PROCESSOR_STRONGARM
+            }
+        };
         let mut data = [0u8; 36];
-        // wProcessorArchitecture = PROCESSOR_ARCHITECTURE_ARM (5),
-        // wReserved = 0.
-        data[0..2].copy_from_slice(&5u16.to_le_bytes());
-        data[2..4].copy_from_slice(&0u16.to_le_bytes());
+        data[0..2].copy_from_slice(&architecture.to_le_bytes());
         data[4..8].copy_from_slice(&4096u32.to_le_bytes()); // dwPageSize
         data[8..12].copy_from_slice(&SLOT_ALIAS_BASE.to_le_bytes()); // lpMinimumApplicationAddress
         data[12..16].copy_from_slice(&0x7fff_ffffu32.to_le_bytes()); // user VA includes shared CE mapping arenas
         data[16..20].copy_from_slice(&1u32.to_le_bytes()); // dwActiveProcessorMask
         data[20..24].copy_from_slice(&1u32.to_le_bytes()); // dwNumberOfProcessors
-                                                           // dwProcessorType = PROCESSOR_STRONGARM.
-        data[24..28].copy_from_slice(&2577u32.to_le_bytes());
+        data[24..28].copy_from_slice(&processor_type.to_le_bytes());
         // dwAllocationGranularity: WinCE reserves virtual memory in 64K
         // blocks, and guests use this to size their own pools.
         data[28..32].copy_from_slice(&65536u32.to_le_bytes());
-        let level = ctx
-            .kernel
-            .pocketpc_processor
-            .map(|p| p.core_revision())
-            .unwrap_or(4);
         data[32..34].copy_from_slice(&level.to_le_bytes()); // wProcessorLevel
-        data[34..36].copy_from_slice(&0u16.to_le_bytes()); // wProcessorRevision
         ctx.cpu.write_mem(p, &data)?;
     }
     Ok(DispatchOutcome::ReturnedR0(0))

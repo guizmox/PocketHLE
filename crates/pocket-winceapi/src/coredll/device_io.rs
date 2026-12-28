@@ -2,21 +2,8 @@
 
 use super::*;
 
-/// `BOOL DeviceIoControl(HANDLE h, DWORD code, void* in, DWORD in_len,
-///                       void* out, DWORD out_len, DWORD* returned,
-///                       OVERLAPPED* overlapped)`
-///
-/// Only volume handles are answered — see `Vfs::volume`. Ball Busters
-/// opens `\SD Card\Vol:` during startup and polls it with two storage
-/// IOCTLs; a `FALSE` from either one is how it decides the card was
-/// ejected, and it then sits on its "SD card removed" screen forever
-/// instead of booting. Everything else keeps falling through to the
-/// unimplemented-call warning, which is where a real missing IOCTL
-/// should show up.
 /// MAS1 is a double-buffered stream. OEMINC.H / Examples/MASG return
 /// an auto-reset event from START and signal it after each buffer swap.
-/// Interstellar Flames 2 guards WaitForSingleObject with `handle != 0`;
-/// returning zero bypassed its refill path entirely (0x3a5d4..0x3a5fc).
 pub(super) fn service_mas_audio(kernel: &mut KernelState) {
     for handle in kernel.vfs.mp3_decoder_handles() {
         let cursor = kernel

@@ -49,7 +49,7 @@ fn main() {
 }
 ```
 
-Further sample code can be found in [tests](./src/tests).
+For examples using these bindings, see the [PocketHLE ARM tests](../../../../../crates/pocket-cpu/src/unicorn_blocks.rs).
 
 ## Usage
 

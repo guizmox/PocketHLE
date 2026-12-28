@@ -4,7 +4,8 @@ The workspace [Cargo manifest](../Cargo.toml) selects local patches and
 `pocket-snapshot` depends directly on the vendored codec. The release links and SHA-256 values below identify
 the original crates.io archives. The revisions come from each archive's
 `.cargo_vcs_info.json`. Use the packaged sources as the comparison baseline
-because Cargo packages may differ from their source checkouts.
+because Cargo packages may differ from their source checkouts. For media,
+examples and manuals omitted from a crate, follow its upstream revision below.
 
 | Published crate | Upstream revision | Published archive SHA-256 |
 | --- | --- | --- |
@@ -17,12 +18,13 @@ because Cargo packages may differ from their source checkouts.
 
 ## Unicorn CPU backend
 
-`pocket-cpu` uses this fork for guest execution. The crate builds the bundled
+`pocket-cpu` uses a [Unicorn 2.1.5 fork][unicorn-rev] for guest execution.
+The crate builds the bundled
 native sources and exposes a build-time jump-cache size. The fork also carries
 ARM translation and floating-point fast paths, memory and TLB changes, and
 code-hook lookup caching. Use the [architecture contracts](../docs/AGENTS.md#always-on-execution-optimizations)
 for the current invariants and the [fork notes](unicorn-engine-sys/POCKETHLE.md)
-for the original jump-cache comparison. Keep the existing Android architecture
+for ARM timing assumptions and the jump-cache comparison. Keep the existing Android architecture
 feature selection when updating the backend.
 
 The manifest declares GPL-2.0. Bundled notices include

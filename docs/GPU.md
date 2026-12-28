@@ -38,7 +38,8 @@ ambiguous imports. Reimport preserves the saved profile.
 - **PocketPC** enables timing only with the PXA270 + GPU profiles. The 624 MHz Axim uses the Intel 2700G and the 520 MHz XDA Flame uses the GoForce 5500. Both estimates use peak rates pending device measurements. Choosing the same driver manually under Unicorn leaves timing off.
 - **Gizmondo → Gizmondo Real Hardware Speed Emulation** pairs the S3C2440 with GoForce 4500 timing. Three console runs of HARDWARE DIAG (driver 1.1.10.3200) measured about 323k triangles/s in large batches and 56.9 MPixel/s opaque or 29.3 MPixel/s blended.
 
-Each draw queues the slower of geometry and estimated fill. Disabling timing skips sampling.
+For triangles, strips and fans, the queue charges the slower of geometry and
+estimated fill. Points and lines are excluded. Disabling timing skips sampling.
 GLES finish, readback and swap wait for outstanding work. On paired PocketPC
 profiles, native Direct3D Mobile draws share the queue and `Present` waits for it.
 

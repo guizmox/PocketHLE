@@ -56,17 +56,8 @@ const HANDLE_BASE: u32 = 0x4000_0000;
 /// stream — nothing reads or writes it.
 const VOLUME_SPECIAL_FILE: &str = "vol:";
 
-/// The Gizmondo's hardware MP3 decoder, exposed by Windows CE as the
-/// stream device `MAS1:` (the Micronas MAS chip behind the console's
-/// audio). A title plays music by opening it, configuring it with a
-/// `DeviceIoControl`, and then writing MP3 frames to it.
-///
-/// It has to open even though nothing here decodes MP3, because a
-/// missing device is not a case these games handle: Ball Busters builds
-/// its music player by opening `MAS1:` first and the file second, and on
-/// failure leaves the player zeroed — then calls it anyway on the next
-/// loading tick and dereferences a NULL stream. Accepting the device and
-/// swallowing the frames is what lets the game past its loading screen.
+/// Gizmondo's Micronas MP3 stream device. Each open decoder keeps its
+/// frame history across writes and supplies PCM to the MAS playback queue.
 const MP3_DECODER_DEVICE: &str = "mas1:";
 
 /// Conventional DOS alias for a long name with no colliding sibling. Collision

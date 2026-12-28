@@ -248,9 +248,13 @@ stick to navigate and the south button to select.
 
 ### Switch an executable or add files
 
-**Switch Launch Executable** selects a file already installed in a Pocket PC
-game or Windows CE image. To install a different EXE or additional files,
-choose **Add/Replace Data** while no game is running or stopping.
+Some Pocket PC installers include separate software and 3D builds. Automatic
+selection follows the [hardware profile](OPTIONS.md#how-cpu-speed-profiles-work).
+**Switch Launch Executable** pins an installed EXE for a Pocket PC game or
+Windows CE image. The selected EXE still needs a compatible profile.
+
+To install a different EXE or additional files, choose **Add/Replace Data**
+while no game is running or stopping.
 
 ```mermaid
 flowchart TD

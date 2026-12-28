@@ -433,7 +433,7 @@ GTShell interprets a form action ending in `.jpg` as a wallpaper download.
 Opening an imported GTShell profile shows its options before launch. PocketHLE-Reborn
 saves the settings with that profile. Use the D-pad or left stick to navigate,
 left/right to adjust signal quality and the bottom face button to select.
-Go back with the **top** face button on Desktop or the **right** one on Android.
+The **top** face button goes back on both Desktop and Android.
 
 | Option | What to enter |
 | --- | --- |

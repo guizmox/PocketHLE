@@ -7,6 +7,15 @@ pub enum Engine {
     Arm,
     CompactFramework,
 }
+
+// Use the same unit-enum IDs as game.json. Display names can change freely.
+fn profile_id(profile: impl serde::Serialize) -> String {
+    match serde_json::to_value(profile) {
+        Ok(serde_json::Value::String(id)) => id,
+        _ => unreachable!("hardware profiles serialize as string IDs"),
+    }
+}
+
 pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, String> {
     let game = &context.game;
     let config = &context.config;
@@ -55,7 +64,9 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
             format!("{:?}", game.settings.screen)
         },
     );
-    fields.insert("GPU rendering".into(), config.gpu_renderer.to_string());
+    if !native || launch.profile.has_3d() {
+        fields.insert("GPU rendering".into(), config.gpu_renderer.to_string());
+    }
     fields.insert(
         "Internal resolution policy".into(),
         if native {
@@ -86,10 +97,10 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         }
         if !gizmondo {
             if !game.is_windows_ce() {
-                fields.insert("Processor".into(), launch.profile.label().into());
+                fields.insert("Processor".into(), profile_id(launch.profile));
             }
             if let Some(driver) = launch.driver() {
-                fields.insert("Graphics profile".into(), driver.label().into());
+                fields.insert("Graphics profile".into(), profile_id(driver));
                 fields.insert(
                     "EGL formats".into(),
                     format!("{:?}", game.settings.egl_surface_format),
@@ -191,9 +202,14 @@ mod policy_tests {
     use super::*;
     use pocket_library::gpu_profile::PocketPcProfile;
     fn fixture() -> LaunchContext {
-        let game=pocket_library::GameEntry{
-            ..serde_json::from_value(serde_json::json!({"id":"fixture","display_name":"Fixture","executable":"extracted/game.exe","source_cab":"fixture.cab","platform":"pocket_pc"})).unwrap()
-        };
+        let game = serde_json::from_value(serde_json::json!({
+            "id": "fixture",
+            "display_name": "Fixture",
+            "executable": "extracted/game.exe",
+            "source_cab": "fixture.cab",
+            "platform": "pocket_pc"
+        }))
+        .unwrap();
         LaunchContext {
             library: "/library".into(),
             card: "/library/games/fixture/extracted".into(),
@@ -227,6 +243,41 @@ mod policy_tests {
         assert_eq!(ctx.config.gles_internal_resolution, 7);
         ctx.config.gles_internal_resolution = 2;
         assert_eq!(paced, environment(&ctx, Engine::Arm));
+    }
+
+    #[test]
+    fn renderer_changes_only_invalidate_snapshots_with_3d() {
+        let mut ctx = fixture();
+        for profile in PocketPcProfile::ALL {
+            ctx.game.settings.pocketpc_profile = profile;
+            ctx.config.gpu_renderer = true;
+            let saved = environment(&ctx, Engine::Arm);
+            let managed = environment(&ctx, Engine::CompactFramework);
+            ctx.config.gpu_renderer = false;
+            let current = environment(&ctx, Engine::Arm);
+            assert_eq!(saved.contains_key("GPU rendering"), profile.has_3d());
+            assert_eq!(validate(&saved, &current).is_err(), profile.has_3d());
+            assert!(validate(&managed, &environment(&ctx, Engine::CompactFramework)).is_err());
+        }
+    }
+
+    #[test]
+    fn snapshot_profile_ids_match_persisted_settings() {
+        use pocket_library::gpu_profile::GpuCompatibilityProfile;
+        let mut ctx = fixture();
+        for profile in PocketPcProfile::ALL {
+            ctx.game.settings.pocketpc_profile = profile;
+            for manual in GpuCompatibilityProfile::ALL {
+                ctx.game.settings.gpu_compatibility_profile = manual;
+                let fields = environment(&ctx, Engine::Arm);
+                assert_eq!(serde_json::to_value(profile).unwrap(), fields["Processor"]);
+                let driver = fields.get("Graphics profile");
+                assert_eq!(
+                    serde_json::to_value(profile.driver(manual)).unwrap(),
+                    serde_json::to_value(driver).unwrap()
+                );
+            }
+        }
     }
 
     #[test]

@@ -160,18 +160,14 @@ pub const THUNK_REGION_BASE: u32 = 0x7000_0000;
 /// instructions, so 32 bytes (8 instructions) is plenty and keeps
 /// every thunk on a 32-byte cache line.
 pub const THUNK_STRIDE: u32 = 32;
-/// Base of the WinCE "slot 0" process view. Images based above this
-/// address are additionally aliased here, because WinCE ARM CRT
-/// startup code addresses itself through slot-relative pointers.
-/// Images already based at [`SLOT_ALIAS_BASE`] need no alias — the
-/// real section mapping *is* the slot view.
+/// Low window for slot-relative CRT pointers. If no image section overlaps
+/// the window, the loader copies the sections that fit at their relative offsets.
 pub const SLOT_ALIAS_BASE: u32 = 0x0001_0000;
 /// Size of the slot-0 alias window (128 KiB).
 pub const SLOT_ALIAS_SIZE: u32 = 0x0002_0000;
 /// Default stack size (256 KiB).
 pub const DEFAULT_STACK_SIZE: u32 = 0x40000;
-/// Default top of stack — chosen so that ARM-style descending stacks
-/// stay below the thunk region.
+/// Main stack top when the image cannot use the private CE slot.
 pub const DEFAULT_STACK_TOP: u32 = 0x6000_0000;
 
 /// Formats advertised to OpenGL ES 1.x clients by the EGL bridge.
@@ -245,23 +241,8 @@ pub const THREAD_SCHEDULER_IDLE_VA: u32 = 0xF000_0004;
 /// First synthetic return address for a guest thread created by CreateThread.
 pub const THREAD_EXIT_TRAMPOLINE_BASE: u32 = 0xF000_FE00;
 
-/// Base of the WinCE user-mode shared kernel data page. Real Pocket
-/// PC kernels publish a per-process read-only view of the
-/// `KDataStruct` at `USER_KPAGE = 0xFFFF_C800`. coredll itself, the
-/// MS C runtime, and a lot of inline-assembly inside Pocket PC games
-/// read this struct directly: `lpvTls` (offset 0x000) is a pointer
-/// to the per-thread TLS slot array, and `ahSys[1..2]` (offsets
-/// 0x008 / 0x00C) hold the current-thread / current-process
-/// pseudo-handles. Without this page mapped, any game that touches
-/// TLS or queries its own process handle through the user kdata
-/// short-cut crashes with `READ_UNMAPPED` long before it reaches
-/// `WinMain` (Bejeweled, Zuma, Bejeweled 2 — all do this).
-///
-/// We map a single 4 KiB page covering 0xFFFF_C000..0xFFFF_D000.
-/// That's enough room for the entire `KDataStruct` (the largest
-/// documented field — `aInfo[]` — ends well before 0x300) plus a
-/// 256-byte TLS array which we host inside the same page and point
-/// `lpvTls` at.
+/// Per-process KData page. Inline CE accessors read the active thread and
+/// process IDs and can write TLS slots through the in-page `lpvTls` pointer.
 pub const USER_KDATA_PAGE_BASE: u32 = 0xFFFF_C000;
 pub const USER_KDATA_PAGE_SIZE: u32 = 0x0000_1000;
 /// Address of the `KDataStruct` itself.
@@ -293,35 +274,19 @@ pub const DEFAULT_MODULE_PATH: &str = "\\Program Files\\Game\\Game.exe";
 /// launches an application from the Programs list.
 pub const SW_SHOWNORMAL: u32 = 1;
 
-/// Base of the guest-side heap region. 16 MiB is plenty for the
-/// little games we target and still leaves headroom for the stack.
+/// High heap arena, also available when the CE private heap is mapped.
 pub const HEAP_BASE: u32 = 0x5000_0000;
-/// 64 MiB. Real Pocket PC processes only get ~32 MiB of total VA,
-/// but games almost never come close to that — and our handle table
-/// for `CreateDIBSection` etc. lives inside the same heap region,
-/// so we keep it generous so back-to-back DIB allocations don't run
-/// the game into an unmapped page.
+/// Virtual capacity of the high arena. Resident allocations count against guest RAM.
 pub const HEAP_SIZE: u32 = 0x0400_0000;
 
 /// Guest-visible RAM window used by GAPI for direct framebuffer writes.
 pub const SYNTHETIC_FRAMEBUFFER_BASE: u32 = 0x7800_0000;
 
-/// Base of the region runtime-loaded modules are mapped at.
-///
-/// A fair number of Pocket PC titles split their artwork into a
-/// resource-only satellite DLL and pull it in with `LoadLibraryW`
-/// (Solitaire's `pegcards.dll` carries nothing but the card faces —
-/// zero exports, 132 KiB of `.rsrc`). Those images have to live
-/// somewhere the main image, heap, stack and thunk pool don't, so we
-/// hand each one a 16 MiB slot in the otherwise unused window between
-/// the EXE (low addresses) and the heap at [`HEAP_BASE`].
+/// Start of the reusable runtime DLL slots managed by [`ModuleSlots`].
 pub const MODULE_REGION_BASE: u32 = 0x3000_0000;
-/// Distance between consecutive runtime module bases. WinCE satellite
-/// DLLs are tiny; 16 MiB each is absurdly generous and keeps the
-/// arithmetic trivial.
+/// Each slot reserves 16 MiB of guest address space.
 pub const MODULE_REGION_STRIDE: u32 = 0x0100_0000;
-/// One past the last address [`MODULE_REGION_BASE`] may grow into, so
-/// the 16th `LoadLibraryW` fails instead of colliding with the heap.
+/// Exclusive upper bound of the module region, immediately below the high heap.
 pub const MODULE_REGION_END: u32 = 0x5000_0000;
 
 /// "bx lr" in ARM mode (little endian).
@@ -3848,18 +3813,8 @@ impl Thunk {
     }
 }
 
-/// Very small chunk-based heap allocator that hands out chunks from a
-/// fixed guest VA range. Implemented as a free list of free blocks
-/// keyed by start VA, with coalescing on free.
-///
-/// The expected use case is *games* that do a couple thousand small
-/// allocations — fragmentation behaviour is fine for that. We do not
-/// try to compete with `dlmalloc`. Each allocated block is preceded
-/// by an 8-byte header so `free()` can recover the size and link the
-/// block back into the free list.
-/// CE private allocations grow above the executable, in the active 32-MiB
-/// slot. Leave room for the existing writable stack guard and honor PE's
-/// reservation. Higher-based/non-CE images retain the previous flat layout.
+/// Place the main stack and heap above a CE GUI image if they fit in its
+/// 32 MiB slot. Reserve room for the writable guard below the stack.
 fn private_process_layout(image: &LoadedImage) -> Option<(u32, u32, u32)> {
     if image.subsystem != pocket_pe::subsystem::WINDOWS_CE_GUI || image.image_base < 0x10000 {
         return None;
@@ -5071,7 +5026,7 @@ impl Process {
                 DEFAULT_STACK_TOP,
             ));
         let dynamic_exports = build_dynamic_exports(&thunks);
-        // Keep one writable guard page below the nominal stack base.
+        // Keep two writable guard pages below the nominal stack base.
         // ARM prologues may pre-decrement SP before the first store, and
         // Total Commander reaches exactly that boundary during startup.
         cpu.map_region(

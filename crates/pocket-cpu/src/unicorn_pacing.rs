@@ -433,6 +433,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn slice_budget_rejects_an_incorrect_argument_count() {
+        let cpu = UnicornCpu::new().unwrap();
+        // SAFETY: pass the actual unsigned budget even when declaring zero arguments.
+        let result = unsafe { uc_ctl(cpu.uc.get_handle(), ControlType(0x4000_504eu32 as _), 0u32) };
+        assert_eq!(result, uc_error::ARG);
+    }
+
+    #[test]
     fn memory_control_rejects_an_incorrect_argument_count() {
         let cpu = UnicornCpu::new().unwrap();
         // SAFETY: supply the complete payload even though the count is wrong.

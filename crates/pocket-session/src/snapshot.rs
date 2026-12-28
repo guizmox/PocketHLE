@@ -188,12 +188,17 @@ pub fn restore(
     }
 }
 
-pub fn resolve_program(
-    library: &PathBuf,
-    game: &pocket_library::GameEntry,
-    card: &PathBuf,
+fn resolve_program(
+    context: &LaunchContext,
     guest: &str,
+    launch: Option<&std::path::Path>,
 ) -> Result<PathBuf, String> {
+    let LaunchContext {
+        library,
+        game,
+        card,
+        ..
+    } = context;
     if guest
         .split(['\\', '/'])
         .any(|part| part == "." || part == ".." || part.contains(':'))
@@ -223,9 +228,14 @@ pub fn resolve_program(
         vfs.mount_read_only(&paths.install_prefix, &directory);
         roots.push(directory);
     }
-    let path = vfs
+    let mounted = vfs
         .resolve(guest)
-        .ok_or("saved executable is missing from current mounts")?
+        .ok_or("saved executable is missing from current mounts")?;
+    // The main module retains its installed name when a CAB selects a
+    // renderer sibling. Children always use their own guest paths.
+    let path = launch
+        .filter(|_| mounted == game.executable_path(library))
+        .unwrap_or(&mounted)
         .canonicalize()
         .map_err(|error| error.to_string())?;
     if !path.is_file()

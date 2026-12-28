@@ -23,14 +23,12 @@ use pocket_library::{is_gizmondo_game, GameEntry};
 use pocket_session::input::{refresh_gps, SessionInput};
 use pocket_session::launch::{process, Frontend, NativeLaunch, ProcessStartup};
 
-#[cfg(feature = "unicorn")]
-#[path = "runner/snapshots.rs"]
-mod snapshots;
-#[cfg(feature = "unicorn")]
-use pocket_session::snapshot::resolve_program as resolve_snapshot_program;
 #[cfg(all(test, feature = "unicorn"))]
 #[path = "runner/snapshot_tests.rs"]
 mod snapshot_tests;
+#[cfg(feature = "unicorn")]
+#[path = "runner/snapshots.rs"]
+mod snapshots;
 
 fn frame_interval(limit: Option<u32>) -> Option<Duration> {
     match limit {
@@ -241,32 +239,6 @@ impl Runner {
         let snapshot_program = hook.snapshots.program_path().map(str::to_owned);
         #[cfg(not(feature = "unicorn"))]
         let snapshot_program: Option<String> = None;
-        #[cfg(feature = "unicorn")]
-        let game = {
-            let mut game = game;
-            if let Some(path) = snapshot_program.as_deref() {
-                match resolve_snapshot_program(&library_root, &game, &card_root, path) {
-                    Ok(path) => {
-                        game.executable = game.child_executable_reference(&library_root, &path)
-                    }
-                    Err(error) => {
-                        let summary = format!("Cannot restore snapshot: {error}");
-                        let diagnostic = pocket_library::session_diagnostic::startup_failure(
-                            summary.clone(),
-                            Vec::new(),
-                        );
-                        return (
-                            RunOutcome {
-                                summary,
-                                framebuffer: None,
-                            },
-                            Some(diagnostic),
-                        );
-                    }
-                }
-            }
-            game
-        };
         let ((outcome, code), log) = pocket_library::session_diagnostic::capture(|| {
             self.run_process(
                 &library_root,

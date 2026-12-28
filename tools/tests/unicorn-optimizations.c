@@ -9,6 +9,12 @@
 #include <unicorn/unicorn.h>
 #include <unicorn/arm.h>
 
+/* Numeric ABI shared with pocket-cpu's Rust bindings. */
+_Static_assert(UC_CTL_READ(0x504D, 1) == 0x8400504Du, "work counter");
+_Static_assert(UC_CTL_WRITE(0x504D, 2) == 0x4800504Du, "work weights");
+_Static_assert(UC_CTL_WRITE(0x504E, 1) == 0x4400504Eu, "slice budget");
+_Static_assert(UC_CTL_WRITE(0x504F, 5) == 0x5400504Fu, "memory costs");
+
 static void ok(uc_err error) { assert(error == UC_ERR_OK); }
 static void reg(uc_engine *uc, int id, uint32_t value) {
     ok(uc_reg_write(uc, id, &value));
@@ -25,6 +31,9 @@ int main(void) {
     {
         uc_engine *uc;
         ok(uc_open(UC_ARCH_ARM, UC_MODE_ARM, &uc));
+        /* Supply the payload even for malformed controls. */
+        assert(uc_ctl(uc, UC_CTL_WRITE(0x5049, 0), UINT64_C(0)) == UC_ERR_ARG);
+        assert(uc_ctl(uc, UC_CTL_WRITE(0x504C, 0), 0u) == UC_ERR_ARG);
         ok(uc_mem_map(uc, 0x1000, 0x4000, UC_PROT_ALL));
         /* Private executable RAM data writes still invoke the write hook. */
         uint32_t store[] = {0xe5810000, 0xe12fff1e}; /* str r0,[r1]; bx lr */

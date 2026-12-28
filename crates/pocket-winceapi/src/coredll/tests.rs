@@ -11494,19 +11494,22 @@ fn nfs_startup_apis_follow_wince_contracts() {
 }
 
 #[test]
-fn processor_information_layout_and_all_arm_profiles() {
+fn processor_information_and_system_info_agree_on_arm_and_mips() {
+    use super::variadic_abi_tests::AbiCpu;
+    use pocket_cpu::Arch;
     use pocket_kernel::processor_info::PocketPcProcessor;
-    let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let thunk = dummy_thunk();
-    for (processor, name, level) in [
-        (PocketPcProcessor::Pxa270, "PXA270", 5),
-        (PocketPcProcessor::Pxa270At520, "PXA270", 5),
-        (PocketPcProcessor::Pxa255, "PXA255", 5),
-        (PocketPcProcessor::Sa1110, "SA-1110", 4),
-        (PocketPcProcessor::S3c2440, "S3C2440", 4),
-        (PocketPcProcessor::GenericArm, "ARM", 5),
+    for (arch, processor, name, level) in [
+        (Arch::Arm, PocketPcProcessor::Pxa270, "PXA270", 5),
+        (Arch::Arm, PocketPcProcessor::Pxa270At520, "PXA270", 5),
+        (Arch::Arm, PocketPcProcessor::Pxa255, "PXA255", 5),
+        (Arch::Arm, PocketPcProcessor::Sa1110, "SA-1110", 4),
+        (Arch::Arm, PocketPcProcessor::S3c2440, "S3C2440", 4),
+        (Arch::Arm, PocketPcProcessor::GenericArm, "ARM", 5),
+        (Arch::Mips, PocketPcProcessor::Pxa270, "MIPS", 4),
     ] {
+        let mut cpu = AbiCpu(scanf_cpu(), arch);
         kernel.pocketpc_processor = Some(processor);
         for (reg, value) in [
             (ArmReg::R0, 0x01010064),
@@ -11516,8 +11519,9 @@ fn processor_information_layout_and_all_arm_profiles() {
         ] {
             cpu.write_reg(reg, value).unwrap();
         }
-        cpu.write_mem(0x9000, &576u32.to_le_bytes()).unwrap();
-        cpu.write_mem(0x9004, &0x3000u32.to_le_bytes()).unwrap();
+        let stack = 0x9000 + cpu.stack_arg_offset();
+        cpu.write_mem(stack, &576u32.to_le_bytes()).unwrap();
+        cpu.write_mem(stack + 4, &0x3000u32.to_le_bytes()).unwrap();
         cpu.write_mem(0x2240, &[0xaa; 4]).unwrap();
         let mut ctx = CallCtx {
             cpu: &mut cpu,
@@ -11531,17 +11535,31 @@ fn processor_information_layout_and_all_arm_profiles() {
         assert_eq!(ctx.cpu.read_u32_le(0x3000).unwrap(), 576);
         let data = ctx.cpu.read_mem(0x2000, 576).unwrap();
         assert_eq!(u16::from_le_bytes([data[0], data[1]]), 1);
-        assert_eq!(u16::from_le_bytes([data[82], data[83]]), level);
-        let actual = String::from_utf16_lossy(
-            &data[84..164]
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .take_while(|c| *c != 0)
-                .collect::<Vec<_>>(),
-        );
-        assert_eq!(actual, name);
+        let (core, architecture, processor_type, revision) = match arch {
+            Arch::Arm => ("ARM", 5, 2577, level),
+            Arch::Mips => ("MIPS", 1, 4000, 0), // OEM revision unspecified
+        };
+        assert_eq!(u16::from_le_bytes([data[82], data[83]]), revision);
+        let field = |bytes: &[u8]| {
+            String::from_utf16_lossy(
+                &bytes
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|c| *c != 0)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(field(&data[2..82]), core);
+        assert_eq!(field(&data[84..164]), name);
         assert!(data[568..576].iter().all(|v| *v == 0));
         assert_eq!(ctx.cpu.read_u32_le(0x2240).unwrap(), 0xaaaaaaaa);
+
+        ctx.cpu.write_reg(ArmReg::R0, 0x1800).unwrap();
+        get_system_info(&mut ctx).unwrap();
+        assert_eq!(ctx.cpu.read_u32_le(0x1800).unwrap(), architecture);
+        assert_eq!(ctx.cpu.read_u32_le(0x1818).unwrap(), processor_type);
+        assert_eq!(ctx.cpu.read_u32_le(0x181c).unwrap(), 65536);
+        assert_eq!(ctx.cpu.read_u32_le(0x1820).unwrap(), u32::from(level));
     }
 }
 #[test]
@@ -11577,8 +11595,6 @@ fn processor_information_validates_buffers_and_does_not_enable_gizmondo() {
         kernel_io_control(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    let data = PocketPcProcessor::Pxa270.encode(pocket_cpu::Arch::Mips);
-    assert_eq!(&data[2..10], &[b'M', 0, b'I', 0, b'P', 0, b'S', 0]);
 }
 
 #[test]

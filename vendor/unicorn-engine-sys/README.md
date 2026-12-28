@@ -5,10 +5,6 @@ Unicorn Engine
 [![Fuzzing Status](https://oss-fuzz-build-logs.storage.googleapis.com/badges/unicorn.svg)](https://bugs.chromium.org/p/oss-fuzz/issues/list?sort=-opened&can=1&q=proj:unicorn)
 
 
-<p align="center">
-<img width="250" src="docs/unicorn-logo.png">
-</p>
-
 Unicorn is a lightweight, multi-platform, multi-architecture CPU emulator framework, based on [QEMU](http://qemu.org).
 
 Unicorn offers some unparalleled features:
@@ -34,11 +30,9 @@ This project is released under the [GPL license](COPYING).
 Compilation & Docs
 ------------------
 
-See [docs/COMPILE.md](docs/COMPILE.md) file for how to compile and install Unicorn.
-
-More documentation is available in [docs/README.md](docs/README.md).
-
-For common questions, read [docs/FAQ.md](docs/FAQ.md) before raising an issue.
+For the bundled version see the [PocketHLE build guide](../../docs/BUILD.md)
+and [fork notes](POCKETHLE.md). The full upstream manual and FAQ are in the
+Unicorn repository at the [vendored revision](../README.md#unicorn-cpu-backend).
 
 Contact
 -------

@@ -38,17 +38,12 @@ refactor.
 
 1. **Dispatcher keys use a lower-case DLL name with the `.dll` suffix and
    preserve the symbol's case.** Handler keys look like
-   `("coredll.dll", "MessageBoxW")`. Four
-   independent consumers assume this: `WinCeDispatcher::resolve_handler`,
-   `native_thunks::native_thunk_for`, `Dispatcher::constant_for`, and the
-   hard-coded DLL list in `Process::map_into`
-   (`crates/pocket-kernel/src/lib.rs`). CeGCC images write the bare
-   name (`COREDLL`), so `pocket-pe` normalizes it at the loader boundary —
-   see section 7.
+   `("coredll.dll", "MessageBoxW")`. The PE loader normalizes bare names
+   such as `COREDLL` for handler lookup, native and constant thunks, and
+   [dynamic exports](#4-loading-and-iat-strategies).
 2. **`Dispatcher::constant_for` must be deterministic per thunk.** The
-   kernel calls it exactly once per import at load time and bakes the
-   answer into the guest's IAT. A handler that needs to observe mutable
-   state cannot be a constant.
+   loader can bake the answer into guest code. A handler that observes
+   mutable state cannot be a constant.
 3. **The guest entry point is entered with `WinMain` arguments already in
    registers.** The CE loader does this, so PocketHLE-Reborn does too:
    `r0 = hInstance` (`PROCESS_INSTANCE_HANDLE`), `r1 = 0`,
@@ -63,12 +58,9 @@ refactor.
    A swap publishes the rendered result. Supported deferred mapped-GAPI paths
    may delay copying bytes until a real data access; never replay stale bytes
    over a newer GPU image. See the current presentation contract above.
-6. **`WaitForSingleObject` must respect real event state.** Answering
-   every wait with `WAIT_OBJECT_0` makes worker threads exit on their
-   first iteration; Asphalt 2 3D opens its wave device and then never
-   writes a single buffer. An `INFINITE` wait from a *worker* is also a
-   scheduling point: it re-parks the thread at its own thunk so the call
-   re-runs with its arguments intact — see §10.
+6. **`WaitForSingleObject` must respect real event state.** Both main and
+   worker threads can [block and retry](#10-guest-thread-scheduling).
+   Preserve the original handle across retries.
 7. **Worker threads never receive the window queue's synthetic traffic.**
    A worker running its own pump would dispatch forever and the thread
    that actually renders would never get the CPU back
@@ -277,25 +269,27 @@ frontend test targets with Unicorn enabled.
 
 ## 3. The guest address space
 
-Every constant below lives in `crates/pocket-kernel/src/lib.rs`. The map
-is fixed, not discovered — a game that hard-codes an address is relying on
-these exact values.
+Each process has a private 32-bit address space. When a CE GUI image and
+its stack fit in the low 32 MiB slot, the [kernel](../crates/pocket-kernel/src/lib.rs)
+places the main stack above the image using the PE stack reservation or its
+default. The private heap starts above the stack. [Fixed ROM data](WINCE-RUNTIME.md#image-loading-dlls-and-processes)
+can limit that heap. Other images use the fallback stack and high heap below.
 
 | Region | Base | Size / stride | Purpose |
 | --- | --- | --- | --- |
-| Slot 0 alias | `0x0001_0000` | `0x0002_0000` | `SLOT_ALIAS_BASE`. WinCE ran the active process aliased into slot 0; images based at `0x0001_0000` are mapped here *as well as* at their own base. |
-| Module region | `0x3000_0000` | stride `0x0100_0000`, end `0x4000_0000` | `MODULE_REGION_BASE`. Where an image goes when its requested base is taken or unusable. 16 slots. |
-| Heap | `0x5000_0000` | `0x0400_0000` | `HEAP_BASE` / `HEAP_SIZE`. Backs `malloc`, `LocalAlloc`, `VirtualAlloc`, `HeapAlloc` — one backing allocator with distinct private heap owners. |
-| Stack | top `0x6000_0000` | `0x40000` | `DEFAULT_STACK_TOP` / `DEFAULT_STACK_SIZE`. Grows down. Each extra thread gets its own stack below this. |
-| Thunk pool | `0x7000_0000` | `THUNK_STRIDE` = 32 | `THUNK_REGION_BASE`. One 32-byte slot per import. The slot address *is* the identity of the import — see §5. |
+| Slot 0 alias | `0x0001_0000` | `0x0002_0000` | If no image section overlaps this window, copy only the sections that fit at their slot-relative offsets. |
+| Module region | `0x3000_0000` | stride `0x0100_0000` | 32 [reusable DLL slots](../crates/pocket-kernel/src/runtime_tables.rs) below `0x5000_0000` (exclusive). |
+| High heap | `0x5000_0000` | `0x0400_0000` | Additional arena when the private heap exists. Virtual capacity is separate from the RAM budget. |
+| Fallback main stack | top `0x6000_0000` | `0x40000` | Grows down. [Worker stacks](../crates/pocket-winceapi/src/coredll/process_handles.rs) have separate reservations. |
+| Tick page | `0x6FFF_F000` | `0x1000` | The [run loop](#9-run-loop) refreshes the tick count read by the native `GetTickCount` thunk. |
+| Thunk pool | `0x7000_0000` | `THUNK_STRIDE` = 32 | One slot per import. See [dispatch](#5-dispatch) for slot reuse. |
 | Synthetic framebuffer | `0x7800_0000` | screen-sized | `SYNTHETIC_FRAMEBUFFER_BASE`. What `GXBeginDraw` hands the guest when there is no real device buffer. |
 | Kernel traps | `0xF000_0000` | `0x0001_0000` | `KERNEL_TRAP_BASE`. Hooked addresses that are never real code. |
 | Process exit | `0xF000_FF00` | — | `PROCESS_EXIT_TRAMPOLINE_VA`. Initial `LR`; see invariant 4. |
 | Thread exit | `0xF000_FE00` | one per thread | `THREAD_EXIT_TRAMPOLINE_BASE`. Initial `LR` for spawned threads. |
-| User KData page | `0xFFFF_C000` | `0x1000` | `USER_KDATA_PAGE_BASE`. CE's shared read-only kernel page. `USER_KDATA_STRUCT_VA` = `0xFFFF_C800`; the TLS array is at `USER_KDATA_TLS_ARRAY_VA` = `0xFFFF_CB00` with `TLS_SLOT_COUNT` = 64. Games read the tick count straight out of this page instead of calling `GetTickCount`, so it must be kept current every slice. |
+| User KData page | `0xFFFF_C000` | `0x1000` | Read/write. `KDataStruct` at `0xFFFF_C800` exposes the active IDs and [TLS window](#20-tls-context-and-api-errors). |
 
-Sentinel handles, deliberately outside every mapped region so a guest
-that dereferences one faults loudly instead of corrupting data:
+Treat synthetic handles as opaque values.
 
 | Constant | Value |
 | --- | --- |
@@ -306,13 +300,9 @@ that dereferences one faults loudly instead of corrupting data:
 | `GLES_CL_MODULE_HANDLE` | `0x1000_0005` |
 | `HSS_MODULE_HANDLE` | `0x1000_0006` |
 
-`pocket-pe` deliberately does **not** apply WinCE's XIP-in-ROM mapping or
-per-process slot relocation. Each game gets a private flat 32-bit space,
-so one contiguous mapping is enough; base relocations are applied only
-when the requested image base is not free.
+<a id="4-loading-and-the-three-iat-strategies"></a>
 
-
-## 4. Loading, and the three IAT strategies
+## 4. Loading and IAT strategies
 
 CAB import reads both `_setup.xml` and the MSCE directory table. A declared
 install path such as `%CE1%\App\..\Vendor\App` resolves inside `\Program Files`
@@ -320,80 +310,48 @@ before mount selection. The catalogue migration updates the guest installation
 prefix and matching submounts without moving files. Archive members and VFS
 paths still go through their existing traversal checks.
 
-**Which file to load is a decision of its own.** A cabinet from this era
-often ships one executable per 3D chip and leaves the choice to a setup
-DLL that runs at install time. Call of Duty 2's `SETUPDLL.999` probes
-`Software\NVIDIA Corporation\GFSDK` and `\Windows\wmv9decoder2700g.dll`,
-then renames `cod2_goforce.exe` or `cod2_gles.exe` over the `cod2.exe`
-its shortcut points at. The isolated CAB registry setup cannot rename files,
-so following the shortcut lands on the software renderer — a correct run at 13.7 fps
-where the GoForce build does 39.1 fps on the same scenario, with the
-whole GL ES layer sitting unused.
-`pocket_library::accelerated_renderer_build` makes the choice the setup
-DLL would have: when the shortcut target imports none of the GL ES
-drivers we emulate, it looks for a sibling executable whose name extends
-the target's stem, prefers the one importing the driver the cabinet
-itself ships, and hands that back. The guest keeps seeing the installed
-name — `GameEntry::launch_path` and the CLI's CAB path swap the file
-behind the recorded `guest_exe_path`, so `GetModuleFileNameW` still
-answers `\Program Files\COD2\cod2.exe`. Pinned by
-`a_cabinet_that_ships_a_hardware_renderer_build_launches_it` and
-`the_driver_the_cabinet_ships_decides_between_two_hardware_builds`.
+A CAB may ship several renderer builds for one shortcut.
+[`GameEntry::launch_path`](../crates/pocket-library/src/lib.rs) respects an explicit
+EXE choice. For a software build, automatic selection looks for a GLES variant
+whose filename extends the original stem. The guest keeps the installed name.
+
+- Native ARM Pocket PC [profiles](OPTIONS.md#how-cpu-speed-profiles-work) without
+  a GPU keep the shortcut target. Required 3D imports still fail at load time.
+- Paired profiles prefer the variant matching their GPU.
+- Unicorn and the [CLI](../frontends/pocket-cli/src/archive.rs) prefer the variant
+  whose driver ships in the CAB.
 
 CAB registry setup can execute ARM and Thumb callbacks with a staged registry
 and read-only package files. Check the dispatched API, since an installer can
 import functions it never invokes. Commit registry changes only after the
 callbacks complete successfully.
 
-`Process::map_into` (`crates/pocket-kernel/src/lib.rs`) is the whole
-load path. In order:
+[`Process::map_into_with_ce_layout`](../crates/pocket-kernel/src/lib.rs) calls
+the [process mapper](../crates/pocket-kernel/src/process_mapping.rs) in this order.
 
-1. Map each section at `image_base + virtual_address`, honouring the
-   section characteristics for permissions.
-2. If the image is based at `SLOT_ALIAS_BASE`, map it a second time into
-   the slot-0 alias window.
-3. Map the thunk pool, one `THUNK_STRIDE`-byte slot per import.
-4. Map the User KData page and prime the tick fields.
-5. For each import, pick **one** of the four strategies below and write
-   the resulting address into `iat_va`.
-6. Register dynamic exports so `GetProcAddress` can resolve names that
-   were never in the import directory.
+1. Map image sections and the optional [slot alias](#3-the-guest-address-space).
+2. Map the thunk pool and tick page. Patch the primary IAT before the alias.
+   Add dynamic thunks before installing coalesced hooks.
+3. Set up stack and heap, publish entry arguments, then map traps and KData.
 
-The strategies, in the order they are tried:
+The loader tries these four strategies in order for each static import.
 
 | Order | Strategy | Condition | Cost |
 | --- | --- | --- | --- |
-| 1 | **Native guest code** written into the thunk slot | The architecture-specific thunk generator supports the import. ARM COREDLL helpers can use ARM/VFP instructions; MIPS has its own native thunk table. | The native path runs without a host round trip. Hybrid memory helpers trap only on the fallback path. |
-| 2 | **Constant return**: `mov r0, #imm; bx lr` | Native declined *and* `cpu.arch() == Arm` *and* `Dispatcher::constant_for` answers. | Zero host round-trips. Derby's imports hit this ~33% of the time. |
-| 3 | **CPU-local register arithmetic** | ARM COREDLL wide division, remainder and conversion helpers, plus double-precision `sqrt`, `sin` and `cos`, on supported backends. | A Unicorn code callback computes the result and continues through a padded `bx lr` within the same backend run. The original slice deadline and guest floating-point state are preserved. Hooks are removed with their mappings. |
-| 4 | **`bx lr` + code hook** → Rust `Handler` | Everything else. `ARM_BX_LR` = `[0x1e, 0xff, 0x2f, 0xe1]`; MIPS gets `MIPS_JR_RA`. | One host call per guest call. |
+| 1 | Native guest code | ARM/VFP or MIPS helper available | Hybrid memory helpers trap only on fallback. |
+| 2 | Constant return | ARM and an encodable `constant_for` result (invariant 2) | The JIT executes the return inline. |
+| 3 | CPU-local arithmetic | Supported ARM register-only helpers | A Unicorn callback runs within the current CPU slice, preserving its deadline and guest floating-point state. |
+| 4 | Dispatcher hook | Remaining imports | Each call dispatches to Rust through a return stub. |
 
-Strategy 2 is why invariant 2 exists: `constant_for` is consulted once,
-at load time, and its answer is frozen into guest memory. Reserve this strategy
-for answers that are independent of mutable state.
-
-The dynamic-export DLL list in step 6 is maintained in `Process::map_into` /
-`map_into_with_ce_layout` in `crates/pocket-kernel/src/lib.rs`. It includes
-the EGL/GLES2, sensor, shell, networking and utility modules as well as core
-WinCE, GAPI, DirectDraw and GLES1 modules. Consult that list and the dispatcher's
-`dynamic_names` tables when adding an HLE module; handler registration alone
-does not create a dynamically discoverable export.
+For `GetProcAddress` to find an HLE export, include the DLL in the mapper's
+`dynamic_names` list and expose its symbols through the dispatcher. Handler
+registration alone is insufficient.
 
 
 ## 5. Dispatch
 
-A `Thunk` (`crates/pocket-kernel/src/lib.rs`) is the unit of
-identity for an intercepted import:
-
-```rust
-pub struct Thunk {
-    pub thunk_va: u32,        // slot in the thunk pool — the primary key
-    pub iat_va: u32,          // where in the guest IAT the address was written
-    pub dll: String,          // lower-cased, WITH the .dll suffix
-    pub binding: ImportBinding,
-    pub friendly_name: String,
-}
-```
+A [`Thunk`](../crates/pocket-kernel/src/lib.rs) identifies a slot by
+`thunk_va` and records its DLL, import binding and optional resolved name.
 
 A handler returns a `DispatchOutcome` (defined in `crates/pocket-kernel/src/lib.rs`):
 
@@ -558,11 +516,6 @@ repeat, input ordering and the distinction between messages and key-state querie
 
 ### Kernel resource lifetimes
 
-The [process mapper](../crates/pocket-kernel/src/process_mapping.rs) maps image
-sections before patching imports. Write the primary IAT before the optional slot
-alias. Install coalesced hooks after both static and dynamic slots exist.
-Keep the stack and heap setup ahead of the WinCE system pages.
-
 The [VFS open path](../crates/pocket-kernel/src/vfs_open.rs) checks sharing and
 publishes a device lease under the same lock. Keep driver creation fallible
 before advancing the handle counter. Live opens and restored handles share the
@@ -614,28 +567,20 @@ after its press has been queued, so a future release cannot cancel an
 undelivered press. Far-future presses stay queued, so a later-menu action
 cannot land on Cops & Robbers' startup sound prompt.
 
-`message_box_w` (`coredll.rs`) is modal by re-entering its own thunk
-via `JumpTo(ctx.thunk.thunk_va)`, capped at `MESSAGE_BOX_MAX_SPINS`
-= 100 000. Hundreds of identical `MessageBoxW ... status:"trampoline"`
-records in a trace are that mechanism working, not a spin — they are what
-lets the host present frames while the box is up.
+[`message_box_w`](../crates/pocket-winceapi/src/coredll/dialogs.rs) re-enters
+its own thunk via `JumpTo(ctx.thunk.thunk_va)` so the host can present frames
+while a modal dialog waits. `MESSAGE_BOX_MAX_SPINS` bounds unanswered retries.
 
 
-## 10. Threads and the cooperative scheduler
+<a id="10-threads-and-the-cooperative-scheduler"></a>
 
-Within each process, one guest thread runs at a time. There is no host
-thread per guest thread; the scheduler is cooperative and the only scheduling points are
-`Sleep`, `WaitForSingleObject`, `WaitForMultipleObjects`, `GetMessageW`
-and `PeekMessageW`. A guest that spins without calling one of those
-starves every other thread by construction.**A blocking primary-thread `GetMessageW` is itself a scheduling
-point.** Rayman Ultimate parks its engine on a worker thread and runs
-only the classic pump on the primary; the pump's synthetic `WM_PAINT`
-traffic made `GetMessageW` succeed forever, and the parked worker was
-never resumed (`frame_counter` stayed `0`).
-`resume_worker_reenter` (`coredll.rs`) now checks for a parked worker
-before the pump's synthetic answer, resuming it once and re-entering
-the pump afterwards; `GuestThread::parked_in_pump` preserves the
-primary thread's `GetMessageW` call site across that hand-off.
+## 10. Guest thread scheduling
+
+One guest thread runs at a time per process. The [scheduler](../crates/pocket-winceapi/src/coredll/thread_scheduler.rs)
+can switch at API boundaries and when a CPU slice expires. `Sleep`, blocking
+waits and message pumps can yield directly. In particular, `GetMessageW` on
+the main thread checks for ready workers before returning synthetic traffic.
+Workers never receive that traffic (invariant 7).
 
 A rendering worker may run without polling any messages. At an expired
 quantum, a pending WinMM function notification or a consumed buffer for an
@@ -643,96 +588,50 @@ unpaused function device allows the worker to yield to the main pump.
 Polling the cursor does not retire the header or call guest code. The pump
 retains callback ownership and the worker retries the interrupted call.
 
-**`CreateThread` parks the new thread and returns the handle to its
-creator** (invariant 9). It does not enter the thread, `CREATE_SUSPENDED`
-or not — that flag only decides whether `started` is set, i.e. whether
-the scheduler may pick the thread up yet. Entering immediately is the
-obvious-looking implementation and it breaks Toy Golf: its audio thread
-dereferences the mixer at `[r5,#0x38]` that its creator has not stored
-yet, faulting on a NULL read at `0x00000038`.
+[`CreateThread`](../crates/pocket-winceapi/src/coredll/process_handles.rs)
+parks a new thread at its entry point and returns its handle to the creator.
+`CREATE_SUSPENDED` keeps the thread ineligible until resumed.
 
-Two park helpers, both in `coredll.rs`:
+For [recognized objects](../crates/pocket-winceapi/src/coredll/synchronization.rs),
+`WaitForSingleObject` polls on zero timeout. Main and worker threads can both
+[block](../crates/pocket-winceapi/src/coredll/message_dispatch.rs) until a signal
+or the original deadline. An infinite wait has no deadline. The permissive
+`WAIT_OBJECT_0` fallback applies only to unmodeled object classes.
 
-| Helper | Use |
-| --- | --- |
-| `park_worker_at(.., return_r0)` | The call is finished. Resume past it, optionally with a return value in `r0`. |
-| `park_worker_and_reevaluate` | The call is *blocked*. Re-park at `ctx.thunk.thunk_va` so it re-runs later with its arguments untouched. |
-
-The distinction is not cosmetic. An `INFINITE` `WaitForSingleObject` that
-resumes through `park_worker_at` finds `r0` overwritten with a return
-value and waits on that instead of its handle. When the *main* thread
-issues an infinite wait, nothing can signal the object from there, so the
-permissive `WAIT_OBJECT_0` stays — honouring it would deadlock.
-
-`retire_wave_buffer` delivers every [waveOut callback kind](#12-audio--two-transports).
-The Event kind signals the handle that regulates guest refill. Toy Golf's
-missing signal produced 1,036,104 `waveOutWrite` calls after one thread switch.
-
-Worker threads never see the window queue's synthetic traffic
-(invariant 7) — a worker running its own pump would dispatch forever.
+Use `park_worker` for a completed call. A blocked worker uses
+`park_worker_and_reevaluate` to retry the thunk with its arguments intact.
+If no guest thread is ready, the run loop yields outside the execution gate
+so another process can signal the object.
 
 
 ## 11. Removable storage and stream devices
 
-A game that shipped on a card checks the card is still there, and a
-Windows CE program does that through the filesystem rather than through
-any storage API. Three pieces make that work, all reached from
-`CreateFileW`:
+The [VFS](../crates/pocket-kernel/src/vfs.rs) recognizes `Vol:` and the
+Gizmondo `MAS1:` decoder before resolving ordinary file paths.
+`CreateFileW("\\SD Card\\Vol:")` returns a handle for queries on that volume.
 
-**`Vol:` is a handle on a volume, not a file.** CE exposes every mounted
-volume as a `Vol:` pseudo-file inside it, so `CreateFileW("\\SD Card\\Vol:")`
-returns something `DeviceIoControl` accepts for storage queries
-(`crates/pocket-kernel/src/vfs.rs`). `Vfs` keeps those handles in a
-table of their own, apart from open files — nothing reads or writes them,
-and each carries the mount it named so a query can answer about *that*
-volume.
+`OpenVolume::serial` decodes the card marker or derives a stable nonzero
+serial from the host path. Gizmondo uses the backing card's identity even
+when writes go to an overlay.
 
-**A volume has a serial, and for a Gizmondo card it is the card's own.**
-`OpenVolume::serial()` never returns zero, because a guest that asks for
-a serial and gets zero concludes the slot is empty. A Gizmondo card
-states its serial in its own contents: beside the game directory sits a
-four-byte marker file with the same name as that directory
-(`\SD Card\GZGA200045\GZGA200045`), holding the serial of the card the
-title was published on. Reporting that value is what makes the card in
-the slot *be* the one the content was written for, which is what the
-game is really asking. Any other volume gets an FNV-1a hash of its host
-path, forced non-zero: arbitrary, but stable across runs.
-
-**`IOCTL_DISK_GET_STORAGEID` (0x0007_1c24) is a two-call protocol.** It
-fills a `STORAGE_IDENTIFICATION`: four DWORDs — size, flags, then *byte
-offsets from the start of the header* to a manufacturer and a serial
-string — followed by the strings. Two details are load-bearing
-(`coredll.rs`):
-
-- The strings do not fit in the bare header, so the first call fails with
-  the required size in `dwSize`; the caller reallocates and asks again.
-  Truncating instead would hand back a shortened decimal serial, which
-  parses as a different and wrong number.
-- `dwFlags` bit 1 means "serial number invalid". Leave it clear.
-
-Ball Busters reads the serial as
-`strtoul((char *)id + id->dwSerialNumOffset, NULL, 10)`, so answering
-with a zeroed buffer gave offset 0 and serial 0 — an empty slot, and the
-game's "SD card removed" screen instead of its menu.
-
-**`MAS1:` is the Gizmondo's MP3 decoder.** CE exposes the Micronas MAS
-chip behind the console's audio as a stream device; a title plays music
-by opening `MAS1:`, configuring it with a `DeviceIoControl`, and writing
-MP3 frames to it. Nothing here decodes MP3, but the device still has to
-open and accept both, because a missing one is not a case these games
-handle: Ball Busters builds its music player by opening the device first
-and the file second, and on failure leaves the player zeroed — then calls
-it anyway on the next loading tick and dereferences a NULL stream.
-Swallowing the frames is what gets the game past its loading screen.
-
-Both pseudo-devices resolve *before* path resolution, since neither is a
-file and `resolve` would otherwise fail them.
+[`IOCTL_DISK_GET_STORAGEID`](../crates/pocket-winceapi/src/coredll/device_io.rs)
+returns byte offsets to the manufacturer and decimal serial strings in
+`STORAGE_IDENTIFICATION`. Keep the invalid-serial flag clear. If the buffer
+is too small, set `ERROR_INSUFFICIENT_BUFFER` and write the required size
+to `dwSize` when it fits. Never truncate the serial.
 
 
-## 12. Audio — two transports
+<a id="12-audio--two-transports"></a>
 
-[`AudioEngine`](../crates/pocket-kernel/src/audio.rs) mixes guest PCM from
-`waveOut` with decoded HSS/PlaySound voices.
+## 12. Audio
+
+[`AudioEngine`](../crates/pocket-kernel/src/audio.rs) mixes guest `waveOut`
+PCM, decoded HSS/PlaySound voices and Gizmondo MAS playback.
+
+[`MAS1:` writes](../crates/pocket-winceapi/src/coredll/device_io.rs) stream MP3
+frames through a persistent decoder. Each stream has its own PCM queue and
+signals buffer completion as playback advances. Resetting `waveOut` leaves
+MAS playback intact. See [decoder snapshots](SNAPSHOTS.md#handle-coverage).
 
 ### waveOut and WinMM mixer
 
@@ -1186,8 +1085,9 @@ launch, leaves MIPS unchanged and participates in native snapshot compatibility
 without changing the snapshot format. VABS/VNEG use exact sign-bit operations
 in both modes.
 
-The old private Unicorn optimization control, conservative RAM flag, legacy jump
-execution/helper routines and message-pump specialization have been removed.
+Both MIPS PE targets use the same MIPS32 backend. `GetSystemInfo` reports
+an R4000 and `IOCTL_PROCESSOR_INFORMATION` identifies the core as MIPS.
+[ARM profiles](OPTIONS.md#how-cpu-speed-profiles-work) do not apply.
 
 MIPS uses the virtual TLB for flat process mappings when Unicorn accepts
 PocketHLE-Reborn's private mapping-only callback contract. The callback resolves page

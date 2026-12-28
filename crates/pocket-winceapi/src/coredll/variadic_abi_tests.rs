@@ -4,13 +4,16 @@ use pocket_cpu::{stub::StubCpu, Arch, Cpu, CpuError, StopReason};
 
 // Keep the same deterministic memory/register fixture for both ABIs.
 // Only the architecture (and thus the stack home area) changes.
-struct AbiCpu(StubCpu, Arch);
+pub(super) struct AbiCpu(pub(super) StubCpu, pub(super) Arch);
 impl Cpu for AbiCpu {
     fn arch(&self) -> Arch {
         self.1
     }
     fn map_region(&mut self, va: u32, size: u32, prot: Prot) -> Result<(), CpuError> {
         self.0.map_region(va, size, prot)
+    }
+    fn check_guest_access(&self, va: u32, len: u32, required: Prot) -> Result<(), CpuError> {
+        self.0.check_guest_access(va, len, required)
     }
     fn write_mem(&mut self, va: u32, bytes: &[u8]) -> Result<(), CpuError> {
         self.0.write_mem(va, bytes)

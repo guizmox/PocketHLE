@@ -24,14 +24,14 @@ pub fn detect_graphics_api(path: &std::path::Path) -> Option<&'static str> {
 }
 
 #[derive(Clone)]
-struct ModuleGraphics {
-    native_arm: bool,
+pub(super) struct ModuleGraphics {
+    pub(super) native_arm: bool,
     ce_target: Option<(u16, u16)>,
     options: GraphicsOptions,
     label: Option<&'static str>,
     dependencies: std::collections::BTreeSet<String>,
     high_resolution_aware: bool,
-    imported_gles: Option<String>,
+    pub(super) imported_gles: Option<String>,
 }
 
 /// Independent capabilities: a game's highest-priority label can hide a second API.
@@ -275,20 +275,13 @@ fn graphics_cache() -> std::sync::MutexGuard<'static, FileCache<Option<ModuleGra
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
-pub(crate) fn native_arm_cached(path: &std::path::Path) -> Option<bool> {
-    Some(graphics_cache().get(path, read_graphics_module)?.native_arm)
+
+pub(super) fn cached_module(path: &std::path::Path) -> Option<ModuleGraphics> {
+    graphics_cache().get(path, read_graphics_module)
 }
 
-pub(crate) fn imported_gles_driver_cached(path: &std::path::Path) -> Option<String> {
-    graphics_cache()
-        .get(path, read_graphics_module)?
-        .imported_gles
-}
 pub(crate) fn default_screen_size_cached(path: &std::path::Path) -> (u32, u32) {
-    if graphics_cache()
-        .get(path, read_graphics_module)
-        .is_some_and(|m| m.high_resolution_aware)
-    {
+    if cached_module(path).is_some_and(|m| m.high_resolution_aware) {
         (480, 640)
     } else {
         (240, 320)
@@ -369,9 +362,7 @@ pub fn pocketpc_version(
     }
     // Launch variant selection can itself consult the graphics cache.
     let path = game.launch_path(root);
-    let target = graphics_cache()
-        .get(&path, read_graphics_module)?
-        .ce_target?;
+    let target = cached_module(&path)?.ce_target?;
     detected_version(target, installed_bounds(&game.extracted_dir(root)))?
         .0
         .fixed_version()

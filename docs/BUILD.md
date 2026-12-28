@@ -34,11 +34,9 @@ cargo build --release --locked --workspace
 cargo test --locked --workspace -- --test-threads=1 --skip compressed_recording_writes_mp4_through_native_ffmpeg
 python3 tools/check-workspace.py
 python3 tools/tests/test_quality_checks.py
-
-# Build the real CPU backend
-cargo build --release --locked -p pocket-cli --features unicorn
-cargo build --release --locked -p pocket-desktop --features unicorn
 ```
+
+The CLI and Desktop builds enable Unicorn by default.
 
 If `glib-sys` reports missing `glib-2.0.pc`, install `pkg-config libgtk-3-dev`.
 GTK is retained by the native startup-error/help fallback; library file pickers
@@ -278,9 +276,9 @@ the job reports the fallback and runs Clippy on the current revision, as on firs
 pushes and manual runs. Pull requests require a working baseline. Failed builds
 of the current revision and incomplete comparison logs fail the job.
 
-The Markdown links job checks local links, image paths and Markdown anchors.
-It covers the project guides and the vendor index. Run it locally in a Python
-3.10+ virtual environment from the repository root.
+The Markdown job checks local links, images and anchors in all guides,
+including vendored documentation. Run it from the repository root in a
+Python 3.10+ virtual environment.
 
 ```sh
 python -m pip install -r tools/requirements-markdown-links.txt

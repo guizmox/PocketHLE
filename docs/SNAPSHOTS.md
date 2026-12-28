@@ -67,18 +67,19 @@ verification run off the UI/emulation threads while the old session remains live
 Native reads also validate ARM memory/deferred ranges, registers, hooks,
 continuation and thunk indexes without creating a CPU. Managed reads validate
 object/free lists, service references, control graphs, images and resource ranges.
-Every saved process executable is resolved below current application mounts and
-its raw bytes are checked against the captured SHA-256 identity.
+Every executable must stay inside the current application mounts and match
+its saved SHA-256 fingerprint. For a [multi-build CAB](AGENTS.md#4-loading-and-iat-strategies),
+the main process uses the selected renderer build under the installed name.
+Child processes keep their own guest paths.
 
-The semantic manifest compares the requested device/display policy, host rendering
-policy and internal resolution. Native sessions additionally compare the
-effective [processor and GPU profile](OPTIONS.md#how-cpu-speed-profiles-work),
-ARM floating-point mode, active EGL format policy and device identity.
-A saved manual driver has no effect while a historical profile is active.
-Presentation rotation,
-FPS limits, keyboard/controller/grid assignments and physical-provider enablement
-are deliberately outside this manifest. Native restore applies the current host
-presentation ceiling while preserving explicit guest waits.
+The manifest checks the device, display policy and effective internal resolution.
+Native sessions also check [hardware profile IDs](OPTIONS.md#how-cpu-speed-profiles-work),
+ARM floating-point mode and device identity. A fixed GPU overrides the saved
+manual driver. GPU rendering and EGL formats must match when active.
+2D-only profiles ignore both settings.
+
+Rotation, FPS limits, input bindings and host device permissions can change.
+Native restore applies the current presentation ceiling and preserves guest waits.
 
 `PreparedRestore` is opaque to frontends. It owns the exact decoded archive and
 pins the checked target configuration; replacement of the on-disk slot or changes

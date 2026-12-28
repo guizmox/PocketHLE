@@ -702,7 +702,7 @@ impl GameEntry {
         if self.is_windows_ce() || self.settings.import_executable_selected {
             return exe;
         }
-        accelerated_renderer_build(&exe).unwrap_or(exe)
+        renderer_variant(&exe, self.effective_pocketpc_profile(library_root)).unwrap_or(exe)
     }
 
     /// Guest directory the installer would have written this game to,
@@ -5050,41 +5050,29 @@ fn is_guest_dll(path: &Path) -> bool {
         .is_some_and(|pe| pe.is_supported_guest() && pe.is_dll())
 }
 
-/// The GL ES driver libraries PocketHLE answers itself — the same two
-/// names `pocket_winceapi::gles` claims at the import boundary. The
-/// launcher only has to *recognise* a build that draws through a
-/// driver, not service its calls, so it keeps the names here rather
-/// than depending on the emulator core.
-const EMULATED_GLES_DRIVERS: [&str; 2] = ["libgles_cm.dll", "libgles_cl.dll"];
+const GLES_CM_DLL: &str = "libgles_cm.dll";
+const GLES_CL_DLL: &str = "libgles_cl.dll";
+const EMULATED_GLES_DRIVERS: [&str; 2] = [GLES_CM_DLL, GLES_CL_DLL];
 
-/// The accelerated sibling a cabinet's setup DLL would have installed
-/// over `shortcut_target`, if there is one.
-///
-/// A game that shipped one binary per 3D chip installs all of them,
-/// points its Start-menu shortcut at one fixed name, and leaves the
-/// choice to the setup DLL the cabinet declares. Call of Duty 2 is the
-/// worked example: `SETUPDLL.999` imports `RegOpenKeyExW`,
-/// `DeleteAndRenameFile` and `DeleteFileW`, and carries the strings
-/// `Software\NVIDIA Corporation\GFSDK`, `\Windows\wmv9decoder2700g.dll`
-/// and `%s\cod2.exe` / `%s\cod2_gles.exe` / `%s\cod2_goforce.exe`. On a
-/// GoForce handheld it renames `cod2_goforce.exe` (which imports the
-/// bundled `libGLES_CM.dll`) over `cod2.exe`; on an Intel 2700G device,
-/// whose ROM carries `wmv9decoder2700g.dll`, it renames `cod2_gles.exe`
-/// (`libGLES_CL.dll`) instead; a device with neither keeps the
-/// software-rendered `cod2.exe`.
-///
-/// PocketHLE does not run install-time DLLs, so a plain import lands on
-/// the software build — the one case that never touches `pocket-gles`.
-/// The game then rasterises every pixel in emulated ARM code instead of
-/// calling a driver the emulator implements in native Rust, which on
-/// this host costs Call of Duty 2 the difference between 13.7 and 39.1
-/// fps, and far more on a phone. The emulator always provides the
-/// driver, so the accelerated build is the faithful answer.
-///
-/// Returns `None` when the shortcut target already draws through a
-/// driver, when the cabinet ships a single build, or when the siblings
-/// want a driver PocketHLE does not implement.
+/// Automatic renderer selection for a CAB launched without library settings.
 pub fn accelerated_renderer_build(shortcut_target: &Path) -> Option<PathBuf> {
+    renderer_variant(shortcut_target, gpu_profile::PocketPcProfile::Unicorn)
+}
+
+/// A CAB setup DLL can replace its shortcut target with a build for the
+/// installed chip. Select that sibling without renaming any guest files.
+fn renderer_variant(
+    shortcut_target: &Path,
+    profile: gpu_profile::PocketPcProfile,
+) -> Option<PathBuf> {
+    use gpu_profile::GpuCompatibilityProfile;
+    // A CPU-only profile keeps the shortcut target. The loader still reports
+    // unavailable imports when the game actually requires 3D.
+    let preferred = match profile.driver(GpuCompatibilityProfile::Generic)? {
+        GpuCompatibilityProfile::Intel2700g => Some(GLES_CL_DLL),
+        GpuCompatibilityProfile::NvidiaGoforce5500 => Some(GLES_CM_DLL),
+        _ => None,
+    };
     let dir = shortcut_target.parent()?;
     let stem = shortcut_target.file_stem()?.to_str()?.to_ascii_lowercase();
     // WinCE file names are case-insensitive and a cabinet writes
@@ -5100,58 +5088,41 @@ pub fn accelerated_renderer_build(shortcut_target: &Path) -> Option<PathBuf> {
         .collect();
     // Usually there is no accelerated sibling. Do not read/map the main PE just
     // to discover that: the same check is also used while drawing library cards.
-    if !entries.iter().any(|(_, path)| {
+    let sibling = |path: &Path| {
         path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
             let candidate = s.to_ascii_lowercase();
             candidate != stem && candidate.starts_with(&stem)
         })
-    }) || imported_gles_driver(shortcut_target).is_some()
-    {
+    };
+    if !entries.iter().any(|(_, path)| sibling(path)) {
         return None;
     }
-    let mut best: Option<(bool, String, PathBuf)> = None;
-    for (name, path) in &entries {
-        let candidate = match path.file_stem().and_then(|s| s.to_str()) {
-            Some(s) => s.to_ascii_lowercase(),
-            None => continue,
-        };
-        // One family, one game: `cod2` -> `cod2_gles`, `cod2_goforce`.
-        // Without this a shortcut to a launcher could be answered with
-        // some unrelated tool the cabinet happens to install.
-        if candidate == stem || !candidate.starts_with(&stem) {
-            continue;
-        }
-        if !is_guest_exe(path) {
-            continue;
-        }
-        let Some(driver) = imported_gles_driver(path) else {
-            continue;
-        };
-        // Two accelerated builds, one shipped driver: prefer the build
-        // whose driver the cabinet carries. COD2 bundles
-        // `libGLES_CM.dll` for the GoForce build; the 2700G build binds
-        // to the `libGLES_CL.dll` that device's ROM already has.
-        let shipped = entries.iter().any(|(other, _)| *other == driver);
-        let better = match &best {
-            None => true,
-            Some((best_shipped, best_name, _)) => match (shipped, *best_shipped) {
-                (true, false) => true,
-                (false, true) => false,
-                _ => name < best_name,
-            },
-        };
-        if better {
-            best = Some((shipped, name.clone(), path.clone()));
-        }
+    let target = analysis::cached_module(shortcut_target)?;
+    if target.imported_gles.is_some() {
+        return None;
     }
-    let (_, _, chosen) = best?;
+    // A fixed driver takes precedence over a bundled DLL. Break ties by
+    // filename so directory iteration order never decides which PE to run.
+    let (_, chosen) = entries
+        .iter()
+        .filter(|(_, path)| sibling(path) && is_guest_exe(path))
+        .filter_map(|(name, path)| {
+            let candidate = analysis::cached_module(path)?;
+            if candidate.native_arm != target.native_arm {
+                return None;
+            }
+            let driver = candidate.imported_gles?;
+            let matches = preferred == Some(driver.as_str());
+            let shipped = entries.iter().any(|(other, _)| *other == driver);
+            Some(((!matches, !shipped, name), path))
+        })
+        .min_by_key(|(key, _)| *key)?;
     log::info!(
-        "{} is this cabinet's software-renderer build; launching {} instead, the way its \
-         setup DLL would have on a device with a 3D chip",
-        shortcut_target.display(),
+        "Selecting renderer variant {} for {}",
         chosen.display(),
+        shortcut_target.display(),
     );
-    Some(chosen)
+    Some(chosen.clone())
 }
 
 /// Identify static and explicit runtime links to the GLES 2 client library.
@@ -5204,13 +5175,9 @@ fn apply_import_gpu_default(entry: &mut GameEntry, game_dir: &Path) {
     };
     if uses_programmable_gles(&image) {
         entry.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Adreno200;
-    } else if imports("libgles_cl.dll") {
+    } else if imports(GLES_CL_DLL) {
         entry.settings.gpu_compatibility_profile = GpuCompatibilityProfile::Intel2700g;
     }
-}
-
-fn imported_gles_driver(path: &Path) -> Option<String> {
-    analysis::imported_gles_driver_cached(path)
 }
 
 fn now_unix_seconds() -> i64 {
@@ -8150,10 +8117,6 @@ mod tests {
         assert!(is_guest_exe(&exe));
     }
 
-    /// A cabinet that ships one build per 3D chip leaves the pick to its
-    /// setup DLL, which PocketHLE never runs — so the shortcut target is
-    /// the software build, and running it means rasterising in emulated
-    /// ARM code instead of through the emulator's own GL ES.
     #[test]
     fn a_cabinet_that_ships_a_hardware_renderer_build_launches_it() {
         let dir = tmpdir("renderer_build_pick");
@@ -8181,10 +8144,6 @@ mod tests {
         );
     }
 
-    /// The launchers all go through [`GameEntry::launch_path`], so a
-    /// game imported before this fix — its recorded executable is still
-    /// the shortcut target — starts accelerated without a re-import,
-    /// while `GetModuleFileNameW` keeps reporting the installed name.
     #[test]
     fn a_library_entry_launches_the_hardware_renderer_build() {
         let root = tmpdir("renderer_build_entry");
@@ -8198,6 +8157,74 @@ mod tests {
             entry.guest_exe_path().as_deref(),
             Some("\\Program Files\\COD2\\cod2.exe"),
         );
+    }
+
+    #[test]
+    fn renderer_variant_respects_the_hardware_profile_and_explicit_choice() {
+        use gpu_profile::PocketPcProfile;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let mut game = entry_with_install_dir(None);
+        game.executable = "extracted/cod2.exe".into();
+        let dir = game.extracted_dir(root);
+        write_cod2_install(&dir);
+        for bundled in [GLES_CM_DLL, GLES_CL_DLL] {
+            for profile in PocketPcProfile::ALL {
+                game.settings.pocketpc_profile = profile;
+                let expected = match profile {
+                    PocketPcProfile::Unicorn if bundled == GLES_CL_DLL => "cod2_gles.exe",
+                    PocketPcProfile::Unicorn | PocketPcProfile::XdaFlame => "cod2_goforce.exe",
+                    PocketPcProfile::Axim => "cod2_gles.exe",
+                    _ => "cod2.exe",
+                };
+                game.settings.import_executable_selected = false;
+                assert_eq!(game.launch_path(root), dir.join(expected), "{profile:?}");
+                game.settings.import_executable_selected = true;
+                assert_eq!(game.launch_path(root), dir.join("cod2.exe"));
+            }
+            if bundled == GLES_CM_DLL {
+                fs::rename(dir.join("libGLES_CM.dll"), dir.join("libGLES_CL.dll")).unwrap();
+            }
+        }
+        // The loader must still diagnose a 3D-only target on a 2D device.
+        game.executable = "extracted/cod2_gles.exe".into();
+        game.settings.pocketpc_profile = PocketPcProfile::Sa1110;
+        for explicit in [false, true] {
+            game.settings.import_executable_selected = explicit;
+            assert_eq!(game.launch_path(root), dir.join("cod2_gles.exe"));
+        }
+    }
+
+    #[test]
+    fn renderer_variants_do_not_switch_between_arm_and_mips() {
+        use gpu_profile::PocketPcProfile;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let mut game = entry_with_install_dir(None);
+        game.executable = "extracted/game.exe".into();
+        let dir = game.extracted_dir(root);
+        let target = game.executable_path(root);
+        let sibling = dir.join("game_mips_hw.exe");
+        write_pe_importing(&target, &["coredll.dll"]);
+        write_pe_importing(&sibling, &[GLES_CM_DLL]);
+        let make_mips = |path: &Path| {
+            let mut pe = fs::read(path).unwrap();
+            pe[0x84..0x86].copy_from_slice(&pocket_pe::machine::MIPS_R4000.to_le_bytes());
+            fs::write(path, pe).unwrap();
+        };
+        make_mips(&sibling);
+        game.settings.pocketpc_profile = PocketPcProfile::XdaFlame;
+        assert_eq!(game.launch_path(root), target);
+        game.executable = "extracted/game_mips.exe".into();
+        let mips = game.executable_path(root);
+        write_pe_importing(&mips, &["coredll.dll"]);
+        make_mips(&mips);
+        game.settings.pocketpc_profile = PocketPcProfile::Sa1110;
+        assert_eq!(
+            game.effective_pocketpc_profile(root),
+            PocketPcProfile::Unicorn
+        );
+        assert_eq!(game.launch_path(root), sibling);
     }
 
     #[test]

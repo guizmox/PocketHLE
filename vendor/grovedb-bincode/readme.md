@@ -1,5 +1,4 @@
 # Bincode
-<img align="right" src="./logo.svg" />
 
 [![CI](https://github.com/bincode-org/bincode/workflows/CI/badge.svg)](https://github.com/bincode-org/bincode/actions)
 [![](https://img.shields.io/crates/v/bincode.svg)](https://crates.io/crates/bincode)

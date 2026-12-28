@@ -11,8 +11,6 @@
 
 
 <div align="center">
-<a href="https://www.rerun.io/"><img src="media/rerun_io_logo.png" width="250"></a>
-
 egui development is sponsored by [Rerun](https://www.rerun.io/), a startup building<br>
 an SDK for visualizing streams of multimodal data.
 </div>
@@ -46,7 +44,7 @@ ui.label(format!("Hello '{name}', age {age}"));
 ui.image(egui::include_image!("ferris.png"));
 ```
 
-<img alt="Dark mode" src="media/demo.gif"> &nbsp; &nbsp; <img alt="Light mode" src="media/demo_light_mode.png" height="278">
+Try the [demo](#demo) in dark or light mode.
 
 ## Sections:
 
@@ -135,12 +133,7 @@ Still, egui can be used to create professional looking applications, like [the R
 * Label text selection
 * And more!
 
-<img src="media/widget_gallery_0.23.gif" width="50%">
-
-Light Theme:
-
-<img src="media/widget_gallery_0.23_light.png" width="50%">
-
+See the widget gallery in the [web demo](#demo).
 
 ## Dependencies
 `egui` has a minimal set of default dependencies:
@@ -283,9 +276,7 @@ Yes! You can customize the colors, spacing, fonts and sizes of everything using 
 
 This is not yet as powerful as say CSS, [but this is going to improve](https://github.com/emilk/egui/issues/3284).
 
-Here is an example (from https://github.com/a-liashenko/TinyPomodoro):
-
-<img src="media/pompodoro-skin.png" width="50%">
+See [TinyPomodoro](https://github.com/a-liashenko/TinyPomodoro) for an example.
 
 ### How do I use egui with `async`?
 If you call `.await` in your GUI code, the UI will freeze, which is very bad UX. Instead, keep the GUI thread non-blocking and communicate with any concurrent tasks (`async` tasks or other threads) with something like:
@@ -393,8 +384,6 @@ Default fonts:
 ---
 
 <div align="center">
-<a href="https://www.rerun.io/"><img src="media/rerun_io_logo.png" width="440"></a>
-
 egui development is sponsored by [Rerun](https://www.rerun.io/), a startup building<br>
 an SDK for visualizing streams of multimodal data.
 </div>

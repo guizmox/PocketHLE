@@ -80,11 +80,7 @@ def main() -> int:
         page.close()
         return page
 
-    sources = sorted(
-        path for path in files
-        if path.lower().endswith(".md")
-        and (not path.startswith("vendor/") or path == "vendor/README.md")
-    )
+    sources = sorted(path for path in files if path.lower().endswith(".md"))
     failures = 0
     checked = 0
     for path in sources:

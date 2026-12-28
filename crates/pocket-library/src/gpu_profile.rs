@@ -115,10 +115,13 @@ impl PocketPcProfile {
 }
 
 impl crate::GameEntry {
+    // Resolve the original executable first. The profile itself selects a
+    // renderer variant, so consulting launch_path here would recurse.
     fn supports_arm_profile(&self, root: &std::path::Path) -> bool {
         !self.is_windows_ce()
             && !crate::is_gizmondo_game(self, root)
-            && crate::analysis::native_arm_cached(&self.launch_path(root)) != Some(false)
+            && crate::analysis::cached_module(&self.executable_path(root))
+                .is_none_or(|image| image.native_arm)
     }
 
     pub fn effective_pocketpc_profile(&self, root: &std::path::Path) -> PocketPcProfile {
@@ -182,10 +185,11 @@ pub struct DisplayChoices {
 
 impl DisplayChoices {
     pub fn for_game(game: &crate::GameEntry, root: &std::path::Path) -> Self {
+        let path = game.launch_path(root);
         Self {
             supports_arm_profile: game.supports_arm_profile(root),
-            graphics: crate::analysis::graphics_options(&game.launch_path(root)),
-            automatic_size: crate::analysis::default_screen_size_cached(&game.launch_path(root)),
+            graphics: crate::analysis::graphics_options(&path),
+            automatic_size: crate::analysis::default_screen_size_cached(&path),
         }
     }
 

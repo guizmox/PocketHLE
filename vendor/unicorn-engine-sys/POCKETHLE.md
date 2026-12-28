@@ -14,9 +14,9 @@ licenses and architecture sources are retained.
 - Watch source files relative to this crate so Cargo rebuilds native code after
   changes to the vendored sources.
 
-This changes the small destination lookup cache, not the TCG generated-code
-buffer. No executable signatures, game names or game-specific algorithms are
-used. The experimental cross-page chaining change was rejected and is absent.
+The TCG generated-code buffer keeps its original size. PocketHLE enables
+direct ARM links across pages only with its identity-mapped virtual TLB.
+Changing TLB mode disables those links.
 
 ## Reproduce the comparison
 
@@ -122,7 +122,8 @@ five one-byte costs in order: single add/subtract, single multiply, integer
 ↔ single conversion, single ↔ double conversion and single comparison.
 Reading returns the cumulative `uint64_t` through a pointer.
 Changing either word flushes translated code.
-Zero weights emit no accounting code. A block weight of one alone counts entries.
+Zero weights in both words disable block accounting. A block weight of one
+alone counts entries. Memory probes are configured independently.
 
 The ARM and Thumb decoders resolve one cost per block at translation time.
 Directly chained entries count too. Faults and skipped conditional instructions
@@ -130,9 +131,10 @@ can overestimate work because the entire block is charged at entry. The counter
 is host telemetry and stays outside guest snapshots.
 
 Private write control `0x504E` sets a work budget per run. A nonzero budget
-yields before the next block once exhausted. Paced engines request 0.5 ms of
-modeled work per slice so the scheduler can refresh the guest tick page.
-Zero leaves only the normal host time limit.
+yields before the next block once exhausted. Paced engines request 0.5 ms
+of estimated JIT work per slice so the scheduler can refresh the guest tick
+page. Host CRT transfers are charged separately on return to the scheduler.
+A zero budget leaves only the normal host time limit.
 
 Private control `0x504F` takes packed line/page miss costs (low/high 32 bits)
 and four unsigned values for write allocation, window size, cost per pair

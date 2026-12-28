@@ -14,12 +14,6 @@ pub(super) enum Archive {
     Managed(pocket_netcf::snapshot::ManagedSnapshot),
 }
 impl Archive {
-    pub fn program_path(&self) -> &str {
-        match self {
-            Self::Native(s) => s.program_path(),
-            Self::Managed(s) => s.program_path(),
-        }
-    }
     fn engine(&self) -> crate::compatibility::Engine {
         match self {
             Self::Native(_) => crate::compatibility::Engine::Arm,
@@ -146,9 +140,33 @@ impl std::fmt::Debug for PreparedRestore {
             .finish_non_exhaustive()
     }
 }
-pub fn prepare(context: &LaunchContext) -> Result<Option<PreparedRestore>, String> {
+fn verify_program(
+    context: &LaunchContext,
+    (guest, expected): (&str, [u8; 32]),
+    launch: Option<&std::path::Path>,
+) -> Result<PathBuf, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
+    let path = super::resolve_program(context, guest, launch)?;
+    let mut file = std::fs::File::open(&path)
+        .map_err(|e| format!("Cannot read saved executable {guest}: {e}"))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+    }
+    let actual: [u8; 32] = digest.finalize().into();
+    if actual != expected {
+        return Err(format!("Snapshot executable has changed: {guest}"));
+    }
+    Ok(path)
+}
+
+pub fn prepare(context: &LaunchContext) -> Result<Option<PreparedRestore>, String> {
     let Some((timestamp, archive)) = load(context)? else {
         return Ok(None);
     };
@@ -156,30 +174,20 @@ pub fn prepare(context: &LaunchContext) -> Result<Option<PreparedRestore>, Strin
         archive.environment(),
         &crate::compatibility::environment(context, archive.engine()),
     )?;
-    for (guest, expected) in archive.identities() {
-        let path = super::resolve_program(&context.library, &context.game, &context.card, guest)?;
-        let mut file = std::fs::File::open(&path)
-            .map_err(|e| format!("Cannot read saved executable {guest}: {e}"))?;
-        let mut digest = Sha256::new();
-        let mut buffer = [0; 64 * 1024];
-        loop {
-            let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            digest.update(&buffer[..n]);
-        }
-        let actual: [u8; 32] = digest.finalize().into();
-        if actual != expected {
-            return Err(format!("Snapshot executable has changed: {guest}"));
-        }
+    // The root identity always precedes any suspended children.
+    let mut identities = archive.identities().into_iter();
+    let root = identities.next().ok_or("Snapshot has no executable")?;
+    let game = &context.game;
+    let launch = if game.is_windows_ce() || pocket_library::is_gizmondo_game(game, &context.library)
+    {
+        None
+    } else {
+        Some(game.launch_path(&context.library))
+    };
+    let executable = verify_program(context, root, launch.as_deref())?;
+    for child in identities {
+        verify_program(context, child, None)?;
     }
-    let executable = super::resolve_program(
-        &context.library,
-        &context.game,
-        &context.card,
-        archive.program_path(),
-    )?;
     Ok(Some(PreparedRestore {
         timestamp,
         archive,
@@ -200,4 +208,53 @@ pub fn prepare_async(context: LaunchContext) -> Result<Preparation, String> {
         })
         .map_err(|e| format!("Cannot start snapshot verification: {e}"))?;
     Ok(receiver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    #[test]
+    fn only_the_main_module_uses_the_verified_renderer_variant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game: pocket_library::GameEntry = serde_json::from_value(serde_json::json!({
+            "id": "test", "display_name": "Test", "source_cab": "test.cab",
+            "executable": "extracted/main.exe", "platform": "pocket_pc"
+        }))
+        .unwrap();
+        let ctx = LaunchContext {
+            library: tmp.path().into(),
+            card: game.extracted_dir(tmp.path()),
+            game,
+            config: Default::default(),
+        };
+        fs::create_dir_all(&ctx.card).unwrap();
+        let original = ctx.game.executable_path(&ctx.library);
+        let variant = ctx.card.join("main_3d.exe");
+        let outside = tmp.path().join("outside.exe");
+        fs::write(&original, b"software").unwrap();
+        fs::write(&variant, b"hardware").unwrap();
+        fs::write(&outside, b"hardware").unwrap();
+        let guest = ctx
+            .game
+            .guest_launch_paths(&ctx.library)
+            .unwrap()
+            .module_path;
+        let identity = (guest.as_str(), Sha256::digest(b"hardware").into());
+        assert_eq!(
+            verify_program(&ctx, identity, Some(&variant)).unwrap(),
+            variant.canonicalize().unwrap()
+        );
+        assert!(verify_program(&ctx, identity, Some(&outside)).is_err());
+        assert!(verify_program(&ctx, identity, None).is_err());
+        let child = (guest.as_str(), Sha256::digest(b"software").into());
+        assert_eq!(
+            verify_program(&ctx, child, None).unwrap(),
+            original.canonicalize().unwrap()
+        );
+        fs::write(&variant, b"changed").unwrap();
+        assert!(verify_program(&ctx, identity, Some(&variant)).is_err());
+    }
 }
