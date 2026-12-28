@@ -30,7 +30,7 @@ impl RuntimeNotices {
             }
         }
         if let Some(message) = self.dependency.clone() {
-            egui::Window::new("PocketPC dependency")
+            egui::Window::new("PocketPC/WinMobile dependency")
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .collapsible(false)
                 .resizable(true)

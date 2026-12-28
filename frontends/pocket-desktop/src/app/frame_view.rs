@@ -188,7 +188,7 @@ impl PocketLauncher {
                     });
                 }
                 Screen::GameSettings if self.stylus.editing() => {
-                    ui.heading("PocketPC controls");
+                    ui.heading("PocketPC/WinMobile controls");
                     self.ui_stylus_editor(ui.ctx());
                 }
                 Screen::GameSettings if self.grid.preview() => {

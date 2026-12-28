@@ -41,7 +41,7 @@ Both files remain on disk after the lock is released.
 The virtual filesystem (VFS) checks the most specific folder first. At the
 same mount point, writable files take priority over installed files.
 
-- **Pocket PC** uses `saves/` for the game's save path, usually its install
+- **PocketPC/WinMobile** uses `saves/` for the game's save path, usually its install
   folder. **My Documents** imports go to `saves/my-documents/`, or directly
   to `saves/` when the save path is already `\My Documents`.
 - **Standalone Gizmondo** keeps SD card changes and documents private to the game.
@@ -49,7 +49,7 @@ same mount point, writable files take priority over installed files.
   the original image.
 
 For example, importing `notes.txt` into **Device Root (shared) → My Documents**
-makes it available to Pocket PC games at `\My Documents\notes.txt`. Importing
+makes it available to PocketPC/WinMobile games at `\My Documents\notes.txt`. Importing
 another copy through **My Documents** gives that game its own version and
 leaves the shared file intact.
 

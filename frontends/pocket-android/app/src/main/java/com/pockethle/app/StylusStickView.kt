@@ -14,7 +14,7 @@ internal class StylusStickView(context: Context) : View(context) {
     private var pointer = -1
     private var xAxis = 0f
     private var yAxis = 0f
-    init { contentDescription = "Pocket PC stylus / look stick"; isClickable = true }
+    init { contentDescription = "PocketPC/WinMobile stylus / look stick"; isClickable = true }
     fun clearInput() { pointer = -1; xAxis = 0f; yAxis = 0f; onAim?.invoke(0f, 0f); invalidate() }
     override fun onDraw(canvas: Canvas) {
         val r = minOf(width, height) * .43f

@@ -89,7 +89,7 @@ impl PocketLauncher {
                         if crate::controller_ui::button(ui, "Gizmondo").clicked() {
                             choice = Some(pocket_library::GamePlatform::Gizmondo);
                         }
-                        if crate::controller_ui::button(ui, "Pocket PC").clicked() {
+                        if crate::controller_ui::button(ui, "PocketPC/WinMobile").clicked() {
                             choice = Some(pocket_library::GamePlatform::PocketPc);
                         }
                         if crate::controller_ui::button(ui, "Windows CE").clicked() {

@@ -33,7 +33,7 @@
     <string name="pref_screen_summary">Screen size reported to the game. Choose the size the game was designed for; this does not rotate the picture. Restart the game to apply.</string>
 
     <string-array name="screen_entries">
-        <item>Automatic (Pocket PC)</item>
+        <item>Automatic (PocketPC/WinMobile)</item>
         <item>240x320 (QVGA portrait)</item>
         <item>320x240 (landscape)</item>
         <item>176x220 (small)</item>

@@ -39,14 +39,14 @@ The [Desktop prompts](FRONTENDS.md#desktop-button-toolbar) use SDL3 labels or
 position arrows. Saved guest assignments remain positional.
 
 Use the shared [factory profiles](FRONTENDS.md#factory-input-profiles) for the
-PocketPC and Gizmondo guest tables, and [host shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
+PocketPC/WinMobile and Gizmondo guest tables, and [host shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 for View/Menu tap/hold actions and reserved keys. Those tables are maintained in
 one place rather than copied into a second Deck preset. View and Menu are the
 small upper-left and upper-right buttons, not L1/R1. SteamOS may consume Guide or
 Extra before PocketHLE-Reborn receives them.
 
-PocketPC's right stick is fixed to the stylus; double-click R3 changes its mode.
-See [stylus modes](FRONTENDS.md#pocketpc-right-stick-stylus-modes) for click timing,
+The PocketPC/WinMobile right stick is fixed to the stylus; double-click R3 changes its mode.
+See [stylus modes](FRONTENDS.md#pocketpcwinmobile-right-stick-stylus-modes) for click timing,
 keyboard assignment, speed and per-game grid conflicts.
 
 ## Library and settings
@@ -56,7 +56,7 @@ stick to navigate, **A** to open or confirm and **Y** to go back. In settings,
 up/down selects a control and left/right adjusts sliders. Press A to open a
 list, browse with up/down, then press A to accept or Y to cancel.
 
-- **L1/R1** cycle through Gizmondo, PocketPC, Windows CE and Recordings.
+- **L1/R1** cycle through Gizmondo, PocketPC/WinMobile, Windows CE Images and Recordings.
 - **L2/R2** move to the previous or next enabled toolbar button.
 - **Y** returns from the toolbar to the page. **X** opens game search.
 - On a game card, **A** launches and **B** opens the game menu. Y returns
@@ -67,7 +67,7 @@ list, browse with up/down, then press A to accept or Y to cancel.
   Shift changes case, Apply accepts and Y cancels.
 
 In [Colors startup](GIZMONDO.md#colors), select **Start** and press A to launch.
-In PocketPC and Gizmondo sessions, Menu
+In PocketPC/WinMobile and Gizmondo sessions, Menu
 cycles the [running application's filter](OPTIONS.md#presentation-filter).
 During [texture capture](OPTIONS.md#capture-a-route), Menu opens the capture actions instead.
 
@@ -89,7 +89,7 @@ physical feedback and the complete workflow are maintained in
 
 The [settings reference](OPTIONS.md) lists shared and Desktop-specific options.
 L2/R2 skip disabled toolbar buttons. Finger scrolling and mouse/trackpad
-selection retain the page offset. Controller navigation reveals its target. In [Compatibility](FRONTENDS.md#pocket-pc-compatibility), use the D-pad or
+selection retain the page offset. Controller navigation reveals its target. In [Compatibility](FRONTENDS.md#pocketpcwinmobile-compatibility), use the D-pad or
 stick to navigate and A to choose a value, confirm or open game settings. See
 [toolbar behavior](FRONTENDS.md#desktop-button-toolbar) and
 [focus/dialog rules](FRONTENDS.md#desktop-focus-and-import-launch-settings-prompt).

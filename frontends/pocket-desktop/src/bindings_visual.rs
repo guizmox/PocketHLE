@@ -1032,7 +1032,7 @@ impl Editor {
     pub fn profile(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label("Device profile");
-            for (value, label) in [(false, "Pocket PC"), (true, "Gizmondo")] {
+            for (value, label) in [(false, "PocketPC/WinMobile"), (true, "Gizmondo")] {
                 if crate::controller_ui::selectable_value(ui, &mut self.gizmondo, value, label)
                     .changed()
                 {

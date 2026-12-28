@@ -1,25 +1,25 @@
 # Settings and options
 
 This is the reference for settings exposed by the Desktop and Android interfaces.
-It covers emulator defaults and settings for individual PocketPC, Gizmondo and
+It covers emulator defaults and settings for individual PocketPC/WinMobile, Gizmondo and
 Windows CE entries.
 For one game, open its menu and choose **Settings**. For defaults, choose
 [Emulator](#emulator-options) or open **Platforms** and select
-[PocketPC](#global-pocketpc-options) or
+[PocketPC/WinMobile](#global-pocketpcwinmobile-options) or
 [Gizmondo](#global-gizmondo-options). To change a GTShell profile's SIM,
 server or SD card, [open that profile](GIZMONDO.md#gtshell-launch-options).
 For controls, see [Frontend workflows](FRONTENDS.md#factory-input-profiles).
 For rendering details and limits, see [Graphics](GPU.md).
 
 Unless marked **Desktop only** or **Android only**, settings apply to both host
-platforms. **PocketPC** and **Gizmondo** identify the emulated device, independently
+platforms. **PocketPC/WinMobile** and **Gizmondo** identify the emulated device, independently
 of the host platform. Platform-specific headings apply to every row below them.
 
 ## Where to change settings
 
 On Desktop, **Settings** groups **Emulator**, **Game options**, **Input** and
 **Platforms**. Under **Input**, select **Keyboard** or **Controller**.
-Under **Platforms**, switch between **PocketPC** and **Gizmondo**. **Save**
+Under **Platforms**, switch between **PocketPC/WinMobile** and **Gizmondo**. **Save**
 applies changes to both tabs and **Cancel** discards the draft.
 
 On Android, open **Settings → Platforms** from the library and choose the
@@ -85,8 +85,8 @@ Open **Settings → Display and controls**.
 | Option | Choices and behavior |
 | --- | --- |
 | **Control opacity** | 10–100%; adjusts the on-screen control overlay. |
-| PocketPC arrows and stick size | **Normal** or **Big**. Bigger controls can reduce the space available for the game image. |
-| Gizmondo arrows and action buttons size | **Normal** or **Big**. Independent of the PocketPC control size. |
+| PocketPC/WinMobile arrows and stick size | **Normal** or **Big**. Bigger controls can reduce the space available for the game image. |
+| Gizmondo arrows and action buttons size | **Normal** or **Big**. Independent of the PocketPC/WinMobile control size. |
 
 ## Presentation filter
 
@@ -100,7 +100,7 @@ Lanczos, Bilinear and Nearest.
 | Desktop | While the application is running, choose **Features → Scaling Filter** or press **F9** to cycle filters. |
 | Android | Open the entry's **Settings → Graphics → Scaling Filter** to choose a filter. Press **F9** on an external keyboard while the application is running to cycle filters immediately. |
 
-For PocketPC and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
+For PocketPC/WinMobile and Gizmondo, [controller shortcuts](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 also cycle the current entry's filter. See [filter choices and rendering cost](GPU.md#display-size-and-filters).
 
 ## Shaders
@@ -341,7 +341,7 @@ executables ignore this choice. Standalone Windows CE images use their own setti
 
 | Processor profile | Graphics available to the game |
 | --- | --- |
-| **Unicorn ARM CPU** (default) | Full speed. Automatic or manual [GLES driver](GPU.md#pocketpc-graphics-compatibility-options), including GLES 2.0. Direct3D Mobile available. |
+| **Unicorn ARM CPU** (default) | Full speed. Automatic or manual [GLES driver](GPU.md#pocketpcwinmobile-graphics-compatibility-options), including GLES 2.0. Direct3D Mobile available. |
 | StrongARM SA-1110 (206 MHz), Samsung S3C2440 (400 MHz), Intel PXA255 (400 MHz) | 2D only |
 | Intel PXA270 (520 or 624 MHz) without a GPU | 2D only |
 | Intel PXA270 (520 MHz) + GoForce 5500 (O₂ XDA Flame) | GLES 1.1 Common and Direct3D Mobile |
@@ -364,14 +364,14 @@ unchanged but can affect host speed, rounding and the path a game takes.
 Leave it off for reference measurements. Use the same profile and VFP mode
 to [restore a snapshot](SNAPSHOTS.md).
 
-## Global PocketPC options
+## Global PocketPC/WinMobile options
 
-Open **Settings → Platforms → PocketPC** for PocketPC and Windows Mobile defaults.
+Open **Settings → Platforms → PocketPC/WinMobile** for platform defaults.
 Android groups the layout choice under **Touch controls**.
 
 | Option | Choices and behavior |
 | --- | --- |
-| **Tilt input (accelerometer)** | **Use physical accelerometer**, **Simulate left/right tilt with arrows**, **Simulate tilt in four directions with arrows**. Per-game PocketPC settings can override this default. |
+| **Tilt input (accelerometer)** | **Use physical accelerometer**, **Simulate left/right tilt with arrows**, **Simulate tilt in four directions with arrows**. Per-game PocketPC/WinMobile settings can override this default. |
 | **Touch layout** | Android only: **Classic** or **Controller**, default Classic. Same guest commands, different on-screen arrangement; independent of per-game Control mode. |
 
 Tilt input supplies the *guest accelerometer*. It is different from the
@@ -391,7 +391,7 @@ to Gizmondo entries, including imported GTShell profiles.
 | **Bluetooth hardware (Classic / RFCOMM)** | Enables the supported real Bluetooth Classic provider; does not emulate a remote peer. Requires host hardware, service and permissions. |
 | **Camera hardware (CAM1)** | Allows the game to acquire the host camera when requested. Android uses the supported device camera provider. |
 | **Maximize screen size by allowing controls to overflow it** | Android only. Allows controls to overlap the game to leave a larger image; aspect ratio is preserved. Off by default. |
-| **Gizmondo Real Hardware Speed Emulation** | Off by default. On next launch, approximate the 400 MHz S3C2440 CPU and [GoForce 4500 GPU](GPU.md#experimental-gles-1x-timing) for Gizmondo and GTShell. Independent of PocketPC settings. |
+| **Gizmondo Real Hardware Speed Emulation** | Off by default. On next launch, approximate the 400 MHz S3C2440 CPU and [GoForce 4500 GPU](GPU.md#experimental-gles-1x-timing) for Gizmondo and GTShell. Independent of PocketPC/WinMobile settings. |
 
 GPS, Bluetooth and camera access default to on. The host still needs supported
 hardware and the required permissions. See the [Gizmondo service guide](GIZMONDO.md)
@@ -400,13 +400,13 @@ for providers and platform limits.
 ## Keyboard and external controller options
 
 Open **Settings → Input** on Desktop or **Settings → Controls → Input** on
-Android. Select **Keyboard** or **Controller**. PocketPC and Gizmondo support
+Android. Select **Keyboard** or **Controller**. PocketPC/WinMobile and Gizmondo support
 separate assignments for short and long presses.
 See the [input editor workflow](FRONTENDS.md#visual-input-editor--desktop-and-android)
 for capture, timing, reset and saving.
 
 **Stylus speed (pixels)** ranges from 30 to 1200, default 240. It controls
-PocketPC relative stylus movement. The controller editor uses connected host
+PocketPC/WinMobile relative stylus movement. The controller editor uses connected host
 controllers; pairing and driver configuration remain host OS tasks.
 
 Both profiles let you assign **Toggle shader**, **Save Snapshot** and
@@ -416,7 +416,7 @@ be assigned to guest commands or grid zones. See the
 [host shortcut table](FRONTENDS.md#colors-physical-feedback-and-host-shortcuts)
 for the full command list, reset behavior and immutable shortcuts.
 
-## Per-game PocketPC options
+## Per-game PocketPC/WinMobile options
 
 Start with the [processor profile](#how-cpu-speed-profiles-work) for native ARM games.
 
@@ -434,9 +434,9 @@ Start with the [processor profile](#how-cpu-speed-profiles-work) for native ARM 
 
 For a physical keyboard, open the game's settings, select **Controls →
 Control mode → Direct Keyboard** and relaunch. For games that start another
-program, set the mode on the launcher entry. PocketPC defaults to **Normal**.
+program, set the mode on the launcher entry. PocketPC/WinMobile defaults to **Normal**.
 
-[Direct Keyboard](FRONTENDS.md#direct-keyboard-input) keeps host shortcuts reserved. It temporarily disables tilt simulation, accelerometer mapping, Smartphone keypad mapping and action/P swaps. The saved values are available again when you switch modes. The PocketPC gamepad dead zone remains adjustable.
+[Direct Keyboard](FRONTENDS.md#direct-keyboard-input) keeps host shortcuts reserved. It temporarily disables tilt simulation, accelerometer mapping, Smartphone keypad mapping and action/P swaps. The saved values are available again when you switch modes. The PocketPC/WinMobile gamepad dead zone remains adjustable.
 
 **Smartphone keypad mapping** sends the following keys.
 
@@ -469,7 +469,7 @@ stylus; it does not add a multitouch API to a game.
 
 When OpenGL ES is detected, native ARM games offer **GPU compatibility
 profile** under Unicorn and **OpenGL ES surface format** on profiles with 3D.
-Other PocketPC executables retain both choices.
+Other PocketPC/WinMobile executables retain both choices.
 **GAPI display compatibility** appears only for GAPI drawing. A game using
 GAPI just for buttons does not need it. A game using both graphics APIs can
 show both sets of controls. Changing the launch executable can change which
@@ -495,7 +495,7 @@ and restart the game. This edition checks for landscape dimensions even though
 its warning asks for portrait. Rotating the picture cannot change that check.
 
 Import and executable selection can detect GLES 2.0. Under Unicorn, the
-[compatibility dialog](FRONTENDS.md#pocket-pc-compatibility) can ask which
+[compatibility dialog](FRONTENDS.md#pocketpcwinmobile-compatibility) can ask which
 GLES 1.x driver to use. Changing drivers cannot convert a GLES 1.x game to GLES 2.0.
 
 ### Misc and device identity
@@ -525,11 +525,11 @@ dependency information, not an editable DLL-override setting.
 
 | Section / option | Choices and behavior |
 | --- | --- |
-| Controls: **D-pad dead zone** | Small, Medium or Large, as for PocketPC. |
-| Controls: **Tilt input** | Physical accelerometer; the PocketPC simulated-tilt selector is not offered. |
-| Controls: **Accelerometer → arrows** | Disabled, Low, Medium or High sensitivity. Maps real physical tilt to directional controls; no PocketPC Arrows/Stick output selector. |
+| Controls: **D-pad dead zone** | Small, Medium or Large, as for PocketPC/WinMobile. |
+| Controls: **Tilt input** | Physical accelerometer; the PocketPC/WinMobile simulated-tilt selector is not offered. |
+| Controls: **Accelerometer → arrows** | Disabled, Low, Medium or High sensitivity. Maps real physical tilt to directional controls; no PocketPC/WinMobile Arrows/Stick output selector. |
 | Graphics: **90° Screen Rotation** | Off by default. Enable for homebrew that expects a 240×320 screen and draws sideways. Restart the game to apply. |
-| Graphics: **Frame rate limit** | Emulator default or the same explicit limits as PocketPC. |
+| Graphics: **Frame rate limit** | Emulator default or the same explicit limits as PocketPC/WinMobile. |
 
 Desktop and Android show the Gizmondo controls in landscape. The default game
 resolution is **320×240**. With **90° Screen Rotation** enabled, the game draws
@@ -542,7 +542,7 @@ Gizmondo uses the GoForce 4500 driver profile and its RGB565 EGL catalogue.
 The global GPU renderer applies. **Gizmondo Real Hardware Speed Emulation**
 forces **Native**, including the presentation size floor for non-GLES games.
 Otherwise the global multiplier applies. Gizmondo has no
-PocketPC Control mode, phone-key swap or per-game PocketPC identity section.
+PocketPC/WinMobile Control mode, phone-key swap or per-game identity section.
 Use **Settings → Platforms → Gizmondo** to configure hardware. PocketHLE-Reborn preserves the stored
 console identity automatically.
 
@@ -551,7 +551,7 @@ console identity automatically.
 | Action | Availability and purpose |
 | --- | --- |
 | **Information** | Both; detected game/API/hardware information and the selected launch executable. |
-| **Switch Launch Executable** | Desktop and Android, for PocketPC and Windows CE. Lists installed executables, saves the selection and runs the shared launch-advice workflow where necessary. |
+| **Switch Launch Executable** | Desktop and Android, for PocketPC/WinMobile and Windows CE. Lists installed executables, saves the selection and runs the shared launch-advice workflow where necessary. |
 | **Add/Replace Data** | Choose a [destination for the current platform](FRONTENDS.md#adding-data-to-an-installed-game), then browse or create subfolders. ZIP extraction preserves folders. |
 | **Rename**, **Remove**, **Application ID** | Both platforms; library management. Removing a title is distinct from stopping its emulation. |
 | **Upscale ×2** | Zoom the game image up to 2× inside the current Desktop window. If space is limited, the image fits proportionally. Press again to return to 1×. Direct Keyboard keeps the image just below Exit and Rotate. Fullscreen uses its own scaling. |

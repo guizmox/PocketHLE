@@ -184,7 +184,7 @@ class SettingsActivity : HostKeyActivity() {
             val input = androidx.preference.PreferenceScreen(requireContext(), null).apply { key="input_options";title="Controls" }
             preferenceScreen.addPreference(input)
             fun directionalSize(gizmondo: Boolean) {
-                val name = if (gizmondo) "Gizmondo arrows and action buttons size" else "PocketPC arrows and stick size"
+                val name = if (gizmondo) "Gizmondo arrows and action buttons size" else "PocketPC/WinMobile arrows and stick size"
                 display.addPreference(ListPreference(requireContext()).apply {
                     key = if (gizmondo) "android_gizmondo_controls_size" else "android_pocketpc_controls_size"
                     title = name; dialogTitle = name; isPersistent = false

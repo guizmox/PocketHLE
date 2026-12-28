@@ -13,4 +13,7 @@
     <style name="ThemeOverlay.PocketHLE.AppBar" parent="ThemeOverlay.MaterialComponents.Dark.ActionBar">
         <item name="colorControlNormal">#FFFFFF</item>
     </style>
+    <style name="PlatformTabText" parent="TextAppearance.MaterialComponents.Button">
+        <item name="textAllCaps">false</item>
+    </style>
 </resources>

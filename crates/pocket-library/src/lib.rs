@@ -1462,7 +1462,7 @@ impl ScreenPref {
     }
     pub fn label(self) -> &'static str {
         match self {
-            ScreenPref::Portrait => "Automatic (Pocket PC)",
+            ScreenPref::Portrait => "Automatic (PocketPC/WinMobile)",
             ScreenPref::Qvga => "240x320 (QVGA portrait)",
             ScreenPref::Landscape => "320x240 (landscape)",
             ScreenPref::SmallPortrait => "176x220 (small)",

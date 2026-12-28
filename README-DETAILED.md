@@ -48,7 +48,7 @@ offer Native, 2×, 3× and 4× internal resolution for supported 3D games.
 use Native. The Android frontend offers per-game settings,
 orientation controls and on-screen controls. See the [frontend guide](docs/FRONTENDS.md) and
 [GPU guide](docs/GPU.md) for platform-specific behavior. The [settings reference](docs/OPTIONS.md)
-covers emulator-wide options and entry settings for PocketPC, Gizmondo and Windows CE.
+covers emulator-wide options and entry settings for PocketPC/WinMobile, Gizmondo and Windows CE.
 
 Gizmondo profiles can use host Bluetooth Classic for supported RFCOMM workflows.
 GTShell image transfer from Windows to Android is confirmed.
@@ -118,9 +118,9 @@ extracts [supported installers](#pocket-pc-installers) without running them.
 3. If asked to choose an executable, select the game itself. You can change
    this later with **Switch Launch Executable** in the game's menu.
 4. Confirm or edit the name. For a new game, review the processor profile (native ARM),
-   orientation and resolution in [Compatibility](docs/FRONTENDS.md#pocket-pc-compatibility).
+   orientation and resolution in [Compatibility](docs/FRONTENDS.md#pocketpcwinmobile-compatibility).
    Choose **Confirm** to accept the proposed settings or **Save and open game settings**
-   for more options. Launch the game from the **PocketPC** library.
+   for more options. Launch the game from the **PocketPC/WinMobile** library.
 
 For separate manual or video CABs, see [Manuals and video add-ons](docs/FRONTENDS.md#manuals-and-video-add-ons).
 

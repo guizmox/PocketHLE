@@ -11,12 +11,12 @@ retain their spelling.
 
 | Task | Guide |
 | --- | --- |
-| Check supported Pocket PC installers, including InstallShield PackageForTheWeb | [Installer formats](../README-DETAILED.md#pocket-pc-installers) |
+| Check supported PocketPC/WinMobile installers, including InstallShield PackageForTheWeb | [Installer formats](../README-DETAILED.md#pocket-pc-installers) |
 | Install on Steam Deck through Proton | [Steam Deck](STEAMDECK.md) |
 | Configure the emulator and individual games | [Settings reference](OPTIONS.md) · [CPU and GPU profiles](OPTIONS.md#how-cpu-speed-profiles-work) |
 | Configure games, controls, touch layouts and the desktop toolbar | [Frontends](FRONTENDS.md) |
 | Locate the catalogue, settings, registries, saves and sync data | [VFS and library storage](VFS.md) |
-| Run supported managed Pocket PC games | [.NET Compact Framework](FRONTENDS.md#net-compact-framework-games) |
+| Run supported managed PocketPC/WinMobile games | [.NET Compact Framework](FRONTENDS.md#net-compact-framework-games) |
 | Choose a tested Libretro GLSL preset | [Shader catalogue](COMPATIBLE-SHADERS.md) |
 | Find tested titles and reported compatibility | [Compatibility](COMPATIBILITY.md) |
 | Import Gizmondo cards/VHDs, use hardware, GTShell and Colors | [Gizmondo](GIZMONDO.md) |

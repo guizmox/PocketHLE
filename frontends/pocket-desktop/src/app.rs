@@ -1674,13 +1674,13 @@ impl PocketLauncher {
                 ui,
                 &mut self.library_tab,
                 crate::deck_navigation::LibraryTab::PocketPc,
-                format!("PocketPC ({})", pocketpc.len()),
+                format!("PocketPC/WinMobile ({})", pocketpc.len()),
             );
             crate::controller_ui::selectable_value(
                 ui,
                 &mut self.library_tab,
                 crate::deck_navigation::LibraryTab::WindowsCe,
-                format!("Windows CE ({})", wince.len()),
+                format!("Windows CE Images ({})", wince.len()),
             );
             crate::controller_ui::selectable_value(
                 ui,
@@ -2164,7 +2164,7 @@ impl PocketLauncher {
             ui.horizontal(|ui| {
                 ui.heading("Platforms");
                 for (page, label) in [
-                    (Screen::PocketPcOptions, "PocketPC"),
+                    (Screen::PocketPcOptions, "PocketPC/WinMobile"),
                     (Screen::GizmondoOptions, "Gizmondo"),
                 ] {
                     crate::controller_ui::selectable_value(ui, &mut self.screen, page, label);
@@ -2214,7 +2214,7 @@ impl PocketLauncher {
                         }
                     })
                     .response
-                    .on_hover_text("Default for PocketPC games. Simulated tilt uses direction buttons or the left stick. Applies on the next launch.");
+                    .on_hover_text("Default for PocketPC/WinMobile games. Simulated tilt uses direction buttons or the left stick. Applies on the next launch.");
                 ui.end_row();
         });
         } else {

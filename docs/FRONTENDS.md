@@ -5,7 +5,8 @@ for option lists, [Graphics](GPU.md) for rendering, [Snapshots](SNAPSHOTS.md) fo
 checkpoint internals, and [Build and release](BUILD.md) for installation/builds.
 Deck setup is covered in the [Steam Deck guide](STEAMDECK.md).
 Unless a heading or paragraph specifies a host platform, workflows apply to both
-Desktop and Android. PocketPC/Gizmondo labels refer to the emulated device.
+Desktop and Android. The library groups games and images under **Gizmondo**,
+**PocketPC/WinMobile** and **Windows CE Images**. Desktop also lists **Recordings**.
 Windows CE filesystem import, profiles and private device storage are covered in
 the [Windows CE guide](WINDOWS-CE.md).
 
@@ -14,7 +15,7 @@ the [Windows CE guide](WINDOWS-CE.md).
 - [Local ActSync](#local-actsync)
 - [Desktop toolbar](#desktop-button-toolbar) and [snapshots](#experimental-snapshots)
 - [Default bindings](#factory-input-profiles), [input editor](#visual-input-editor--desktop-and-android) and [shortcuts](#colors-physical-feedback-and-host-shortcuts)
-- [Touch grid](#touch-zone-mapping), [stylus](#pocketpc-right-stick-stylus-modes) and [motion input](#pocketpc-accelerometer)
+- [Touch grid](#touch-zone-mapping), [stylus](#pocketpcwinmobile-right-stick-stylus-modes) and [motion input](#pocketpcwinmobile-accelerometer)
 - [Android controls](#android-controls) and [image fitting](#image-geometry-and-input)
 - [Session diagnostics](#session-diagnostics)
 
@@ -174,7 +175,7 @@ When offered, setup runs once per platform in a batch, before individual
 game settings. **Keep current settings** preserves the current defaults.
 
 - **Gizmondo** offers graphics and hardware connection defaults on both hosts.
-- **Android** also previews Gizmondo and PocketPC touch controls. Rotating
+- **Android** also previews Gizmondo and PocketPC/WinMobile touch controls. Rotating
   the preview only changes the preview.
 - **Windows CE** introduces [image requirements and storage](WINDOWS-CE.md)
   without changing emulation settings.
@@ -201,7 +202,7 @@ flowchart TD
     A[Import] --> B[Select a CAB if offered a choice]
     B --> C[Choose a platform if detection is ambiguous]
     C --> D{What are you importing?}
-    D -->|Pocket PC or mobile game| E[Choose the launch EXE if asked]
+    D -->|PocketPC/WinMobile game| E[Choose the launch EXE if asked]
     D -->|Windows CE image| F[Choose the CE profile if asked]
     F --> G[Choose Explorer for the desktop or another EXE]
     D -->|Gizmondo game or collection| E
@@ -214,7 +215,7 @@ flowchart TD
     J -->|Other imports| L[Confirm or edit each name]
     K --> L
     L --> M[First platform setup if offered]
-    M -->|Each new Pocket PC game| N[Compatibility]
+    M -->|Each new PocketPC/WinMobile game| N[Compatibility]
     M -->|Other entries| O[Library]
     N --> O
 ```
@@ -227,9 +228,9 @@ Updates keep saves, settings and the previous name. Cancelling a rename keeps
 the suggested name and the installed entry. For a collection or split card,
 confirm each name in turn. Use **Rename** later to change it.
 
-### Pocket PC compatibility
+### PocketPC/WinMobile compatibility
 
-**Compatibility** opens for every new Pocket PC game, including games without
+**Compatibility** opens for every new PocketPC/WinMobile game, including games without
 OpenGL ES. Check the proposed settings and choose **Confirm**, or choose
 **Save and open game settings** to apply them before reviewing other options. Use the D-pad or
 stick to navigate and the south button to select.
@@ -243,14 +244,14 @@ stick to navigate and the south button to select.
   to a matching explicit size when available. If only the picture is sideways,
   use the rotation button during play. It leaves the game dimensions unchanged.
 - **OpenGL ES profile** appears when detection leaves the driver choice open.
-  A CPU/GPU pair selects its own driver. See [GPU detection](GPU.md#pocketpc-graphics-compatibility-options).
+  A CPU/GPU pair selects its own driver. See [GPU detection](GPU.md#pocketpcwinmobile-graphics-compatibility-options).
 - Some games also show advice about the frame rate limit in this dialog.
 
 ### Switch an executable or add files
 
-Some Pocket PC installers include separate software and 3D builds. Automatic
+Some PocketPC/WinMobile installers include separate software and 3D builds. Automatic
 selection follows the [hardware profile](OPTIONS.md#how-cpu-speed-profiles-work).
-**Switch Launch Executable** pins an installed EXE for a Pocket PC game or
+**Switch Launch Executable** pins an installed EXE for a PocketPC/WinMobile game or
 Windows CE image. The selected EXE still needs a compatible profile.
 
 To install a different EXE or additional files, choose **Add/Replace Data**
@@ -269,7 +270,7 @@ flowchart TD
     I -->|No EXE selected| J[Done]
     I -->|EXE selected| K[Set launch EXE]
     B -->|Confirmed| K
-    K -->|Pocket PC| L[Compatibility]
+    K -->|PocketPC/WinMobile| L[Compatibility]
     K -->|Other platforms| J
     L --> J
 ```
@@ -284,12 +285,12 @@ files remain available. Clearing requires a fully readable folder. At
 
 | Entry | Available destinations |
 | --- | --- |
-| Pocket PC | Application Folder, My Documents, Device Root (shared) |
+| PocketPC/WinMobile | Application Folder, My Documents, Device Root (shared) |
 | Windows CE image | Application Folder, My Documents, Device Root |
 | Gizmondo game | Application Folder, My Documents, SD Card |
 | GTShell | Flash Disk2, Flash Disk, Windows, SD Card |
 
-On Pocket PC, use **My Documents** for private files or **Device Root (shared)**
+On PocketPC/WinMobile, use **My Documents** for private files or **Device Root (shared)**
 for files other games can use. See [library storage](VFS.md) for path precedence.
 
 Select **Use this folder** at the destination root or in a subfolder.
@@ -354,7 +355,7 @@ and relevant local dependencies; they describe static evidence, not a live rende
 trace. **Information** shows additional detected hardware and executable details.
 Replacing or switching an executable refreshes its detection.
 
-Pocket PC tiles and **Automatic** use the same estimate. A **+** means a
+For PocketPC/WinMobile, the tile, **Information** and **Automatic** share the same target estimate. A **+** means a
 retained CAB raised the native EXE target to a supported installation minimum.
 **CE 3.0** covers Pocket PC 2000 and 2002. **WM** means Windows Mobile.
 **Information** shows the raw EXE target and CAB bounds separately.
@@ -395,14 +396,14 @@ resources, writable-file rollback, process groups and external-service limits.
 
 These bindings apply during play. For launcher controls, see the
 [Desktop toolbar](#desktop-button-toolbar). On a keyboard,
-**Down Arrow** sends **Action** to PocketPC and **Play** to Gizmondo.
+**Down Arrow** sends **Action** to PocketPC/WinMobile and **Play** to Gizmondo.
 To change a key or button, open the [input editor](#visual-input-editor--desktop-and-android).
 For on-screen buttons, see [touch controls](#touch-zone-mapping).
 
 Saved assignments can override these defaults.
 Number-row keys work with AZERTY and QWERTY layouts.
 
-| Physical input | PocketPC | Gizmondo |
+| Physical input | PocketPC/WinMobile | Gizmondo |
 | --- | --- | --- |
 | Keyboard Z / Q / S / D | Up / Left / Down / Right | Up / Left / Down / Right |
 | Keyboard ↑ / ↓ / ← / → | A / Action / C / B | Stop / Play / Rewind / Forward |
@@ -425,7 +426,7 @@ Number-row keys work with AZERTY and QWERTY layouts.
 PocketPC sends P1–P4 as `VK_APP1`–`VK_APP4`. These application buttons
 have no scan codes in the emulated US keyboard layout.
 
-To resume a minimized PocketPC game, tap the title bar (left edge at 90°
+To resume a minimized PocketPC/WinMobile game, tap the title bar (left edge at 90°
 counter-clockwise). Release and press any held keys again. A GAPI window
 receives deactivation before it needs to call `GXSuspend`.
 
@@ -446,7 +447,7 @@ and left/right adjusts the selected slider.
 
 ## Visual input editor — desktop and Android
 
-Open **Input** and select **Keyboard** or **Controller**. Choose the PocketPC or Gizmondo device
+Open **Input** and select **Keyboard** or **Controller**. Choose the PocketPC/WinMobile or Gizmondo device
 profile, then select an input on the diagram or in the list to inspect it.
 
 To change an assignment:
@@ -509,7 +510,7 @@ apply to both platforms:
 
 F5/F6 have no fixed snapshot action on Android; use S/L or assigned controller
 commands. F10/F11 remain reserved without an action on Android. Screenshot assignments
-are Desktop-only. PocketPC also reserves the controller's right-stick directions
+are Desktop-only. PocketPC/WinMobile also reserves the controller's right-stick directions
 and R3. Reserving a physical host key does not reserve its guest virtual-key code:
 Gizmondo Power can still send guest F11 through the default keyboard **5**.
 
@@ -519,18 +520,18 @@ In the game's **Settings → Controls → Control mode**, choose **Direct Keyboa
 the application to send keys directly to it. On Desktop and Android, only the
 centered orange system buttons remain visible in this mode. Select **Normal**
 to restore the on-screen controls. Direct Keyboard is the default for Windows CE
-images. Pocket PC applications use game bindings by default. For a virtual
-machine launched by a Pocket PC application, enable this on the launcher entry.
+images. PocketPC/WinMobile applications use game bindings by default. For a virtual
+machine launched by a PocketPC/WinMobile application, enable this on the launcher entry.
 The setting also applies to its child processes.
 
 PocketHLE-Reborn keeps its reserved shortcuts. Direct input temporarily disables phone
 keypad mapping, action/P swaps, tilt and accelerometer remapping, and touch zone
 or grid mappings. Selecting another mode and relaunching restores its saved settings.
-The Pocket PC gamepad dead zone and ordinary pointer input remain available.
+The PocketPC/WinMobile gamepad dead zone and ordinary pointer input remain available.
 
 ## Touch zone mapping
 
-In a PocketPC game's **Controls**, choose **Touch zone mapping**. **View Grid**
+In a PocketPC/WinMobile game's **Controls**, choose **Touch zone mapping**. **View Grid**
 previews saved assignments without launching; **Configure Grid** starts the game
 with a live overlay and these controls below the image:
 
@@ -552,13 +553,13 @@ resume before quitting to retain edits. A size chosen outside editing saves
 immediately. Changing dimensions clears assignments.
 
 Landscape grids range from **4×3 to 8×7**; portrait transposes dimensions and
-assignments (**3×4 to 7×8**). Host-reserved inputs and current PocketPC stylus
+assignments (**3×4 to 7×8**). Host-reserved inputs and current PocketPC/WinMobile stylus
 keyboard keys are refused. Reassign a stylus key in Keyboard bindings first if
 you want to use it in a grid. Bound grid keys generate touches rather than ordinary
 guest keys; explicit short/long assignments retain priority. Touch-steering tests
 remain available without launching a game.
 
-## PocketPC right-stick stylus modes
+## PocketPC/WinMobile right-stick stylus modes
 
 On Desktop, the left mouse button acts as the stylus. The right mouse button
 delivers native right-button messages to the guest window under the pointer,
@@ -584,7 +585,7 @@ clicks and release synthetic presses. Focus and rotation preserve the mode.
 
 ## Smartphone keypad mapping
 
-For PocketPC games designed for a phone keypad, enable **Smartphone keypad mapping**
+For PocketPC/WinMobile games designed for a phone keypad, enable **Smartphone keypad mapping**
 in the game's Controls settings, then relaunch. Desktop and Android replace the
 button labels with the phone keys sent to the game. Your saved keyboard/controller
 bindings still select those logical buttons; the input editor keeps their original
@@ -617,14 +618,14 @@ next launch.
 
 ## Center tap
 
-The assignable PocketPC **Center tap** command taps the logical screen centre
+The assignable PocketPC/WinMobile **Center tap** command taps the logical screen centre
 for 60 ms. Holding it does not repeat or extend the tap. Real touches and grid
 strokes take priority. The default key is **² / grave**; Guide sends Tab instead.
 
-## PocketPC accelerometer
+## PocketPC/WinMobile accelerometer
 
 Guest sensor input comes from a physical accelerometer or simulated directions.
-Choose the source in [PocketPC settings](OPTIONS.md#global-pocketpc-options).
+Choose the source in [PocketPC/WinMobile settings](OPTIONS.md#global-pocketpcwinmobile-options).
 Override the source per game in **Settings → Controls → Tilt input (accelerometer)**.
 Desktop tries the SDL host sensor, then the selected controller's sensor.
 Android uses the device sensor.
@@ -652,7 +653,7 @@ Stream handles are released with CloseHandle.
 ### Physical accelerometer mapping
 
 This is the reverse conversion: **real tilt → arrows or aiming**. Enable it in
-per-game Controls; see [OPTIONS.md](OPTIONS.md#per-game-pocketpc-options) for
+per-game Controls; see [OPTIONS.md](OPTIONS.md#per-game-pocketpcwinmobile-options) for
 sensitivity and output choices. Relative aiming does not activate the visible
 pointer or touch-grid bindings; direct touch takes priority.
 
@@ -673,7 +674,7 @@ title’s options. Press Back to resume. Launch options apply on the next start.
 fullscreen and the grid session. Open the grid editor from the library.
 Use **Exit emulation** to quit.
 
-PocketPC offers **Classic** and **Controller** layouts, with separate **Normal / Big**
+PocketPC/WinMobile offers **Classic** and **Controller** layouts, with separate **Normal / Big**
 control sizing. Both keep touch controls outside the game image. Portrait uses a
 compact bottom function bar; landscape leaves safety gaps below the physical
 snapshot corners. The Controller layout places the stylus stick beneath the action
@@ -707,7 +708,7 @@ read ordinal imports in supported UPX WinCE files (NRV2E-8) without changing the
 file. If detection fails, the card omits the label. See [graphics settings](OPTIONS.md#graphics)
 for the options that appear for each API.
 
-For Pocket PC games, open the tile’s **Settings → Graphics** to change the
+For PocketPC/WinMobile games, open the tile’s **Settings → Graphics** to change the
 **Orientation** and **Resolution** chosen at import. Choose orientation first
 to see matching sizes. Standalone Windows CE images use **Screen** instead.
 Restart the game to apply the new dimensions.
@@ -718,11 +719,11 @@ Each press turns the image 90° clockwise and adjusts touch and directional inpu
 PocketHLE-Reborn remembers the angle for this game without changing its screen size.
 
 GLES internal resolution changes rendering density. [Historical speed profiles](OPTIONS.md#how-cpu-speed-profiles-work)
-always use **Native** without changing the saved scale. The Pocket PC processor
+always use **Native** without changing the saved scale. The PocketPC/WinMobile processor
 choice does not affect standalone Windows CE images. Input uses logical guest
 coordinates mapped through the displayed rectangle, reversing rotation once.
 
-Android fits standard PocketPC images to whole QVGA steps (240×320 portrait,
+Android fits standard PocketPC/WinMobile images to whole QVGA steps (240×320 portrait,
 320×240 landscape), including native VGA and internally scaled GLES images.
 Nonstandard aspect ratios fit proportionally. Gizmondo uses produced-image integer
 fitting; controller fullscreen uses aspect fitting. Images too large to fit are
@@ -736,7 +737,7 @@ Window zoom and [GPU render scaling](GPU.md#internal-resolution) are separate.
 
 `GetKeyState` and `GetAsyncKeyState` use the latest pending event for the
 queried key, falling back to its held state. A release takes precedence over
-a stale press without disturbing other keys. Pocket PC keeps application
+a stale press without disturbing other keys. PocketPC/WinMobile keeps application
 buttons (`0xC1–0xC4`) separate from GAPI face buttons (`0xD1–0xD4`).
 Gizmondo retains the aliases.
 
@@ -750,7 +751,7 @@ or sooner for a new frame or child launch. Pixel readback has a separate
 4 ms polling interval that backs off to 250 ms during direct presentation.
 [Static-image input validation](history/VALIDATION.md#static-directdraw-input-polling)
 
-## PocketPC shell strip
+## PocketPC/WinMobile shell strip
 
 Automatic shell layout hides the navigation strip for a native borderless window
 covering the full panel. Work-area windows, captioned windows and dialogs retain
@@ -759,7 +760,7 @@ a temporary presentation copy so dismissal reveals the original game image.
 
 ## .NET Compact Framework games
 
-Use the [Pocket PC game import steps](../README-DETAILED.md#using) on Desktop
+Use the [PocketPC/WinMobile game import steps](../README-DETAILED.md#using) on Desktop
 or Android. Keep the game's DLLs and resources with its executable. If asked,
 select the game's `.exe`. PocketHLE-Reborn automatically uses its built-in interpreter
 for supported .NET Compact Framework games.
@@ -839,7 +840,7 @@ Dialogs support the same controller navigation as other launcher choices.
 A user-requested stop is not an error. A runtime exception is an error regardless
 of exit code; an application-defined exit code alone does not establish a crash.
 Early nonzero exits or guest stderr can explain startup failures. Teardown warnings
-alone do not explain an earlier exit. For fresh PocketPC CAB launches, the dialog also reports a clean exit
+alone do not explain an earlier exit. For fresh PocketPC/WinMobile CAB launches, the dialog also reports a clean exit
 before two seconds with no image, or before one second with only a brief
 display. Explicit stops and child launches are excluded from this extra check.
 **Copy diagnostic** includes up to 32 recent startup events such as missing

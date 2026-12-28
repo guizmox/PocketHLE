@@ -30,15 +30,28 @@ class FrontendParity(unittest.TestCase):
                         for part in ("app.rs", "app/settings_view.rs"))
     game = read(APP / "GameSettingsActivity.kt")
 
+    def test_library_platform_tabs(self):
+        expected = ["Gizmondo", "PocketPC/WinMobile", "Windows CE Images"]
+        android = read(APP / "MainActivity.kt")
+        self.assertEqual(re.findall(r'tabs\.newTab\(\)\.setText\("([^"]+)"', android), expected)
+        library = self.desktop.split("fn ui_library(", 1)[1].split("if self.library_tab !=", 1)[0]
+        self.assertEqual(re.findall(r'format!\("([^"]+) \(\{\}\)"', library), expected)
+
     def test_platform_settings(self):
         root = ET.parse(ANDROID / "res/xml/preferences_global.xml").getroot()
         title = "{http://schemas.android.com/apk/res/android}title"
         platforms = next(node for node in root if node.get(title) == "Platforms")
         labels = [node.get(title) for node in platforms.findall("PreferenceScreen")]
-        self.assertEqual(labels, ["PocketPC", "Gizmondo"])
+        self.assertEqual(labels, ["PocketPC/WinMobile", "Gizmondo"])
         self.assertTrue(set(labels).isdisjoint(node.get(title) for node in root))
         tabs = self.desktop.split('ui.heading("Platforms")', 1)[1].split("] {", 1)[0]
         self.assertEqual(labels, strings(tabs))
+
+    def test_automatic_screen_label(self):
+        resources = ET.parse(ANDROID / "res/values/strings.xml")
+        label = resources.findtext(".//string-array[@name='screen_entries']/item")
+        self.assertEqual(label, "Automatic (PocketPC/WinMobile)")
+        self.assertIn(f'ScreenPref::Portrait => "{label}"', read(LIB / "lib.rs"))
 
     def test_import_steps_are_exhaustive_on_both_frontends(self):
         library = read(LIB / "lib.rs")

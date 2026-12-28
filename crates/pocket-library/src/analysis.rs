@@ -926,6 +926,7 @@ fn record_ce_target(
         a.executable
             .push(("PE target".into(), format!("Windows CE {major}.{minor}")));
         if let Some((version, minimum)) = detected_version((major, minor), bounds) {
+            a.platform = version.badge(minimum).into();
             let source = if minimum {
                 "Automatic (CAB minimum)"
             } else {
@@ -1156,7 +1157,9 @@ mod tests {
             .unwrap();
             assert_eq!(game_card_display(&game, root, false).target, Some(badge));
             assert_eq!(pocketpc_version(&game, root, false), Some(expected));
-            let info = analyze_game(&game, root).executable;
+            let analysis = analyze_game(&game, root);
+            assert_eq!(analysis.platform, badge);
+            let info = analysis.executable;
             assert!(info.contains(&("PE target".into(), "Windows CE 4.10".into())));
             assert!(info.contains(&("CAB minimum OS".into(), min.into())));
         }

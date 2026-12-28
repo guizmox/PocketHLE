@@ -539,7 +539,7 @@ class GameActivity : AppCompatActivity() {
                 NativeBridge.nativePollDependencyNotice(session)?.let { message ->
                     dependencyDialogVisible = true
                     androidx.appcompat.app.AlertDialog.Builder(this@GameActivity).setOnKeyListener(DialogMenuKeys())
-                        .setTitle("PocketPC dependency").setMessage(message)
+                        .setTitle("PocketPC/WinMobile dependency").setMessage(message)
                         .setPositiveButton(android.R.string.ok, null)
                         .setOnDismissListener { dependencyDialogVisible = false }.show()
                 }

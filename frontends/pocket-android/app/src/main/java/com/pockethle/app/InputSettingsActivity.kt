@@ -431,7 +431,7 @@ class InputSettingsActivity : HostKeyActivity() {
         root.addView(actions)
         val body = column()
         body.addView(text("Device profile"))
-        body.addView(tabs("Pocket PC", "Gizmondo", gizmondo) { profile ->
+        body.addView(tabs("PocketPC/WinMobile", "Gizmondo", gizmondo) { profile ->
             gizmondo = profile
             render()
         })

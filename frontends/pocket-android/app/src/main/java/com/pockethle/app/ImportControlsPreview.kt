@@ -55,7 +55,7 @@ internal class ImportControlsPreview(context: Context) : AppCompatImageView(cont
                 (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             root.draw(Canvas(bitmap).apply { scale(scale, scale) })
             setImageBitmap(bitmap)
-            contentDescription = "${if (gizmondo) "Gizmondo" else "PocketPC"} ${if (portrait) "portrait" else "landscape"} controls preview"
+            contentDescription = "${if (gizmondo) "Gizmondo" else "PocketPC/WinMobile"} ${if (portrait) "portrait" else "landscape"} controls preview"
         }
     }
 }

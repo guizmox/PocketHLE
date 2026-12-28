@@ -236,7 +236,7 @@ fn paint_card(
             painter.text(
                 center,
                 egui::Align2::CENTER_CENTER,
-                display.target.unwrap_or("Pocket PC"),
+                display.target.unwrap_or("PocketPC/\nWinMobile"),
                 egui::FontId::proportional(if display.target.is_some_and(|s| s.len() > 10) {
                     10.0
                 } else {

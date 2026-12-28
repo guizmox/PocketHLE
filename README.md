@@ -94,7 +94,7 @@ The project is inspired by [touchHLE](https://github.com/touchHLE/touchHLE) and 
 
 ### Pocket PC / Windows Mobile
 
-See the [PocketPC / Windows Mobile compatibility list](docs/COMPATIBILITY.md#pocketpc--windows-mobile)
+See the [PocketPC/WinMobile compatibility list](docs/COMPATIBILITY.md#pocketpc--windows-mobile)
 for tested games, demos and applications.
 
 ### Gizmondo

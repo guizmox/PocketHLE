@@ -30,13 +30,18 @@ class PocketPcArtworkDrawable(private val icon: Bitmap?, private val target: Str
             canvas.drawBitmap(icon, null, area, paint)
         }
         if (target != null || icon == null) {
-            val text = target ?: "Pocket PC"
             paint.color = Color.rgb(220, 234, 246)
             paint.textSize = 11f
             paint.textAlign = Paint.Align.CENTER
-            if (paint.measureText(text) > 62f) paint.textSize *= 62f / paint.measureText(text)
-            val center = if (icon == null) 56.5f else 86f
-            canvas.drawText(text, 63f, center - (paint.ascent() + paint.descent()) / 2, paint)
+            if (target == null) {
+                canvas.drawText("PocketPC/", 63f, 54f, paint)
+                canvas.drawText("WinMobile", 63f, 67f, paint)
+            } else {
+                val width = paint.measureText(target)
+                if (width > 62f) paint.textSize *= 62f / width
+                val center = if (icon == null) 56.5f else 86f
+                canvas.drawText(target, 63f, center - (paint.ascent() + paint.descent()) / 2, paint)
+            }
         }
         paint.color = Color.rgb(204,214,225)
         canvas.drawCircle(63f,109f,5f,paint)

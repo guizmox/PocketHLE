@@ -16,7 +16,7 @@ On Desktop and Android, open **Emulator Options → Graphics**.
 
 `CPU_UPLOAD` describes how the image reaches the screen. The GPU may still have rendered it.
 
-## PocketPC graphics compatibility options
+## PocketPC/WinMobile graphics compatibility options
 
 With **Unicorn ARM CPU**, choose **Graphics → GPU compatibility profile**
 and relaunch. The table describes guest GLES drivers. The host renderer stays
@@ -30,17 +30,17 @@ either select a fixed GLES 1.x driver or disable EGL, GLES and Direct3D Mobile.
 | Intel 2700G | `libGLES_CL.dll` without GLES 2.0 | Common-Lite and depth-bias compatibility |
 | Generic OpenGL ES 2.0 | Direct `libGLESv2.dll` import or runtime link with `glCreateShader` | Programmable rendering |
 
-The [Compatibility dialog](FRONTENDS.md#pocket-pc-compatibility) prompts for
+The [Compatibility dialog](FRONTENDS.md#pocketpcwinmobile-compatibility) prompts for
 ambiguous imports. Reimport preserves the saved profile.
 
 ### Experimental GLES 1.x timing
 
-- **PocketPC** enables timing only with the PXA270 + GPU profiles. The 624 MHz Axim uses the Intel 2700G and the 520 MHz XDA Flame uses the GoForce 5500. Both estimates use peak rates pending device measurements. Choosing the same driver manually under Unicorn leaves timing off.
+- **PocketPC/WinMobile** enables timing only with the PXA270 + GPU profiles. The 624 MHz Axim uses the Intel 2700G and the 520 MHz XDA Flame uses the GoForce 5500. Both estimates use peak rates pending device measurements. Choosing the same driver manually under Unicorn leaves timing off.
 - **Gizmondo → Gizmondo Real Hardware Speed Emulation** pairs the S3C2440 with GoForce 4500 timing. Three console runs of HARDWARE DIAG (driver 1.1.10.3200) measured about 323k triangles/s in large batches and 56.9 MPixel/s opaque or 29.3 MPixel/s blended.
 
 For triangles, strips and fans, the queue charges the slower of geometry and
 estimated fill. Points and lines are excluded. Disabling timing skips sampling.
-GLES finish, readback and swap wait for outstanding work. On paired PocketPC
+GLES finish, readback and swap wait for outstanding work. On paired PocketPC/WinMobile
 profiles, native Direct3D Mobile draws share the queue and `Present` waits for it.
 
 On the 4500, HARDWARE DIAG measurements give these estimates:
@@ -170,7 +170,7 @@ A failed managed GLES swap returns false and keeps the last published image.
 
 ### Renderer identity
 
-The two paired PocketPC profiles report **Intel 2700G** or **NVIDIA GoForce
+The two paired PocketPC/WinMobile profiles report **Intel 2700G** or **NVIDIA GoForce
 5500** through GLES `GL_RENDERER` and native Direct3D Mobile
 `GetAdapterIdentifier`. Other configurations use the values below.
 
@@ -491,7 +491,7 @@ integer conversion use CPU expansion. Higher-density images retain RGBA.
 | Generic Auto | RGB565 and RGBA8888 windows and pbuffers. Only RGB565 supports native GDI pixmaps. |
 | Intel Auto | RGB565 without multisampling |
 | Gizmondo GoForce 4500 | RGB565 only, readback alpha 255 |
-| PocketPC forced format | Only compatible configurations of the requested format, possibly none |
+| PocketPC/WinMobile forced format | Only compatible configurations of the requested format, possibly none |
 
 Fix the catalog before the first `eglInitialize`. Preserve it across
 reinitialization and parent suspension. Filter requests before sorting
@@ -708,7 +708,7 @@ A `GXEndDraw` inside dispatched `WM_PAINT` publishes pixels without a second
 wait or frame count. Preserve the dispatched message ID across waits and
 snapshots. Nested timers and ordinary draws keep normal pacing.
 
-PocketHLE-Reborn models standalone VGA and WVGA PocketPC screens at 192 dpi.
+PocketHLE-Reborn models standalone VGA and WVGA PocketPC/WinMobile screens at 192 dpi.
 [Windows Mobile compatibility scaling](https://learn.microsoft.com/en-us/previous-versions/bb416287(v=msdn.10))
 applies to executables targeting subsystem 4.20 or earlier unless they set
 `CEUX/HI_RES_AWARE`. They see 96 dpi for window metrics, pointer input and

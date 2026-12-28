@@ -48,7 +48,7 @@ internal class ImportSetupDialog(
         .put("overlap", overlap).put("portrait", portrait)
 
     fun show() {
-        dialog.setTitle(if (windowsCe) "Welcome to Windows CE" else if (gizmondo) "Welcome to Gizmondo" else "PocketPC touch controls")
+        dialog.setTitle(if (windowsCe) "Welcome to Windows CE" else if (gizmondo) "Welcome to Gizmondo" else "PocketPC/WinMobile touch controls")
         dialog.setView(scroll)
         dialog.setButton(AlertDialog.BUTTON_NEGATIVE, "Keep current settings") { _, _ -> }
         dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "Back") { _, _ -> }
@@ -109,7 +109,7 @@ internal class ImportSetupDialog(
                 text("Sharper graphics", true)
                 checkbox("Enable supersampling (2x to start)", supersampling) { supersampling = it }
                 text("Renders 3D games at a higher internal resolution for a cleaner image. Requires GPU rendering and more GPU power; it adds no detail to 2D artwork.")
-                text("This global setting also affects PocketPC games. Historical profiles always use native resolution. An existing higher scale is kept.")
+                text("This global setting also affects PocketPC/WinMobile games. Historical profiles always use native resolution. An existing higher scale is kept.")
             }
             gizmondo && step == 1 -> {
                 text("Hardware connections", true)
@@ -137,7 +137,7 @@ internal class ImportSetupDialog(
                         portrait = it == "portrait"; refreshPreview()
                     }
                 }
-                text(if (gizmondo) "Preview of the space left by the controls." else "This layout applies to all Pocket PC games. Choose the game’s screen size in Compatibility next.")
+                text(if (gizmondo) "Preview of the space left by the controls." else "This layout applies to all PocketPC/WinMobile games. Choose the game’s screen size in Compatibility next.")
                 preview = ImportControlsPreview(context).also {
                     content.addView(it, LinearLayout.LayoutParams(-1, (context.resources.displayMetrics.heightPixels * .40f).toInt()))
                 }
