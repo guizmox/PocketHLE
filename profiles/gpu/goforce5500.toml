@@ -1,5 +1,9 @@
 # Khronos, NVIDIA GoForce 5500 handheld GPU, 14 February 2006.
 id = "goforce5500"
-driver = "goforce5500"
+compatibility = "goforce5500"
 triangles_per_second = 2_600_000
 pixels_per_second = 200_000_000
+
+[identity]
+name = "NVIDIA GoForce 5500"
+vendor = "NVIDIA"

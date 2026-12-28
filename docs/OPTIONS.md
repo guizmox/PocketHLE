@@ -352,7 +352,7 @@ executables ignore this choice. Standalone Windows CE images use their own setti
 - **CPU + GPU** sets both the guest driver and its [estimated speed](GPU.md#experimental-gles-1x-timing).
   GLES 2.0 is unavailable. Returning to Unicorn restores the saved driver choice.
 - **Gizmondo and GTShell** keep one switch under **Platforms → Gizmondo**.
-  **Gizmondo Real Hardware Speed Emulation** pairs the S3C2440 with the GoForce 4500.
+  **Gizmondo Real Hardware Speed Emulation** by default pairs the S3C2440 with the GoForce 4500.
 - All historical profiles force **Native** 3D resolution for the session.
   The saved multiplier, 2D filters, display shaders and FPS limit stay independent.
 
@@ -397,7 +397,7 @@ to Gizmondo entries, including imported GTShell profiles.
 | **Bluetooth hardware (Classic / RFCOMM)** | Enables the supported real Bluetooth Classic provider; does not emulate a remote peer. Requires host hardware, service and permissions. |
 | **Camera hardware (CAM1)** | Allows the game to acquire the host camera when requested. Android uses the supported device camera provider. |
 | **Maximize screen size by allowing controls to overflow it** | Android only. Allows controls to overlap the game to leave a larger image; aspect ratio is preserved. Off by default. |
-| **Gizmondo Real Hardware Speed Emulation** | Off by default. On next launch, approximate the 400 MHz S3C2440 CPU and [GoForce 4500 GPU](GPU.md#experimental-gles-1x-timing) for Gizmondo and GTShell. Independent of PocketPC/WinMobile settings. |
+| **Gizmondo Real Hardware Speed Emulation** | Off by default. Use the Gizmondo profile on next launch for Gizmondo and GTShell. Defaults to the 400 MHz S3C2440 and [GoForce 4500](GPU.md#experimental-gles-1x-timing). Independent of PocketPC/WinMobile settings. |
 
 GPS, Bluetooth and camera access default to on. The host still needs supported
 hardware and the required permissions. See the [Gizmondo service guide](GIZMONDO.md)

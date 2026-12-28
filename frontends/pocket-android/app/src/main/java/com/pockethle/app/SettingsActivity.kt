@@ -220,7 +220,7 @@ class SettingsActivity : HostKeyActivity() {
             giz.addPreference(SwitchPreferenceCompat(requireContext()).apply {
                 key = "gizmondo_real_speed"
                 title = "Gizmondo Real Hardware Speed Emulation"
-                summary = "Approximate the 400 MHz S3C2440 CPU and GoForce 4500 GPU speeds at native resolution on next launch."
+                summary = "Use the Gizmondo hardware profile at native resolution on next launch. Default hardware: 400 MHz S3C2440 CPU and GoForce 4500 GPU."
                 isPersistent = false
                 isChecked = current.gizmondoRealSpeed
                 setOnPreferenceChangeListener { _, enabled ->

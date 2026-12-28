@@ -433,18 +433,15 @@ impl Emulator {
     /// Select the PocketPC OEM processor identity for this process.
     pub fn set_pocketpc_processor(
         &mut self,
-        profile: pocket_kernel::processor_info::PocketPcProcessor,
+        profile: Option<&pocket_kernel::processor_info::Identity>,
     ) -> Result<()> {
         let process = self
             .process
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("No loaded process"))?;
-        // The OEM query encodes MIPS from the runtime architecture. Do not
-        // let the ARM selection change the processor level in GetSystemInfo.
-        process.state.pocketpc_processor = Some(match self.cpu.arch() {
-            pocket_cpu::Arch::Arm => profile,
-            pocket_cpu::Arch::Mips => Default::default(),
-        });
+        let identity = profile.cloned().unwrap_or_default();
+        identity.validate().map_err(anyhow::Error::msg)?;
+        process.state.pocketpc_processor = Some(Box::new(identity));
         Ok(())
     }
 

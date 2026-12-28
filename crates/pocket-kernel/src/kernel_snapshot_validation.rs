@@ -471,6 +471,9 @@ impl KernelSnapshot {
     }
 
     fn validate_runtime_state(&self) -> Result<(), String> {
+        if let Some(identity) = &self.pocketpc_processor {
+            identity.validate()?;
+        }
         self.typed_cedb.validate()?;
         if self.sip_default_rect.is_some_and(|[l, t, r, b]| {
             l < 0 || t < 0 || r <= l || b <= t || r > 16384 || b > 16384

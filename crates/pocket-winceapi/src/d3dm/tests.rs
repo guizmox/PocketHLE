@@ -78,12 +78,13 @@ pub(super) fn call(c: &mut CallCtx, id: u32, name: &str, args: &[u32]) -> Result
 }
 #[cfg(feature = "experimental-gpu-timing")]
 #[test]
-fn adapter_description_follows_the_paired_gpu() {
+fn adapter_description_follows_the_profiled_gpu() {
     use crate::gles::timing::{with_profile, Profile};
     fixture(false, |c, factory, device| {
         for (profile, name) in [
             (Profile::INTEL2700G, "Intel 2700G"),
             (Profile::GOFORCE5500, "NVIDIA GoForce 5500"),
+            (Profile::GOFORCE4500, "NVIDIA GoForce 4500"),
         ] {
             with_profile(Some(profile), || {
                 call(c, factory, "GetAdapterIdentifier", &[0, 0, 0x1200]).unwrap();
@@ -125,7 +126,14 @@ fn com_identity_caps_and_session_isolation() {
         assert_eq!(call(c, d, "QueryInterface", &[0x1200, 0x1100]), Ok(0));
         assert_eq!(read::<1>(c, 0x1100), Ok([d]));
         assert_eq!(call(c, d, "Release", &[]), Ok(1));
+        // Exercise the fixed-width guest layout even when GPU timing is disabled.
+        device::identifier(c, 0x1200, "Sample GPU", 0x1234_5678, 0x9abc_def0).unwrap();
+        assert_eq!(
+            read::<4>(c, 0x1200 + 2056).unwrap(),
+            [0x1234_5678, 0x9abc_def0, 0, 0]
+        );
         call(c, f, "GetAdapterIdentifier", &[0, 0, 0x1200]).unwrap();
+        assert_eq!(read::<2>(c, 0x1200 + 2056).unwrap(), [0, 0]);
         let [lo, hi] = read(c, 0x1200 + 2048).unwrap();
         assert_eq!(lo & 0xffff, 0);
         assert_eq!(

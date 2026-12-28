@@ -39,7 +39,7 @@ ambiguous imports. Reimport preserves the saved profile.
 - **Gizmondo → Gizmondo Real Hardware Speed Emulation** uses [GoForce 4500 timing](../profiles/gpu/goforce4500.toml). Three console runs of HARDWARE DIAG (driver 1.1.10.3200) measured about 323k triangles/s in large batches and 56.9 MPixel/s opaque or 29.3 MPixel/s blended. The profile accounts for clears separately.
 
 For triangles, strips and fans, the queue charges the slower of geometry and
-estimated fill. Points and lines are excluded. Disabling timing skips sampling.
+estimated fill by default. A [serial pipeline](HW_PROFILES.md#gpu) adds both times. Points and lines are excluded. Disabling timing skips sampling.
 GLES finish, readback and swap wait for outstanding work. On paired PocketPC/WinMobile
 profiles, native Direct3D Mobile draws share the queue and `Present` waits for it.
 
@@ -170,17 +170,21 @@ A failed managed GLES swap returns false and keeps the last published image.
 
 ### Renderer identity
 
-The two paired PocketPC/WinMobile profiles report **Intel 2700G** or **NVIDIA GoForce
-5500** through GLES `GL_RENDERER` and native Direct3D Mobile
-`GetAdapterIdentifier`. Other configurations use the values below.
+With a [GPU timing profile](HW_PROFILES.md#gpu), GLES 1.x reports the
+profile’s `name` through `GL_RENDERER` and `vendor` through `GL_VENDOR`.
+Native Direct3D Mobile uses the same name for the adapter description
+and reports the profile’s numeric vendor and device IDs when specified.
+This includes the GoForce 4500 when Gizmondo speed emulation is enabled.
+Without GPU timing, these queries use the following values.
 
 | Query | Reported value |
 | --- | --- |
 | GLES 1.x `GL_RENDERER` | Host renderer for the current EGL surface |
+| GLES 1.x `GL_VENDOR` | `PocketHLE` |
 | D3DM `AdapterDetails.Description` | Active D3DM device, otherwise the managed GLES context or a temporary probe |
 | GLES 2.0 `GL_RENDERER` | `Adreno 200 (PocketHLE-Reborn)` compatibility profile |
 
-PocketHLE-Reborn reports `PocketHLE Software Rasterizer` for its CPU backend.
+Without a GPU timing profile, the CPU backend reports `PocketHLE Software Rasterizer`.
 Host GL can also run on the CPU, for example through llvmpipe.
 
 ### Shared GLES 1.x and D3DM rendering

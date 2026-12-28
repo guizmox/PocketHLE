@@ -23,9 +23,7 @@ pub use error::{Failure, Frontend, LaunchError};
 use pocket_core::winceapi::gles::timing::Profile as GpuTiming;
 use pocket_core::{
     ce_image::WindowsCeImage,
-    kernel::{
-        memory_division::MemoryDivision, processor_info::PocketPcProcessor, ProcessHandleContext,
-    },
+    kernel::{memory_division::MemoryDivision, ProcessHandleContext},
     pe::LoadedImage,
     Emulator,
 };
@@ -41,7 +39,6 @@ pub struct NativeLaunch<'a> {
     config: &'a LauncherConfig,
     image: Option<&'a LoadedImage>,
     gizmondo: bool,
-    processor: PocketPcProcessor,
     pub(crate) device: Option<&'static pocket_profiles::Device>,
     pub(crate) profile: PocketPcProfile,
 }
@@ -65,22 +62,11 @@ impl<'a> NativeLaunch<'a> {
         } else {
             game.effective_pocketpc_profile(root)
         };
-        use pocket_profiles::{catalog, cpu::Processor};
+        use pocket_profiles::catalog;
         let device = if gizmondo && config.gizmondo_real_speed {
             catalog().device(pocket_profiles::GIZMONDO)
         } else {
             profile.device()
-        };
-        let processor = match device
-            .and_then(|d| catalog().cpu(d.cpu.as_str()))
-            .map(|cpu| cpu.processor)
-        {
-            None => PocketPcProcessor::GenericArm,
-            Some(Processor::Sa1110) => PocketPcProcessor::Sa1110,
-            Some(Processor::S3c2440) => PocketPcProcessor::S3c2440,
-            Some(Processor::Pxa255) => PocketPcProcessor::Pxa255,
-            Some(Processor::Pxa270At520) => PocketPcProcessor::Pxa270At520,
-            Some(Processor::Pxa270) => PocketPcProcessor::Pxa270,
         };
         Self {
             game,
@@ -88,7 +74,6 @@ impl<'a> NativeLaunch<'a> {
             config,
             image,
             gizmondo,
-            processor,
             device,
             profile,
         }
@@ -236,7 +221,11 @@ impl<'a> NativeLaunch<'a> {
             )?;
         }
         if !self.gizmondo {
-            emu.set_pocketpc_processor(self.processor)
+            let identity = self
+                .device
+                .and_then(|device| pocket_profiles::catalog().cpu(device.cpu.as_str()))
+                .map(|cpu| &cpu.identity);
+            emu.set_pocketpc_processor(identity)
                 .map_err(|error| LaunchError::new(Failure::PocketPcIdentity, error.to_string()))?;
         }
         Ok(())

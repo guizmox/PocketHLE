@@ -352,9 +352,10 @@ pub(super) fn device_io_control(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
 }
 /// PROCESSOR_INFO: WORDs and UTF-16 arrays, DWORD-aligned tail (576 bytes).
 fn ioctl_processor_information(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let Some(profile) = ctx.kernel.pocketpc_processor else {
+    let Some(profile) = ctx.kernel.pocketpc_processor.as_deref() else {
         return vfs_api_bool(ctx, Err(50));
     };
+    let data = pocket_kernel::processor_info::encode(profile, ctx.cpu.arch());
     if ctx.arg_u32(1)? != 0 || ctx.arg_u32(2)? != 0 {
         return vfs_api_bool(ctx, Err(87));
     }
@@ -373,7 +374,6 @@ fn ioctl_processor_information(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     if out == 0 || !vfs_probe_output(ctx, out, 576) {
         return vfs_api_bool(ctx, Err(87));
     }
-    let data = profile.encode(ctx.cpu.arch());
     ctx.cpu.write_mem(out, &data)?;
     if returned != 0 {
         ctx.cpu.write_mem(returned, &576u32.to_le_bytes())?;

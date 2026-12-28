@@ -14,11 +14,16 @@ fn custom_hardware_from_import_to_game_and_back() {
     let cpu = String::from_utf8(export_profile(root, "cpu", "pxa270_624").unwrap())
         .unwrap()
         .replace("id = \"pxa270_624\"", "id = \"test_cpu\"")
-        .replace("mhz = 624", "mhz = 416");
+        .replace("mhz = 624", "mhz = 416")
+        .replace("PXA270", "Lab CPU")
+        .replace("Intel Corporation", "Custom CPU vendor")
+        .replace("revision = 5", "revision = 6\nprocessor_type = 2222");
     let gpu = String::from_utf8(export_profile(root, "gpu", "intel2700g").unwrap())
         .unwrap()
         .replace("id = \"intel2700g\"", "id = \"test_gpu\"")
-        .replace("831_000", "456_000");
+        .replace("831_000", "456_000")
+        .replace("Intel 2700G", "Lab GPU")
+        .replace("vendor = \"Intel\"", "vendor = \"Custom GPU vendor\"");
     let device = br#"id="test_device"
 name="Test device"
 platform="pocketpc"
@@ -38,6 +43,13 @@ gpu="test_gpu"
             .triangles_per_second,
         456_000
     );
+    let identity = &pocket_profiles::catalog().cpu("test_cpu").unwrap().identity;
+    assert_eq!(identity.name, "Lab CPU");
+    assert_eq!(identity.processor_type, 2222);
+    assert_eq!(identity.revision, 6);
+    let gpu_identity = &pocket_profiles::catalog().gpu("test_gpu").unwrap().identity;
+    assert_eq!(gpu_identity.name, "Lab GPU");
+    assert_eq!(gpu_identity.vendor, "Custom GPU vendor");
     let selected = PocketPcProfile::all()
         .find(|p| p.label() == "Test device")
         .unwrap();

@@ -1694,18 +1694,77 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn frozen_wince12_process_reference_restores_guest_state() {
+    fn custom_processor_identity_survives_a_cold_restore() {
+        let identity = pocket_kernel::processor_info::Identity {
+            name: "Lab CPU".into(),
+            vendor: "Example".into(),
+            revision: 6,
+            processor_type: 0x1234,
+            silicon_revision: 7,
+            catalog: "ABC-42".into(),
+            ..Default::default()
+        };
+        let mut source = fixture(3);
+        source.set_pocketpc_processor(Some(&identity)).unwrap();
+        let point = ResumePoint {
+            main_entry: 0x11000,
+            pc: 0x11000,
+        };
+        let mut bytes = Vec::new();
+        SessionSnapshot::capture(source.cpu.as_mut(), source.process.as_mut().unwrap(), point)
+            .unwrap()
+            .write(&mut bytes)
+            .unwrap();
+        drop(source);
+        let mut destination = fixture(3);
+        destination
+            .restore_snapshot(SessionSnapshot::read(bytes.as_slice()).unwrap())
+            .unwrap();
+        assert_eq!(
+            destination
+                .process()
+                .unwrap()
+                .state
+                .pocketpc_processor
+                .as_deref(),
+            Some(&identity)
+        );
+    }
+
+    #[test]
+    fn frozen_wince12_process_rejects_the_old_processor_record() {
         use pocket_snapshot::fields::FieldSet;
         let bytes = include_bytes!("../tests/fixtures/wince12-process-v1.bin");
-        let saved = pocket_snapshot::read_stream(bytes.as_slice(), b"PHKW12G1", |input| {
-            KernelSnapshot::read_archive(input)
-        })
+        let Err(error) = pocket_snapshot::read_stream(
+            bytes.as_slice(),
+            b"PHKW12G1",
+            KernelSnapshot::read_archive,
+        ) else {
+            panic!("accepted the former processor enum");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            "unsupported state record 0x0902 (pocketpc_processor) version 1"
+        );
+    }
+
+    #[test]
+    fn frozen_wince12_process_reference_restores_guest_state() {
+        use pocket_snapshot::fields::FieldSet;
+        let bytes = include_bytes!("../tests/fixtures/wince12-process-v2.bin");
+        let saved = pocket_snapshot::read_stream(
+            bytes.as_slice(),
+            b"PHKW12G1",
+            KernelSnapshot::read_archive,
+        )
         .unwrap();
         let mut destination = fixture(3);
         saved
             .restore(&mut destination.process.as_mut().unwrap().state)
             .unwrap();
         let state = &destination.process().unwrap().state;
+        assert!(state.pocketpc_processor.is_none());
         assert_eq!(
             state.gdi.pending_window_updates[&0xdead0001],
             vec![[0, 0, 320, 240]]

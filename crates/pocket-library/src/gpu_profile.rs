@@ -39,7 +39,7 @@ impl GpuCompatibilityProfile {
     }
 }
 
-use pocket_profiles::{builtins, catalog, gpu::Driver, Id};
+use pocket_profiles::{builtins, catalog, gpu::Compatibility, Id};
 mod management;
 pub use management::{
     delete_profile, export_profile, export_profile_to, import_profile, initialize_profiles,
@@ -120,10 +120,11 @@ impl PocketPcProfile {
         if self == Self::UNICORN {
             return Some(manual);
         }
-        match catalog().gpu(self.device()?.gpu?.as_str())?.driver {
-            Driver::Intel2700G => Some(GpuCompatibilityProfile::Intel2700g),
-            Driver::GoForce5500 => Some(GpuCompatibilityProfile::NvidiaGoforce5500),
-            Driver::GoForce4500 => None,
+        match catalog().gpu(self.device()?.gpu?.as_str())?.compatibility {
+            Compatibility::Generic => Some(GpuCompatibilityProfile::Generic),
+            Compatibility::Intel2700G => Some(GpuCompatibilityProfile::Intel2700g),
+            Compatibility::GoForce5500 => Some(GpuCompatibilityProfile::NvidiaGoforce5500),
+            Compatibility::GoForce4500 => None,
         }
     }
 }

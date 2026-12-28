@@ -3236,6 +3236,7 @@ dependencies = [
  "pocket-cpu",
  "pocket-host-fs",
  "pocket-pe",
+ "pocket-profiles",
  "pocket-snapshot",
  "quick-xml",
  "rmp3",

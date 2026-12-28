@@ -28,7 +28,9 @@ without timing profiles.
 PocketHLE installs defaults in `profiles/{cpu,gpu,devices}/` under the
 [library root](VFS.md#library-root). To edit an existing profile, change its
 file there and restart. Import never overwrites an ID. Invalid files trigger
-a warning. Built-in profiles fall back to their bundled values.
+a warning. Built-in profiles fall back to their bundled values. Use **Reset** on older
+built-in files that still use `processor` or `driver`. Custom files must use
+the current format.
 
 **Reset** restores a built-in file. Restart PocketHLE to load its original
 values. **Delete** is available only for custom profiles. Remove device
@@ -55,7 +57,7 @@ See the [Axim](../profiles/devices/pxa270_624_intel2700g.toml) and
 | --- | --- |
 | `name` | Unique device label, one line, 1–128 UTF-8 bytes. Blank names and control characters are rejected. |
 | `platform` | `"pocketpc"` or `"gizmondo"`. Only device ID `gizmondo` uses the latter and the existing speed checkbox. |
-| `cpu`, `gpu` | Existing component IDs. Omit `gpu` for 2D only. Gizmondo requires a GPU with the `goforce4500` driver, reserved for that console. |
+| `cpu`, `gpu` | Existing component IDs. Omit `gpu` for 2D only. Gizmondo requires `compatibility = "goforce4500"`, reserved for that console. |
 | `order` | Optional, 0–65,535, default 0. PocketPC devices sort by order, then name and ID. |
 
 ### CPU
@@ -67,11 +69,23 @@ alone leaves bulk transfer rates unchanged.
 
 | Top-level key | Meaning |
 | --- | --- |
-| `processor` | Identity reported to the guest. Choose `sa1110`, `s3c2440`, `pxa255`, `pxa270_520` or `pxa270_624`. |
 | `mhz`, `units_per_cycle` | Positive clock and timing precision. Their product times 500 must fit 32 unsigned bits. |
 | `block`, `instruction`, `divide_extra`, `float_extra` | Units per block, per instruction and extra for division or floating point. Each 0–255, with `instruction` at least 1. Divide by `units_per_cycle` for cycles. |
 | `single_ops` | Five cycle costs in order for F32 add/subtract, multiply, integer conversion, precision conversion and comparison. Each scaled by `units_per_cycle` must fit 0–255. |
 | `fill_mb_s`, `copy_mb_s` | Positive bulk fill and copy rates in decimal MB/s. |
+
+For PocketPC/WinMobile, the required `[identity]` table sets the processor
+reported to games. It leaves the backend, instruction set and speed unchanged.
+Gizmondo keeps its own system calls. Use single-line text without control
+characters or whitespace-only values. Lengths count UTF-16 code units.
+
+| Identity key | Meaning |
+| --- | --- |
+| `name`, `core` | Processor and core names, each 1–39 units. |
+| `vendor` | Manufacturer, up to 99 units. May be empty. |
+| `revision` | Core revision and ARM processor level, 0–65,535. |
+| `processor_type` | Optional `GetSystemInfo` processor type. Defaults to 2577 (StrongARM). |
+| `silicon_revision`, `catalog` | Optional OEM chip revision (0–65,535) and catalogue string (up to 99 units). Defaults to zero and empty. |
 
 The required `[cache]` table uses 32-byte lines. Each cycle cost multiplied
 by `units_per_cycle` must fit 32 unsigned bits.
@@ -93,16 +107,36 @@ after scaling by `units_per_cycle`. The remaining helper costs are
 
 ### GPU
 
-Compare the [minimal 2700G](../profiles/gpu/intel2700g.toml) with the
-[measured GoForce 4500](../profiles/gpu/goforce4500.toml). The [render
-queue](GPU.md#experimental-gles-1x-timing) charges the slower of geometry
-and fill. Only the first two rows are required. Rates must be positive
-when specified. Omit unmeasured rates.
+A minimal GPU profile can use standard GLES 1.1. These rates are illustrative.
 
-| Top-level key | Meaning |
+```toml
+id = "my_gpu"
+compatibility = "generic"
+triangles_per_second = 500_000
+pixels_per_second = 60_000_000
+
+[identity]
+name = "Example GPU"
+vendor = "Example"
+```
+
+`compatibility` selects an existing implementation. Choose `generic`,
+`intel2700g`, `goforce5500` or `goforce4500` (Gizmondo only).
+Changing a built-in GPU's compatibility requires a new profile ID.
+
+Under `[identity]`, [`name` and `vendor`](GPU.md#renderer-identity) each require
+1–511 printable ASCII characters including at least one non-space character.
+Optional `vendor_id` and `device_id` set the numeric Direct3D Mobile adapter
+IDs. Both default to zero. Identity never enables additional extensions.
+
+For [GPU timing](GPU.md#experimental-gles-1x-timing), only the first row below is required. All supplied rates
+must be positive. See the [GoForce 4500](../profiles/gpu/goforce4500.toml)
+for a full example. Put these keys **before** `[identity]`.
+
+| Top-level timing key | Meaning |
 | --- | --- |
-| `driver` | Implemented driver ID, `intel2700g`, `goforce5500` or `goforce4500`. Use a new GPU ID to change a built-in driver. |
 | `triangles_per_second`, `pixels_per_second` | Base geometry and fill rates. |
+| `pipeline` | `"overlap"` (default) charges the slower of geometry and fill. `"serial"` adds their times. |
 | `strip_triangles_per_second` | Replaces the base rate for triangle strips. |
 | `indexed_triangles_per_second`, `float_triangles_per_second` | Upper limits for indexed draws and floating-point positions. |
 | `one_light_triangles_per_second`, `multi_light_triangles_per_second` | Override the resulting rate with one or at least two active lights. |

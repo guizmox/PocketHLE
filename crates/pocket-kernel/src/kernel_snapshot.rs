@@ -263,7 +263,7 @@ pub struct KernelSnapshot {
     0x0849, 1 => bar_extensions: controls::bars::Extensions = controls::bars::Extensions::default();
     // Devices and notifications.
     0x0901, 1 => serial: serial::SerialSnapshot;
-    0x0902, 1 => pocketpc_processor: Option<processor_info::PocketPcProcessor>;
+    0x0902, 2 => pocketpc_processor: Option<Box<processor_info::Identity>>;
     0x0903, 1 => legacy_winsock: desktop_services::LegacyWinsock;
     0x0904, 1 => winsock_last_errors: HashMap<usize, u32>;
     0x0905, 1 => msg_queues: HashMap<u32, MsgQueue>;
@@ -677,7 +677,7 @@ impl KernelState {
             message_box_spins: self.message_box_spins,
             modal_dialog: self.modal_dialog.clone(),
             gapi_keys_queried: self.gapi_keys_queried,
-            pocketpc_processor: self.pocketpc_processor,
+            pocketpc_processor: self.pocketpc_processor.clone(),
             gapi_action_key: self.gapi_action_key,
             legacy_winsock: self.legacy_winsock.clone(),
             ipv4: self.ipv4.snapshot(),

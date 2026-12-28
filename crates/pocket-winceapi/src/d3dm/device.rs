@@ -165,7 +165,13 @@ fn adapter(display: Option<&Display>) -> pocket_gles::RendererInfo {
     let (gpu, scale) = crate::gles::renderer_policy();
     pocket_d3dm::probe_renderer(gpu, scale)
 }
-fn identifier(c: &mut CallCtx, p: u32, description: &str) -> Result<()> {
+pub(super) fn identifier(
+    c: &mut CallCtx,
+    p: u32,
+    description: &str,
+    vendor_id: u32,
+    device_id: u32,
+) -> Result<()> {
     // Two 512-WCHAR arrays, LARGE_INTEGER, four IDs and a GUID.
     let mut info = [0u8; 2088];
     require(p != 0 && p.checked_add(info.len() as u32).is_some())?;
@@ -189,6 +195,8 @@ fn identifier(c: &mut CallCtx, p: u32, description: &str) -> Result<()> {
         let word = part.parse::<u16>().map_err(|_| INVALID)?;
         dst.copy_from_slice(&word.to_le_bytes());
     }
+    info[2056..2060].copy_from_slice(&vendor_id.to_le_bytes());
+    info[2060..2064].copy_from_slice(&device_id.to_le_bytes());
     c.cpu
         .check_guest_access(p, info.len() as u32, pocket_cpu::Prot::WRITE)?;
     c.cpu.write_mem(p, &info).map_err(Into::into)
@@ -260,10 +268,10 @@ impl Session {
         }
         match name {
             "GetAdapterIdentifier" if a[1] == 0 => {
-                if let Some(gpu) = crate::gles::pocketpc_adapter() {
-                    identifier(c, a[2], gpu.name)?
+                if let Some(gpu) = crate::gles::profile_adapter() {
+                    identifier(c, a[2], gpu.name, gpu.vendor_id, gpu.device_id)?
                 } else {
-                    identifier(c, a[2], &adapter(self.display.as_ref()).name)?
+                    identifier(c, a[2], &adapter(self.display.as_ref()).name, 0, 0)?
                 }
             }
             "GetAdapterDisplayMode" => mode(c, a[1])?,

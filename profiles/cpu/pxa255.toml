@@ -1,5 +1,4 @@
 id = "pxa255"
-processor = "pxa255"
 mhz = 400
 units_per_cycle = 1
 block = 2
@@ -9,6 +8,12 @@ float_extra = 30
 single_ops = [0, 0, 0, 0, 0]
 fill_mb_s = 335
 copy_mb_s = 105
+
+[identity]
+name = "PXA255"
+vendor = "Intel Corporation"
+core = "ARM"
+revision = 5
 
 [cache]
 sets = 32

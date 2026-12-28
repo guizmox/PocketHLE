@@ -68,9 +68,19 @@ u32-to-u64 version migration. Negative cases cover missing required data,
 unknown required IDs/versions/flags, duplicates, oversized lengths and every
 truncation point. A full session test adds an optional WinCE record and cold
 restores that session, then checks required-record and old-container rejection.
-A synthetic process reference fixture exercises actual kernel/GDI/callback
-state. It contains no game code or assets and must not be silently regenerated
-when a compatibility test fails.
+Synthetic process fixtures exercise kernel, GDI and callback state. They contain
+no game code or assets. Never silently regenerate them when a test fails.
+
+## Processor identity
+
+Required record `0x0902` version 2 stores the optional [CPU identity](HW_PROFILES.md#cpu)
+including its processor type and OEM fields. Version 1 used an enum.
+Slots containing version 1 must be recreated.
+
+The [frozen v1 fixture](../crates/pocket-core/tests/fixtures/wince12-process-v1.bin)
+checks this rejection. The [v2 fixture](../crates/pocket-core/tests/fixtures/wince12-process-v2.bin)
+was derived once from v1 by changing only the version of record `0x0902`.
+Both encode an absent identity as `00`. All other decompressed bytes are identical.
 
 ## Heap record compatibility
 
@@ -276,7 +286,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0853` | 1 | Optional | Windows and shell | `local_document` |
 | `0x0854` | 1 | Optional | Windows and shell | `previous_window_adapters` |
 | `0x0901` | 1 | Required | Devices and notifications | `serial` |
-| `0x0902` | 1 | Required | Devices and notifications | `pocketpc_processor` |
+| `0x0902` | 2 | Required | Devices and notifications | `pocketpc_processor` |
 | `0x0903` | 1 | Required | Devices and notifications | `legacy_winsock` |
 | `0x0904` | 1 | Required | Devices and notifications | `winsock_last_errors` |
 | `0x0905` | 1 | Required | Devices and notifications | `msg_queues` |

@@ -97,9 +97,9 @@ impl Catalog {
                 if self
                     .gpus
                     .get(&id)
-                    .is_some_and(|base| base.driver != model.driver)
+                    .is_some_and(|base| base.compatibility != model.compatibility)
                 {
-                    return Err("Use a new ID to change a built-in driver".into());
+                    return Err("Use a new ID to change built-in GPU compatibility".into());
                 }
                 self.gpus.insert(id, model);
             }
@@ -403,6 +403,74 @@ pub fn prepare_removal(root: &Path, kind: &str, id: &str) -> Result<Option<PathB
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_cpu_identities_match_the_original_oem_responses() {
+        for (id, name, revision, vendor) in [
+            ("sa1110", "SA-1110", 4, "Intel Corporation"),
+            ("s3c2440", "S3C2440", 4, "Samsung Electronics"),
+            ("gizmondo", "S3C2440", 4, "Samsung Electronics"),
+            ("pxa255", "PXA255", 5, "Intel Corporation"),
+            ("pxa270_520", "PXA270", 5, "Intel Corporation"),
+            ("pxa270_624", "PXA270", 5, "Intel Corporation"),
+        ] {
+            let identity = &bundled().cpu(id).unwrap().identity;
+            assert_eq!(
+                (
+                    identity.name.as_str(),
+                    identity.revision,
+                    identity.vendor.as_str()
+                ),
+                (name, revision, vendor)
+            );
+            assert_eq!(identity.core, "ARM");
+            assert_eq!(identity.processor_type, 2577);
+        }
+    }
+
+    #[test]
+    fn imports_require_explicit_identities_and_known_behavior() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cpu = export_profile(root, "cpu", "sa1110").unwrap();
+        let cpu = String::from_utf8(cpu)
+            .unwrap()
+            .replace("id = \"sa1110\"", "id = \"lab\"");
+        let (before, table) = cpu.split_once("[identity]").unwrap();
+        let (_, cache) = table.split_once("[cache]").unwrap();
+        for bad in [
+            format!("{before}processor = 'sa1110'\n[cache]{cache}"),
+            cpu.replace("revision = 4", "revision = 65536"),
+            cpu.replace("revision = 4", "revision = -1"),
+            cpu.replace("revision = 4", "unknown = 4"),
+            cpu.replace("revision = 4", "revision = 4\nflags = 42"),
+        ] {
+            assert!(import_profile(root, "cpu", bad.as_bytes()).is_err());
+        }
+        let gpu = "id='lab'\ncompatibility='generic'\ntriangles_per_second=20\npixels_per_second=30\n[identity]\nname='GPU'\nvendor='Lab'";
+        for bad in [
+            gpu.replace("compatibility='generic'", "driver='intel2700g'"),
+            gpu.replace("generic", "unknown"),
+            gpu.replace("[identity]", "pipeline='unknown'\n[identity]"),
+            gpu.replace("vendor='Lab'", "vendor_id=-1\nvendor='Lab'"),
+            gpu.replace("vendor='Lab'", ""),
+        ] {
+            assert!(import_profile(root, "gpu", bad.as_bytes()).is_err());
+        }
+        let gpu = gpu.replace(
+            "[identity]",
+            "pipeline='serial'\n[identity]\nvendor_id=123\ndevice_id=456",
+        );
+        import_profile(root, "gpu", gpu.as_bytes()).unwrap();
+        let catalog = load(root);
+        let model = catalog.gpu("lab").unwrap();
+        assert_eq!(model.compatibility, gpu::Compatibility::Generic);
+        assert_eq!(model.pipeline, gpu::Pipeline::Serial);
+        assert_eq!(
+            (model.identity.vendor_id, model.identity.device_id),
+            (123, 456)
+        );
+    }
 
     #[test]
     fn install_edit_rename_recover_and_reset_without_overwriting_user_files() {

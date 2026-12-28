@@ -130,7 +130,7 @@ omits build, test and third-party dependencies. Update it with
 | `pocket-desktop` | `pocket-core`, `pocket-library`, `pocket-netcf`, `pocket-session` |
 | `pocket-gles` | `pocket-profiles` |
 | `pocket-host-fs` | None |
-| `pocket-kernel` | `pocket-cpu`, `pocket-host-fs`, `pocket-pe`, `pocket-snapshot` |
+| `pocket-kernel` | `pocket-cpu`, `pocket-host-fs`, `pocket-pe`, `pocket-profiles`, `pocket-snapshot` |
 | `pocket-library` | `pocket-cab`, `pocket-host-fs`, `pocket-kernel`, `pocket-netcf`, `pocket-pe`, `pocket-profiles` |
 | `pocket-netcf` | `pocket-cab`, `pocket-d3dm`, `pocket-gles`, `pocket-kernel`, `pocket-snapshot` |
 | `pocket-pe` | None |

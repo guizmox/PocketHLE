@@ -34,7 +34,7 @@ impl NativeLaunch<'_> {
     /// supersampling policy for machines without an active ARM speed profile.
     pub(crate) fn internal_resolution(&self) -> u8 {
         use pocket_core::pe::machine::{MIPS_R3000, MIPS_R4000};
-        if self.processor == super::PocketPcProcessor::GenericArm
+        if self.device.is_none()
             || self
                 .image
                 .is_some_and(|pe| matches!(pe.machine, MIPS_R3000 | MIPS_R4000))

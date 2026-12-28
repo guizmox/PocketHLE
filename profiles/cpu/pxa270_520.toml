@@ -1,5 +1,4 @@
 id = "pxa270_520"
-processor = "pxa270_520"
 mhz = 520
 units_per_cycle = 1
 block = 2
@@ -9,6 +8,12 @@ float_extra = 30
 single_ops = [0, 0, 0, 0, 0]
 fill_mb_s = 351
 copy_mb_s = 115
+
+[identity]
+name = "PXA270"
+vendor = "Intel Corporation"
+core = "ARM"
+revision = 5
 
 [cache]
 sets = 32

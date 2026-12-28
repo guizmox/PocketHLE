@@ -95,12 +95,12 @@ pub fn environment(context: &LaunchContext, engine: Engine) -> BTreeMap<String, 
         if let Some(device) = launch.device {
             use sha2::{Digest, Sha256};
             let catalog = pocket_profiles::catalog();
-            // Ignore labels and ordering. The same ID can have edited coefficients.
+            // Ignore menu labels and order. Include guest identities and timing data.
             let models = (
                 catalog.cpu(device.cpu.as_str()),
                 device.gpu.and_then(|id| catalog.gpu(id.as_str())),
             );
-            let bytes = serde_json::to_vec(&models).expect("numeric timing coefficients");
+            let bytes = serde_json::to_vec(&models).expect("serializable hardware models");
             fields.insert(
                 "Hardware calibration".into(),
                 Sha256::digest(bytes)

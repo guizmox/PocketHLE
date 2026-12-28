@@ -1,4 +1,8 @@
 id = "intel2700g"
-driver = "intel2700g"
+compatibility = "intel2700g"
 triangles_per_second = 831_000
 pixels_per_second = 84_000_000
+
+[identity]
+name = "Intel 2700G"
+vendor = "Intel"

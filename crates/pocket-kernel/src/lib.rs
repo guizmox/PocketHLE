@@ -1701,7 +1701,7 @@ pub struct KernelState {
     /// as `vkA` — see [`gapi::remap_host_key`].
     pub gapi_keys_queried: bool,
     /// OEM processor identity reported by this Pocket PC process.
-    pub pocketpc_processor: Option<processor_info::PocketPcProcessor>,
+    pub pocketpc_processor: Option<Box<processor_info::Identity>>,
     /// Hardware action key advertised by GAPI. Legacy/Gizmondo keeps 0xD1.
     /// Pocket PC uses the physical D-pad select key VK_RETURN.
     pub gapi_action_key: u16,

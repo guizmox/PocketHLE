@@ -1,6 +1,5 @@
 # Three console HARDWARE DIAG runs. Half-cycle units for ARM and Thumb.
 id = "gizmondo"
-processor = "s3c2440"
 mhz = 400
 units_per_cycle = 2
 block = 6
@@ -11,6 +10,12 @@ float_extra = 54
 single_ops = [42, 36, 50, 16, 88]
 fill_mb_s = 186
 copy_mb_s = 60
+
+[identity]
+name = "S3C2440"
+vendor = "Samsung Electronics"
+core = "ARM"
+revision = 4
 
 [cache]
 sets = 8

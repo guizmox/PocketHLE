@@ -11497,20 +11497,25 @@ fn nfs_startup_apis_follow_wince_contracts() {
 fn processor_information_and_system_info_agree_on_arm_and_mips() {
     use super::variadic_abi_tests::AbiCpu;
     use pocket_cpu::Arch;
-    use pocket_kernel::processor_info::PocketPcProcessor;
+    use pocket_kernel::processor_info::Identity;
     let mut kernel = fresh_kernel();
     let thunk = dummy_thunk();
+    let custom = Identity {
+        name: "CPU test".into(),
+        core: "ARM Test".into(),
+        vendor: "Société".into(),
+        revision: 6,
+        processor_type: 0x1234,
+        silicon_revision: 23,
+        catalog: "ABC-42".into(),
+    };
     for (arch, processor, name, level) in [
-        (Arch::Arm, PocketPcProcessor::Pxa270, "PXA270", 5),
-        (Arch::Arm, PocketPcProcessor::Pxa270At520, "PXA270", 5),
-        (Arch::Arm, PocketPcProcessor::Pxa255, "PXA255", 5),
-        (Arch::Arm, PocketPcProcessor::Sa1110, "SA-1110", 4),
-        (Arch::Arm, PocketPcProcessor::S3c2440, "S3C2440", 4),
-        (Arch::Arm, PocketPcProcessor::GenericArm, "ARM", 5),
-        (Arch::Mips, PocketPcProcessor::Pxa270, "MIPS", 4),
+        (Arch::Arm, Identity::default(), "ARM", 5),
+        (Arch::Arm, custom.clone(), "CPU test", 6),
+        (Arch::Mips, custom, "MIPS", 4),
     ] {
         let mut cpu = AbiCpu(scanf_cpu(), arch);
-        kernel.pocketpc_processor = Some(processor);
+        kernel.pocketpc_processor = Some(Box::new(processor.clone()));
         for (reg, value) in [
             (ArmReg::R0, 0x01010064),
             (ArmReg::R1, 0),
@@ -11536,7 +11541,7 @@ fn processor_information_and_system_info_agree_on_arm_and_mips() {
         let data = ctx.cpu.read_mem(0x2000, 576).unwrap();
         assert_eq!(u16::from_le_bytes([data[0], data[1]]), 1);
         let (core, architecture, processor_type, revision) = match arch {
-            Arch::Arm => ("ARM", 5, 2577, level),
+            Arch::Arm => (processor.core.as_str(), 5, processor.processor_type, level),
             Arch::Mips => ("MIPS", 1, 4000, 0), // OEM revision unspecified
         };
         assert_eq!(u16::from_le_bytes([data[82], data[83]]), revision);
@@ -11551,6 +11556,16 @@ fn processor_information_and_system_info_agree_on_arm_and_mips() {
         };
         assert_eq!(field(&data[2..82]), core);
         assert_eq!(field(&data[84..164]), name);
+        if arch == Arch::Arm {
+            assert_eq!(
+                u16::from_le_bytes([data[164], data[165]]),
+                processor.silicon_revision
+            );
+            assert_eq!(field(&data[166..366]), processor.catalog);
+            assert_eq!(field(&data[366..566]), processor.vendor);
+        } else {
+            assert!(data[164..568].iter().all(|v| *v == 0));
+        }
         assert!(data[568..576].iter().all(|v| *v == 0));
         assert_eq!(ctx.cpu.read_u32_le(0x2240).unwrap(), 0xaaaaaaaa);
 
@@ -11564,7 +11579,7 @@ fn processor_information_and_system_info_agree_on_arm_and_mips() {
 }
 #[test]
 fn processor_information_validates_buffers_and_does_not_enable_gizmondo() {
-    use pocket_kernel::processor_info::PocketPcProcessor;
+    use pocket_kernel::processor_info::Identity;
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let thunk = dummy_thunk();
@@ -11578,7 +11593,7 @@ fn processor_information_validates_buffers_and_does_not_enable_gizmondo() {
         kernel_io_control(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(0)
     );
-    ctx.kernel.pocketpc_processor = Some(PocketPcProcessor::Pxa270);
+    ctx.kernel.pocketpc_processor = Some(Box::new(Identity::default()));
     ctx.cpu.write_reg(ArmReg::R3, 0x2000).unwrap();
     ctx.cpu.write_mem(0x9000, &575u32.to_le_bytes()).unwrap();
     ctx.cpu.write_mem(0x9004, &0x3000u32.to_le_bytes()).unwrap();

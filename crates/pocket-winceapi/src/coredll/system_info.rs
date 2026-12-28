@@ -533,11 +533,12 @@ pub(super) fn get_system_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, 
         let (architecture, processor_type, level): (u16, u32, u16) = match ctx.cpu.arch() {
             pocket_cpu::Arch::Mips => (1, 4000, 4), // PROCESSOR_MIPS_R4000
             pocket_cpu::Arch::Arm => {
-                let level = ctx
+                let (kind, level) = ctx
                     .kernel
                     .pocketpc_processor
-                    .map_or(4, |p| p.core_revision());
-                (5, 2577, level) // PROCESSOR_STRONGARM
+                    .as_deref()
+                    .map_or((2577, 4), |p| (p.processor_type, p.revision));
+                (5, kind, level)
             }
         };
         let mut data = [0u8; 36];

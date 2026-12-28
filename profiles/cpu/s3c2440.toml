@@ -1,6 +1,5 @@
 # HP iPAQ rx3715 estimate.
 id = "s3c2440"
-processor = "s3c2440"
 mhz = 400
 units_per_cycle = 1
 block = 2
@@ -10,6 +9,12 @@ float_extra = 27
 single_ops = [0, 0, 0, 0, 0]
 fill_mb_s = 227
 copy_mb_s = 62
+
+[identity]
+name = "S3C2440"
+vendor = "Samsung Electronics"
+core = "ARM"
+revision = 4
 
 [cache]
 sets = 8

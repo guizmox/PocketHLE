@@ -2,16 +2,64 @@
 //! private Unicorn bounds before publishing a model to an emulation thread.
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Processor {
-    Sa1110,
-    S3c2440,
-    Pxa255,
-    #[serde(rename = "pxa270_520")]
-    Pxa270At520,
-    #[serde(rename = "pxa270_624")]
-    Pxa270,
+/// Descriptive WinCE PROCESSOR_INFO fields. The guest ISA is selected by
+/// the executable and CPU backend, independently of this metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub name: String,
+    pub vendor: String,
+    pub core: String,
+    pub revision: u16,
+    #[serde(default = "strongarm_type")]
+    pub processor_type: u32,
+    #[serde(default)]
+    pub silicon_revision: u16,
+    #[serde(default)]
+    pub catalog: String,
+}
+
+fn strongarm_type() -> u32 {
+    2577 // WinCE PROCESSOR_STRONGARM
+}
+
+impl Default for Identity {
+    fn default() -> Self {
+        Self {
+            name: "ARM".into(),
+            vendor: String::new(),
+            core: "ARM".into(),
+            revision: 5,
+            processor_type: strongarm_type(),
+            silicon_revision: 0,
+            catalog: String::new(),
+        }
+    }
+}
+
+impl Identity {
+    /// Each fixed UTF-16 field reserves its last code unit for the terminator.
+    pub fn validate(&self) -> Result<(), String> {
+        for (field, text, limit) in [
+            ("name", self.name.as_str(), 39),
+            ("core", self.core.as_str(), 39),
+            ("vendor", self.vendor.as_str(), 99),
+            ("catalog", self.catalog.as_str(), 99),
+        ] {
+            if matches!(field, "vendor" | "catalog") && text.is_empty() {
+                continue;
+            }
+            if text.trim().is_empty()
+                || text.chars().any(char::is_control)
+                || text.encode_utf16().count() > limit
+            {
+                return Err(format!(
+                    "CPU identity.{field} must be a single line of 1–{limit} UTF-16 units"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -45,7 +93,7 @@ pub struct DataCache {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
-    pub processor: Processor,
+    pub identity: Identity,
     pub mhz: u32,
     pub units_per_cycle: u32,
     // These four JIT weights are in units, all other costs are in cycles.
@@ -71,6 +119,7 @@ impl Model {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.identity.validate()?;
         if self.instruction == 0 || self.copy_mb_s == 0 || self.fill_mb_s == 0 {
             return Err("instruction, copy_mb_s and fill_mb_s must be positive".into());
         }
@@ -130,6 +179,56 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identity_fits_utf16_fields_without_truncating_surrogates() {
+        let mut identity = Identity {
+            name: format!("{}x", "🦀".repeat(19)),
+            vendor: "v".repeat(99),
+            core: "c".repeat(39),
+            revision: u16::MAX,
+            ..Identity::default()
+        };
+        identity.validate().unwrap();
+        for field in [&mut identity.name, &mut identity.core, &mut identity.vendor] {
+            field.push('x');
+        }
+        let base = crate::catalog().cpu("sa1110").unwrap();
+        for change in [
+            Identity {
+                name: identity.name,
+                ..base.identity.clone()
+            },
+            Identity {
+                vendor: identity.vendor,
+                ..base.identity.clone()
+            },
+            Identity {
+                core: identity.core,
+                ..base.identity.clone()
+            },
+            Identity {
+                name: "x\0y".into(),
+                ..base.identity.clone()
+            },
+            Identity {
+                vendor: "  ".into(),
+                ..base.identity.clone()
+            },
+            Identity {
+                core: "".into(),
+                ..base.identity.clone()
+            },
+        ] {
+            assert!(change.validate().is_err());
+        }
+        Identity {
+            vendor: String::new(),
+            ..base.identity.clone()
+        }
+        .validate()
+        .unwrap();
+    }
 
     #[test]
     fn reject_invalid_jit_lanes_and_memory_descriptors() {

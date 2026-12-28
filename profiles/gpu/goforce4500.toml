@@ -1,6 +1,6 @@
 # HARDWARE DIAG c80a4ef1abfb3725, medians of three Gizmondo runs.
 id = "goforce4500"
-driver = "goforce4500"
+compatibility = "goforce4500"
 sync_to_lcd = true
 
 # Throughput after subtracting the framebuffer clear.
@@ -25,3 +25,7 @@ texture_switch_us = 48
 reference_pixels = 307_200
 clear_us = 2_404
 extra_texture_us = 5_089
+
+[identity]
+name = "NVIDIA GoForce 4500"
+vendor = "NVIDIA"

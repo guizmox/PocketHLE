@@ -1853,30 +1853,35 @@ fn common_lite(ctx: &CallCtx<'_>) -> bool {
         .any(|dll| ctx.thunk.dll.eq_ignore_ascii_case(dll))
 }
 
-pub(crate) struct PocketPcAdapter {
+pub(crate) struct ProfileAdapter {
     pub name: &'static str,
+    pub vendor_id: u32,
+    pub device_id: u32,
     vendor: &'static str,
-    version: &'static str,
+    version: Option<&'static str>,
 }
 
-/// Only paired Pocket PC profiles replace the guest's renderer identity.
-/// Manual compatibility settings and the console keep their usual strings.
-pub(crate) fn pocketpc_adapter() -> Option<PocketPcAdapter> {
+/// The profile describes the adapter. Only driver capabilities and the
+/// calling GLES library determine the version string.
+pub(crate) fn profile_adapter() -> Option<ProfileAdapter> {
     #[cfg(not(feature = "experimental-gpu-timing"))]
     return None;
     #[cfg(feature = "experimental-gpu-timing")]
-    match timing::active_driver()? {
-        timing::Driver::Intel2700G => Some(PocketPcAdapter {
-            name: "Intel 2700G",
-            vendor: "Intel",
-            version: "OpenGL ES-CL 1.0",
-        }),
-        timing::Driver::GoForce5500 => Some(PocketPcAdapter {
-            name: "NVIDIA GoForce 5500",
-            vendor: "NVIDIA",
-            version: "OpenGL ES-CM 1.1",
-        }),
-        timing::Driver::GoForce4500 => None,
+    {
+        use timing::Compatibility;
+        let model = timing::active_model()?;
+        let version = match model.compatibility {
+            Compatibility::Intel2700G => Some("OpenGL ES-CL 1.0"),
+            Compatibility::GoForce5500 => Some("OpenGL ES-CM 1.1"),
+            Compatibility::Generic | Compatibility::GoForce4500 => None,
+        };
+        Some(ProfileAdapter {
+            name: &model.identity.name,
+            vendor_id: model.identity.vendor_id,
+            device_id: model.identity.device_id,
+            vendor: &model.identity.vendor,
+            version,
+        })
     }
 }
 
@@ -1885,7 +1890,7 @@ pub(crate) fn pocketpc_adapter() -> Option<PocketPcAdapter> {
 /// process's lifetime.
 fn gl_get_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let name = ctx.arg_u32(0)?;
-    let adapter = pocketpc_adapter();
+    let adapter = profile_adapter();
     let text = match name {
         pocket_gles::GL_VENDOR => adapter.map_or("PocketHLE", |gpu| gpu.vendor),
         pocket_gles::GL_RENDERER => {
@@ -1896,8 +1901,8 @@ fn gl_get_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
                 return Ok(DispatchOutcome::ReturnedR0(intern_string(ctx, &renderer)?));
             }
         }
-        pocket_gles::GL_VERSION => match adapter {
-            Some(gpu) => gpu.version,
+        pocket_gles::GL_VERSION => match adapter.and_then(|gpu| gpu.version) {
+            Some(version) => version,
             None if common_lite(ctx) => "OpenGL ES-CL 1.1",
             None => "OpenGL ES-CM 1.1",
         },
@@ -8378,7 +8383,7 @@ mod tests {
 
     #[cfg(feature = "experimental-gpu-timing")]
     #[test]
-    fn paired_graphics_identity_is_scoped_to_the_running_game() {
+    fn profiled_graphics_identity_is_scoped_to_the_running_game() {
         let _g = guard();
         reset_for_test(16, 16);
         let mut cpu = fresh_cpu();
@@ -8398,6 +8403,12 @@ mod tests {
                 "NVIDIA GoForce 5500",
                 "OpenGL ES-CM 1.1",
             ),
+            (
+                timing::Profile::GOFORCE4500,
+                "NVIDIA",
+                "NVIDIA GoForce 4500",
+                "OpenGL ES-CL 1.1",
+            ),
         ] {
             timing::with_profile(Some(profile), || {
                 for (key, text) in [
@@ -8407,14 +8418,29 @@ mod tests {
                 ] {
                     let ptr = call(&mut cpu, &mut kernel, gl_get_string, &[key]);
                     assert_eq!(kernel.gles_strings.get(text), Some(&ptr));
+                    assert_eq!(
+                        cpu.read_mem(ptr, text.len() as u32 + 1).unwrap(),
+                        [text.as_bytes(), &[0]].concat()
+                    );
                 }
-                timing::with_profile(None, || assert!(pocketpc_adapter().is_none()));
-                assert_eq!(pocketpc_adapter().unwrap().name, name);
+                timing::with_profile(None, || assert!(profile_adapter().is_none()));
+                assert_eq!(profile_adapter().unwrap().name, name);
             });
-            assert!(pocketpc_adapter().is_none());
+            assert!(profile_adapter().is_none());
         }
         timing::with_profile(Some(timing::Profile::GOFORCE4500), || {
-            assert!(pocketpc_adapter().is_none());
+            let mut import = thunk();
+            import.dll = "libGLES_CM.dll".into();
+            cpu.write_reg(ArmReg::R0, pocket_gles::GL_VERSION).unwrap();
+            let mut ctx = CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &import,
+            };
+            let DispatchOutcome::ReturnedR0(ptr) = gl_get_string(&mut ctx).unwrap() else {
+                panic!("glGetString did not return");
+            };
+            assert_eq!(kernel.gles_strings.get("OpenGL ES-CM 1.1"), Some(&ptr));
         });
     }
 

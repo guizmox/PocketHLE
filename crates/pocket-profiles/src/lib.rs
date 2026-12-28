@@ -149,11 +149,11 @@ impl Catalog {
             .map(|gpu| {
                 self.gpus
                     .get(&gpu)
-                    .map(|g| g.driver)
+                    .map(|g| g.compatibility)
                     .ok_or_else(|| format!("unknown GPU {gpu:?}"))
             })
             .transpose()?;
-        if console != (driver == Some(gpu::Driver::GoForce4500)) {
+        if console != (driver == Some(gpu::Compatibility::GoForce4500)) {
             return Err("the GoForce 4500 driver belongs to Gizmondo only".into());
         }
         Ok(())

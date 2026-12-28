@@ -4,8 +4,12 @@ use super::*;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-pub use pocket_profiles::gpu::Driver;
-use pocket_profiles::{builtins, gpu::Model, Id};
+pub use pocket_profiles::gpu::Compatibility;
+use pocket_profiles::{
+    builtins,
+    gpu::{Model, Pipeline},
+    Id,
+};
 
 /// Only resolve the catalog when entering a run. Even a custom profile
 /// leaves just one pointer in the per-thread queue.
@@ -32,6 +36,7 @@ impl Profile {
 
 #[derive(Clone, Copy)]
 struct Rates {
+    pipeline: Pipeline,
     triangles: f64,
     pixels: f64,
 }
@@ -71,17 +76,20 @@ impl Rates {
             pixels = model.blended_pixels_per_second.unwrap_or(pixels);
         }
         Self {
+            pipeline: model.pipeline,
             triangles: f64::from(triangles),
             pixels: f64::from(pixels),
         }
     }
 
     fn cost(self, triangles: u64, pixels: u64) -> Duration {
-        // Geometry and fill can overlap. Use the slower stage for each draw.
-        Duration::try_from_secs_f64(
-            (triangles as f64 / self.triangles).max(pixels as f64 / self.pixels),
-        )
-        .unwrap_or(Duration::MAX)
+        let geometry = triangles as f64 / self.triangles;
+        let fill = pixels as f64 / self.pixels;
+        let seconds = match self.pipeline {
+            Pipeline::Overlap => geometry.max(fill),
+            Pipeline::Serial => geometry + fill,
+        };
+        Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
     }
 }
 
@@ -122,8 +130,8 @@ fn with_model<T>(model: Option<&'static Model>, run: impl FnOnce() -> T) -> (T, 
 }
 
 /// The active model follows the run scope, including suspended parent processes.
-pub fn active_driver() -> Option<Driver> {
-    Some(QUEUE.get()?.model.driver)
+pub fn active_model() -> Option<&'static Model> {
+    Some(QUEUE.get()?.model)
 }
 
 /// Absolute completion time, unchanged across cooperative wait retries.
@@ -329,17 +337,26 @@ mod tests {
         with_profile(Some(Profile::GOFORCE4500), || {
             let missing = Profile::from_id(Id::new("no_such_gpu"));
             with_profile(Some(missing), || {
-                assert_eq!(active_driver(), None);
+                assert!(active_model().is_none());
                 assert_eq!(sync_timing(), (None, false));
             });
-            assert_eq!(active_driver(), Some(Driver::GoForce4500));
+            assert_eq!(
+                active_model().unwrap().compatibility,
+                Compatibility::GoForce4500
+            );
         });
     }
 
     #[test]
-    fn custom_calibration_keeps_driver_and_prices_work_independently() {
+    fn custom_identity_and_timing_are_independent_of_compatibility() {
         static CUSTOM: std::sync::OnceLock<Model> = std::sync::OnceLock::new();
         let model = CUSTOM.get_or_init(|| Model {
+            identity: pocket_profiles::gpu::Identity {
+                name: "Sample GPU".into(),
+                vendor: "Example".into(),
+                vendor_id: 0x1234,
+                device_id: 0x5678,
+            },
             triangles_per_second: 2_000,
             reference_pixels: 64,
             clear_us: 25,
@@ -350,7 +367,12 @@ mod tests {
         model.validate().unwrap();
         let mut ctx = Context::new(8, 8);
         let (_, work) = with_model(Some(model), || {
-            assert_eq!(active_driver(), Some(Driver::Intel2700G));
+            let active = active_model().unwrap();
+            assert_eq!(active.compatibility, Compatibility::Intel2700G);
+            assert_eq!(active.identity.name, "Sample GPU");
+            assert_eq!(active.identity.vendor, "Example");
+            assert_eq!(active.identity.vendor_id, 0x1234);
+            assert_eq!(active.identity.device_id, 0x5678);
             assert!(!sync_timing().1);
             ctx.clear(GL_COLOR_BUFFER_BIT);
             submit(&mut ctx, GL_TRIANGLES, 3, false, &[], |_, _| None);
@@ -358,12 +380,13 @@ mod tests {
             upload(1024);
         });
         assert_eq!(work.busy, Duration::from_micros(25 + 600 + 1_000 + 1_000));
-        assert_eq!(active_driver(), None);
+        assert!(active_model().is_none());
     }
 
     #[test]
     fn very_low_custom_rates_saturate_without_overflow() {
         let rates = Rates {
+            pipeline: Pipeline::Serial,
             triangles: 1.,
             pixels: 1.,
         };
@@ -545,16 +568,22 @@ mod tests {
     }
 
     #[test]
-    fn both_profiles_charge_the_limiting_stage() {
+    fn pipeline_controls_how_geometry_and_fill_are_combined() {
         let ctx = Context::new(4, 4);
         for (profile, triangles, pixels) in [
             (Profile::INTEL2700G, 831, 84_000),
             (Profile::GOFORCE5500, 2_600, 200_000),
         ] {
-            for (t, p) in [(triangles, 0), (0, pixels), (triangles, pixels)] {
+            let mut model = profile.model().unwrap().clone();
+            assert_eq!(model.pipeline, Pipeline::Overlap);
+            for (pipeline, combined_ms) in [(Pipeline::Overlap, 2), (Pipeline::Serial, 3)] {
+                model.pipeline = pipeline;
+                let rates = Rates::new(&model, &ctx, GL_TRIANGLES, false);
+                assert_eq!(rates.cost(triangles, 0), Duration::from_millis(1));
+                assert_eq!(rates.cost(0, pixels), Duration::from_millis(1));
                 assert_eq!(
-                    Rates::new(profile.model().unwrap(), &ctx, GL_TRIANGLES, false).cost(t, p),
-                    Duration::from_millis(1)
+                    rates.cost(triangles, 2 * pixels),
+                    Duration::from_millis(combined_ms)
                 );
             }
         }

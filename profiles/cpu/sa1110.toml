@@ -1,5 +1,4 @@
 id = "sa1110"
-processor = "sa1110"
 mhz = 206
 units_per_cycle = 4
 block = 10
@@ -9,6 +8,12 @@ float_extra = 84
 single_ops = [0, 0, 0, 0, 0]
 fill_mb_s = 92
 copy_mb_s = 74
+
+[identity]
+name = "SA-1110"
+vendor = "Intel Corporation"
+core = "ARM"
+revision = 4
 
 [cache]
 sets = 8
