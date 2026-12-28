@@ -281,16 +281,28 @@ struct code_hook_cache_entry {
 
 enum { ARM_COST_LINE_SHIFT = 5, ARM_COST_PAGE_SHIFT = 12 };
 
+// Private control 0x504F, mirrored by pocket-cpu's MemoryCosts.
+struct arm_memory_config {
+    uint32_t refill, translation, page_switch;
+    uint32_t window, pair_cost;
+    uint32_t sets, ways, random_replace;
+    uint32_t cycle, multi_setup;
+    uint32_t write_slots, word_cost;
+};
+
 // Timing tags only. No guest data or address mappings are cached.
 struct arm_memory_cost {
-    uint32_t lines[512], pages[64];
-    uint32_t refill, translation, page_switch;
-    uint32_t last_line, last_page;
-    bool write_allocate;
+    struct arm_memory_config config;
+    uint32_t lines[1024], pages[64];
+    uint8_t victim[32], hint[1024];
+    uint32_t last_line, last_page, last_store_miss;
+    uint32_t random_state;
+    uint64_t drain[8];
+    unsigned next_write;
+    bool stm_continuation; // Translation only, for the current st32.
     struct uc_struct *owner;
     // Entry-line tags and bounded joint code/data activity per work window.
     uint32_t code[512];
-    uint32_t window, pair_cost;
     uint64_t elapsed;
     unsigned replacements, fills;
 };

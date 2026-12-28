@@ -74,14 +74,39 @@ struct Model {
     math: MathCosts,
     fill_mb_s: u32,
     copy_mb_s: u32,
-    // Approximate normal XScale data as write-allocate. ARM920T and SA-1110
-    // allocate only on a read miss.
-    write_allocate: bool,
+    cache: DataCache,
     // Empirical cost of concurrent code and data turnover, in cycles.
     mixed_pair_cycles: u32,
     // Measured extra cycles per line and page miss, if available.
     measured_miss_cycles: Option<(u32, u32)>,
     page_switch_cycles: u32,
+}
+
+// All three families use 32-byte lines. XScale assumes normal
+// write-allocating pages. Read-allocate cores buffer misses instead.
+#[derive(Clone, Copy)]
+enum DataCache {
+    StrongArm,
+    Arm920T,
+    XScale,
+}
+
+// Private Unicorn control 0x504F. Keep in sync with arm_memory_config.
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct MemoryCosts {
+    pub refill: u32,
+    pub translation: u32,
+    pub page_switch: u32,
+    pub window: u32,
+    pub pair_cost: u32,
+    pub sets: u32,
+    pub ways: u32,
+    pub random_replace: u32,
+    pub cycle: u32,
+    pub multi_setup: u32,
+    pub write_slots: u32,
+    pub word_cost: u32,
 }
 
 // Shared PocketPC estimate from mixed workloads. This is a throughput
@@ -100,7 +125,7 @@ const S3C2440: Model = Model {
     math: MathCosts::ZERO,
     fill_mb_s: 227,
     copy_mb_s: 62,
-    write_allocate: false,
+    cache: DataCache::Arm920T,
     mixed_pair_cycles: 0,
     measured_miss_cycles: None,
     single_ops: [0; 5],
@@ -150,7 +175,7 @@ const SA1110: Model = Model {
     fill_mb_s: 92,
     copy_mb_s: 74,
     mixed_pair_cycles: 7_200,
-    write_allocate: false,
+    cache: DataCache::StrongArm,
     measured_miss_cycles: None,
     single_ops: [0; 5],
     page_switch_cycles: 0,
@@ -179,7 +204,7 @@ impl Model {
             },
             fill_mb_s,
             copy_mb_s,
-            write_allocate: true,
+            cache: DataCache::XScale,
             mixed_pair_cycles: 6_400,
             measured_miss_cycles: None,
             single_ops: [0; 5],
@@ -200,6 +225,35 @@ impl Model {
         // and write. Use the console's 2:1 page/line ratio until measured.
         let line = (16 * self.units_per_us()).div_ceil(self.copy_mb_s);
         (line, 2 * line)
+    }
+
+    fn memory_costs(&self) -> MemoryCosts {
+        let (sets, ways, write_slots, multi_setup) = match self.cache {
+            DataCache::StrongArm => (8, 32, 8, 0),
+            DataCache::Arm920T => (8, 64, 4, 0),
+            DataCache::XScale => (32, 32, 0, 2),
+        };
+        let (refill, translation) = self.memory_units();
+        let scale = self.units_per_cycle;
+        MemoryCosts {
+            refill,
+            translation,
+            page_switch: self.page_switch_cycles * scale,
+            window: if self.mixed_pair_cycles == 0 {
+                0
+            } else {
+                WINDOW_CYCLES * scale
+            },
+            pair_cost: self.mixed_pair_cycles * scale,
+            sets,
+            ways,
+            random_replace: u32::from(matches!(self.cache, DataCache::Arm920T)),
+            cycle: scale,
+            multi_setup,
+            write_slots,
+            // Estimate the service time of a 32-bit bus beat from bulk fills.
+            word_cost: (4 * self.units_per_us()).div_ceil(self.fill_mb_s),
+        }
     }
 
     fn weights(&self) -> u64 {
@@ -237,28 +291,10 @@ pub(super) fn configure(uc: &mut Unicorn<'_, ()>, weights: u64, scalar: u64) -> 
     }
 }
 
-pub(super) fn memory_cost(
-    uc: &mut Unicorn<'_, ()>,
-    refill: u32,
-    translation: u32,
-    write_allocate: bool,
-    mixed: Option<(u32, u32)>,
-    page_switch: u32,
-) -> uc_error {
-    let costs = u64::from(refill) | (u64::from(translation) << 32);
-    let (window, pair_cost) = mixed.unwrap_or_default();
-    // SAFETY: stopped engine, one uint64_t followed by four unsigned ints.
-    unsafe {
-        uc_ctl(
-            uc.get_handle(),
-            ControlType(0x5400_504fu32 as _),
-            costs,
-            u32::from(write_allocate),
-            window,
-            pair_cost,
-            page_switch,
-        )
-    }
+pub(super) fn memory_cost(uc: &mut Unicorn<'_, ()>, costs: Option<&MemoryCosts>) -> uc_error {
+    let config = costs.map_or(std::ptr::null(), std::ptr::from_ref);
+    // SAFETY: stopped engine. Unicorn copies the repr(C) descriptor before return.
+    unsafe { uc_ctl(uc.get_handle(), ControlType(0x4400_504fu32 as _), config) }
 }
 
 pub(super) fn set_budget(uc: &mut Unicorn<'_, ()>, units: u32) -> Result<(), CpuError> {
@@ -318,18 +354,7 @@ impl UnicornCpu {
                 "configuring ARM work: {result:?}"
             )));
         }
-        let (line, page) = model.memory_units();
-        let scale = model.units_per_cycle;
-        let mixed = (model.mixed_pair_cycles != 0)
-            .then_some((WINDOW_CYCLES * scale, model.mixed_pair_cycles * scale));
-        let result = memory_cost(
-            &mut cpu.uc,
-            line,
-            page,
-            model.write_allocate,
-            mixed,
-            model.page_switch_cycles * scale,
-        );
+        let result = memory_cost(&mut cpu.uc, Some(&model.memory_costs()));
         if result != uc_error::OK {
             return Err(CpuError::Backend(format!(
                 "configuring ARM memory: {result:?}"
@@ -448,11 +473,7 @@ mod tests {
             uc_ctl(
                 cpu.uc.get_handle(),
                 ControlType(0x4800_504fu32 as _),
-                0u64,
-                0u32,
-                0u32,
-                0u32,
-                0u32,
+                std::ptr::null::<MemoryCosts>(),
             )
         };
         assert_eq!(result, uc_error::ARG);

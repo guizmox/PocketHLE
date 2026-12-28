@@ -125,9 +125,9 @@ Changing either word flushes translated code.
 Zero weights in both words disable block accounting. A block weight of one
 alone counts entries. Memory probes are configured independently.
 
-The ARM and Thumb decoders resolve one cost per block at translation time.
+The ARM and Thumb decoders resolve a base cost per block at translation time.
 Directly chained entries count too. Faults and skipped conditional instructions
-can overestimate work because the entire block is charged at entry. The counter
+can overestimate work because the base cost is charged at entry. The counter
 is host telemetry and stays outside guest snapshots.
 
 Private write control `0x504E` sets a work budget per run. A nonzero budget
@@ -136,18 +136,26 @@ of estimated JIT work per slice so the scheduler can refresh the guest tick
 page. Host CRT transfers are charged separately on return to the scheduler.
 A zero budget leaves only the normal host time limit.
 
-Private control `0x504F` takes packed line/page miss costs (low/high 32 bits)
-and four unsigned values for write allocation, window size, cost per pair
-and the cost of switching to a resident page on a line fill.
-Zero packed costs disable probing. A zero window disables mixed timing. Each
-attempted ARM32 access uses its starting address. Two-way tags track 512
-lines (32 bytes) and 64 pages (4 KiB). They start cold on restore.
+Private write control `0x504F` copies one `arm_memory_config` descriptor.
+A null pointer disables probing. Changing it flushes translated blocks.
+Timing tags and pending writes are private to the engine and start cold on
+restore. They contain no guest data. A two-way table tracks 64 pages (4 KiB each).
+Data lines are 32 bytes. ARM920T uses a repeatable approximation of its
+pseudo-random replacement policy. The other cores use round-robin replacement.
 
-Reads and writes share page tags. XScale assumes read/write allocation
-for normal data, so either access can fill a line at the same cost.
-ARM920T and SA-1110 allocate on reads only. Their buffered stores check
-pages only. The JIT selects the policy at translation and on 64-bit hosts
-skips repeated probes of the same tag. Guest data and faults are unaffected.
+| Core | Data cache | LDM/STM issue estimate for n words | Write misses |
+| --- | --- | --- | --- |
+| [SA-1110](https://mark-ogden.uk/files/intel/publications/278240-002%20Intel%20StrongARM%20SA-1110%20Microprocessor%20Advanced_Developers_Manual-Dec99.pdf) | 8 KiB, 32 ways | max(2, n) | 8 buffered entries |
+| [ARM920T](https://documentation-service.arm.com/static/5e8e2a5b88295d1e18d381bb) | 16 KiB, 64 ways | max(2, n) | 4 buffered entries |
+| [XScale](https://www.ece.ucdavis.edu/~akella/282S05/XScale%20Core%20Developer%20Manual.pdf) | 32 KiB, 32 ways | n + 2 | Assume write allocation |
+
+ARM and Thumb multiple transfers incur extra issue cycles only when
+executed. Memory timing uses the starting address of each access or buffered
+word. Unicorn still performs the actual access. On read-allocate
+cores, a store miss queues one bus word even for byte or halfword stores.
+Words of one STM can share an aligned 16-byte burst. The queue drains at
+the estimated bulk fill rate, overlapping guest work until full. This
+approximates throughput, without modelling dirty writeback or bus arbitration.
 
 ## Experimental pacing
 

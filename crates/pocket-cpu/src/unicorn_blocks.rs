@@ -91,8 +91,7 @@ impl Workload {
         cpu.map_region(BASE, 4096, Prot::READ | Prot::EXEC).unwrap();
         cpu.map_region(DATA, 4096, Prot::READ | Prot::WRITE)
             .unwrap();
-        let code: Vec<_> = self.words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        cpu.write_mem(BASE, &code).unwrap();
+        write_words(&mut cpu, &self.words);
         cpu
     }
 
@@ -337,6 +336,21 @@ fn paced_chains_yield_before_the_next_block_and_resume_exactly_once() {
     }
 }
 
+fn write_words(cpu: &mut UnicornCpu, words: &[u32]) {
+    let code: Vec<_> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    cpu.write_mem(BASE, &code).unwrap();
+}
+
+fn test_memory(refill: u32, translation: u32) -> pacing::MemoryCosts {
+    pacing::MemoryCosts {
+        refill,
+        translation,
+        sets: 8,
+        ways: 2,
+        ..Default::default()
+    }
+}
+
 #[test]
 fn memory_timing_tracks_executed_guest_addresses_only() {
     // ARM and Thumb LDR r0, [r2]. Leave block accounting disabled to
@@ -358,7 +372,7 @@ fn memory_timing_tracks_executed_guest_addresses_only() {
         };
         assert_eq!(run(&mut cpu, DATA), 0);
         assert_eq!(
-            pacing::memory_cost(&mut cpu.uc, 7, 11, true, None, 0),
+            pacing::memory_cost(&mut cpu.uc, Some(&test_memory(7, 11))),
             uc_error::OK
         );
         cpu.write_mem(DATA, &42u32.to_le_bytes()).unwrap();
@@ -366,7 +380,7 @@ fn memory_timing_tracks_executed_guest_addresses_only() {
         assert_eq!(cpu.read_reg(ArmReg::R0).unwrap(), 42);
         assert_eq!(run(&mut cpu, DATA + 28), 18);
         assert_eq!(run(&mut cpu, DATA + 32), 25);
-        assert_eq!(run(&mut cpu, BASE), 43);
+        assert_eq!(run(&mut cpu, BASE + 64), 43);
         // Congruent streams can coexist until a third displaces the older one.
         let other = DATA + 128 * 1024;
         let third = other + 128 * 1024;
@@ -376,12 +390,9 @@ fn memory_timing_tracks_executed_guest_addresses_only() {
         assert_eq!(run(&mut cpu, other), 61);
         assert_eq!(run(&mut cpu, DATA), 61);
         assert_eq!(run(&mut cpu, third), 79);
-        assert_eq!(run(&mut cpu, other), 97);
-        assert_eq!(
-            pacing::memory_cost(&mut cpu.uc, 0, 0, true, None, 0),
-            uc_error::OK
-        );
-        assert_eq!(run(&mut cpu, DATA + 64), 97);
+        assert_eq!(run(&mut cpu, other), 90);
+        assert_eq!(pacing::memory_cost(&mut cpu.uc, None), uc_error::OK);
+        assert_eq!(run(&mut cpu, DATA + 64), 90);
     }
 }
 
@@ -393,7 +404,7 @@ fn stores_warm_read_lines_and_faults_still_reach_unicorn() {
         .unwrap(); // ldr r0,[r2]
     cpu.write_reg(ArmReg::R2, DATA).unwrap();
     assert_eq!(
-        pacing::memory_cost(&mut cpu.uc, 7, 11, true, None, 0),
+        pacing::memory_cost(&mut cpu.uc, Some(&test_memory(7, 11))),
         uc_error::OK
     );
     cpu.uc
@@ -427,7 +438,7 @@ fn thumb_stores_share_tags_without_hiding_protection_faults() {
     cpu.write_reg(ArmReg::R2, DATA).unwrap();
     cpu.write_reg(ArmReg::R0, 42).unwrap();
     assert_eq!(
-        pacing::memory_cost(&mut cpu.uc, 7, 11, true, None, 0),
+        pacing::memory_cost(&mut cpu.uc, Some(&test_memory(7, 11))),
         uc_error::OK
     );
     let start = u64::from(BASE | 1);
@@ -464,7 +475,14 @@ fn mixed_pressure_requires_both_replacements_and_fills_and_is_bounded() {
         assert_eq!(count_blocks(&mut cpu, true), uc_error::OK);
         let reset = |cpu: &mut UnicornCpu, window| {
             assert_eq!(
-                pacing::memory_cost(&mut cpu.uc, 1, 0, true, Some((window, 10)), 0),
+                pacing::memory_cost(
+                    &mut cpu.uc,
+                    Some(&pacing::MemoryCosts {
+                        window,
+                        pair_cost: 10,
+                        ..test_memory(1, 0)
+                    })
+                ),
                 uc_error::OK
             );
         };
@@ -585,7 +603,7 @@ fn gizmondo_only_charges_page_switches_on_refills_to_resident_pages() {
 }
 
 #[test]
-fn loads_and_stores_share_line_and_page_recency() {
+fn loads_and_stores_share_round_robin_lines_and_recent_pages() {
     // The addresses compete for the same two line tags and two page tags.
     let mut cpu = workloads()[0].engine();
     let b = DATA + 128 * 1024;
@@ -598,7 +616,7 @@ fn loads_and_stores_share_line_and_page_recency() {
     cpu.write_mem(BASE + 4, &0xe5820000u32.to_le_bytes())
         .unwrap(); // str r0, [r2]
     assert_eq!(
-        pacing::memory_cost(&mut cpu.uc, 7, 11, true, None, 0),
+        pacing::memory_cost(&mut cpu.uc, Some(&test_memory(7, 11))),
         uc_error::OK
     );
     let mut access = |pc: u32, addr| {
@@ -614,15 +632,15 @@ fn loads_and_stores_share_line_and_page_recency() {
     assert_eq!(access(store, DATA + 32), 7); // same page, new line
     assert_eq!(access(load, DATA + 32), 0);
     assert_eq!(access(store, b), 18);
-    assert_eq!(access(load, DATA), 0); // promote DATA again
-    assert_eq!(access(store, c), 18); // evict b
-    assert_eq!(access(load, DATA), 0);
+    assert_eq!(access(load, DATA), 0); // promote page only
+    assert_eq!(access(store, c), 18); // evict b's page and DATA's line
+    assert_eq!(access(load, DATA), 7);
     assert_eq!(access(store, b), 18);
     assert_eq!(access(store, c), 18); // evict both tags for DATA
     assert_eq!(access(load, DATA), 18);
     assert_eq!(access(load, DATA + 4), 0);
     assert_eq!(
-        pacing::memory_cost(&mut cpu.uc, 3, 5, true, None, 0),
+        pacing::memory_cost(&mut cpu.uc, Some(&test_memory(3, 5))),
         uc_error::OK
     );
     let before = entries(&cpu);
@@ -630,4 +648,248 @@ fn loads_and_stores_share_line_and_page_recency() {
         .emu_start(BASE.into(), (BASE + 4).into(), 0, 0)
         .unwrap();
     assert_eq!(entries(&cpu) - before, 8);
+}
+
+#[test]
+fn cache_geometry_is_bounded_and_invalid_changes_keep_live_tags() {
+    let mut cpu = workloads()[0].engine();
+    cpu.write_mem(BASE, &0xe5920000u32.to_le_bytes()).unwrap();
+    cpu.write_reg(ArmReg::R2, DATA).unwrap();
+    let mut config = test_memory(7, 11);
+    assert_eq!(
+        pacing::memory_cost(&mut cpu.uc, Some(&config)),
+        uc_error::OK
+    );
+    let load = |cpu: &mut UnicornCpu| {
+        cpu.uc
+            .emu_start(BASE.into(), (BASE + 4).into(), 0, 0)
+            .unwrap()
+    };
+    load(&mut cpu);
+    assert_eq!(entries(&cpu), 18);
+    for (sets, ways, write_slots, word_cost) in [
+        (0, 32, 0, 0),
+        (3, 32, 0, 0),
+        (64, 1, 0, 0),
+        (8, 0, 0, 0),
+        (32, 64, 0, 0),
+        (8, 32, 9, 1),
+        (8, 32, 1, 0),
+    ] {
+        config.sets = sets;
+        config.ways = ways;
+        config.write_slots = write_slots;
+        config.word_cost = word_cost;
+        assert_eq!(
+            pacing::memory_cost(&mut cpu.uc, Some(&config)),
+            uc_error::ARG
+        );
+    }
+    load(&mut cpu);
+    assert_eq!(entries(&cpu), 18);
+}
+
+#[test]
+fn arm_and_thumb_charge_only_executed_multiple_transfers() {
+    for (profile, extra) in [
+        (ArmProfile::PocketHleCpu, 0),
+        (ArmProfile::Sa1110, 12),
+        (ArmProfile::S3c2440, 3),
+        (ArmProfile::Gizmondo, 6),
+        (ArmProfile::Pxa255, 5),
+        (ArmProfile::Pxa270, 5),
+        (ArmProfile::Pxa270At520, 5),
+    ] {
+        let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(profile).unwrap());
+        // LDR r0,[r2] warms all four words. CMP r2,r2 leaves NE false.
+        let code = [
+            0xe5920000u32,
+            0xe1520002,
+            0x1892001b,
+            0xe892001b,
+            0xe882001b,
+            0xbc0fb40f,
+        ];
+        write_words(&mut cpu, &code);
+        cpu.write_reg(ArmReg::R2, DATA).unwrap();
+        cpu.write_reg(ArmReg::Sp, DATA + 16).unwrap();
+        let mut run = |off: u32, thumb: bool| {
+            let before = entries(&cpu);
+            let start = BASE + off;
+            cpu.uc
+                .emu_start(
+                    (start | u32::from(thumb)).into(),
+                    (start + if thumb { 2 } else { 4 }).into(),
+                    0,
+                    0,
+                )
+                .unwrap();
+            entries(&cpu) - before
+        };
+        run(0, false);
+        let base = run(4, false);
+        assert_eq!(run(8, false), base, "{profile:?} skipped LDM");
+        for (off, thumb) in [(12, false), (16, false), (20, true), (22, true)] {
+            assert_eq!(run(off, thumb), base + extra, "{profile:?} offset {off}");
+        }
+        assert_eq!(cpu.read_reg(ArmReg::Sp).unwrap(), DATA + 16);
+    }
+}
+
+#[test]
+fn buffered_writes_stall_only_when_full_and_merge_only_one_stm_burst() {
+    let mut cpu = workloads()[0].engine();
+    // STR, STRH, STRB, STMIA r2,{r0,r1,r3,r4}, LDR.
+    write_words(
+        &mut cpu,
+        &[0xe5820000, 0xe1c200b0, 0xe5c20000, 0xe882001b, 0xe5920000],
+    );
+    let costs = pacing::MemoryCosts {
+        write_slots: 8,
+        word_cost: 9,
+        ..test_memory(7, 0)
+    };
+    let reset = |cpu: &mut UnicornCpu| {
+        assert_eq!(pacing::memory_cost(&mut cpu.uc, Some(&costs)), uc_error::OK)
+    };
+    let run = |cpu: &mut UnicornCpu, off: u32, addr: u32| {
+        cpu.write_reg(ArmReg::R2, addr).unwrap();
+        let before = entries(cpu);
+        cpu.uc
+            .emu_start((BASE + off).into(), (BASE + off + 4).into(), 0, 0)
+            .unwrap();
+        entries(cpu) - before
+    };
+    reset(&mut cpu);
+    for i in 0..8 {
+        assert_eq!(run(&mut cpu, (i % 3) * 4, DATA + i * 4), 0);
+    }
+    assert_eq!(run(&mut cpu, 0, DATA + 32), 9);
+    assert_eq!(run(&mut cpu, 16, DATA), 7); // Store misses did not allocate.
+    for _ in 0..10 {
+        assert_eq!(run(&mut cpu, 0, DATA), 0);
+    }
+    // A hit cannot consume a slot. The refill overlapped the next drain.
+    assert_eq!(run(&mut cpu, 0, DATA + 32), 2);
+    for (offset, bursts) in [(0, 8), (4, 4)] {
+        reset(&mut cpu);
+        for _ in 0..bursts {
+            assert_eq!(run(&mut cpu, 12, DATA + offset), 0);
+        }
+        assert_eq!(
+            run(&mut cpu, 0, DATA + 64),
+            if offset == 0 { 36 } else { 27 }
+        );
+    }
+    // Loading the last missed store line cancels the cached miss even
+    // after a subsequent read of a different line.
+    reset(&mut cpu);
+    assert_eq!(run(&mut cpu, 0, DATA), 0);
+    assert_eq!(run(&mut cpu, 16, DATA), 7);
+    assert_eq!(run(&mut cpu, 16, DATA + 32), 7);
+    for _ in 0..10 {
+        assert_eq!(run(&mut cpu, 0, DATA), 0);
+    }
+    reset(&mut cpu);
+    cpu.write_reg(ArmReg::R2, BASE).unwrap();
+    assert_eq!(
+        cpu.uc.emu_start(BASE.into(), (BASE + 4).into(), 0, 0),
+        Err(uc_error::WRITE_PROT)
+    );
+}
+
+#[test]
+fn profile_data_sets_evict_only_after_all_ways_are_filled() {
+    for (profile, sets, ways, refill) in [
+        (ArmProfile::Sa1110, 8, 32, 179),
+        (ArmProfile::S3c2440, 8, 64, 104),
+        (ArmProfile::Gizmondo, 8, 64, 160),
+        (ArmProfile::Pxa255, 32, 32, 61),
+        (ArmProfile::Pxa270At520, 32, 32, 73),
+        (ArmProfile::Pxa270, 32, 32, 87),
+    ] {
+        let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(profile).unwrap());
+        cpu.map_region(DATA + 4096, sets * ways * 32, Prot::READ)
+            .unwrap();
+        cpu.write_mem(BASE, &0xe5920000u32.to_le_bytes()).unwrap();
+        let mut load = |offset: u32| {
+            let before = entries(&cpu);
+            cpu.write_reg(ArmReg::R2, DATA + offset).unwrap();
+            cpu.uc
+                .emu_start(BASE.into(), (BASE + 4).into(), 0, 0)
+                .unwrap();
+            entries(&cpu) - before
+        };
+        for i in 0..ways {
+            load(i * sets * 32);
+        }
+        let warm = load(0);
+        load(ways * sets * 32 + 32); // A different set.
+        assert_eq!(load(0), warm, "{profile:?}");
+        // Walking one line beyond a set's capacity thrashes a cyclic set.
+        // ARM920T pseudo-random replacement must preserve some resident lines.
+        load(ways * sets * 32);
+        let mut misses = 0;
+        for i in 0..ways {
+            let offset = i * sets * 32;
+            load(offset + 32); // Exclude the page-switch charge.
+            match load(offset) - warm {
+                0 => (),
+                cost if cost == refill => misses += 1,
+                cost => panic!("unexpected refill for {profile:?}: {cost}"),
+            }
+        }
+        if matches!(profile, ArmProfile::S3c2440 | ArmProfile::Gizmondo) {
+            assert!((1..ways).contains(&misses));
+        } else {
+            assert_eq!(misses, ways);
+        }
+    }
+}
+
+#[test]
+fn doubleword_crossing_a_hot_line_queues_only_the_cold_word() {
+    let mut cpu = workloads()[0].engine();
+    // LDR r0,[r2], VSTR d0,[r2], STR r0,[r2].
+    write_words(&mut cpu, &[0xe5920000, 0xed820b00, 0xe5820000]);
+    let costs = pacing::MemoryCosts {
+        write_slots: 1,
+        word_cost: 9,
+        ..test_memory(7, 0)
+    };
+    assert_eq!(pacing::memory_cost(&mut cpu.uc, Some(&costs)), uc_error::OK);
+    cpu.write_reg(ArmReg::R2, DATA + 28).unwrap();
+    cpu.uc
+        .emu_start(BASE.into(), (BASE + 8).into(), 0, 0)
+        .unwrap();
+    assert_eq!(entries(&cpu), 7);
+    cpu.write_reg(ArmReg::R2, DATA + 32).unwrap();
+    cpu.uc
+        .emu_start((BASE + 8).into(), (BASE + 12).into(), 0, 0)
+        .unwrap();
+    assert_eq!(entries(&cpu), 16);
+}
+
+#[test]
+fn buffered_stm_stops_at_the_first_unmapped_word() {
+    for profile in [
+        ArmProfile::PocketHleCpu,
+        ArmProfile::Sa1110,
+        ArmProfile::Gizmondo,
+    ] {
+        let mut cpu = workloads()[0].prepare(UnicornCpu::with_profile(profile).unwrap());
+        write_words(&mut cpu, &[0xe882001b]); // STMIA r2,{r0,r1,r3,r4}
+        let end = DATA + 4096;
+        cpu.write_reg(ArmReg::R2, end - 4).unwrap();
+        cpu.write_reg(ArmReg::R0, 0x12345678).unwrap();
+        assert!(matches!(
+            cpu.run_until_hook(BASE, 0),
+            Err(CpuError::GuestAccess {address, access: crate::GuestAccess::Write, ..}) if address == end
+        ));
+        assert_eq!(
+            cpu.read_mem(end - 4, 4).unwrap(),
+            0x12345678u32.to_le_bytes()
+        );
+        assert_eq!(cpu.read_reg(ArmReg::R2).unwrap(), end - 4);
+    }
 }

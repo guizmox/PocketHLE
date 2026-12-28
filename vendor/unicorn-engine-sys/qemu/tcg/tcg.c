@@ -3695,11 +3695,8 @@ static void tcg_reg_alloc_call(TCGContext *s, TCGOp *op)
 #if defined(TARGET_ARM) && !defined(TARGET_AARCH64) && TCG_TARGET_REG_BITS == 64
     // Branch only around the call, after register allocation. A TCG branch
     // before qemu_ld/st would end the basic block with live temporaries.
-    if (func_addr == (tcg_insn_unit *)HELPER(arm_touch_line) ||
-        func_addr == (tcg_insn_unit *)HELPER(arm_write_page)) {
-        const int offset = func_addr == (tcg_insn_unit *)HELPER(arm_touch_line)
-            ? offsetof(struct arm_memory_cost, last_line)
-            : offsetof(struct arm_memory_cost, last_page);
+    if (func_addr == (tcg_insn_unit *)HELPER(arm_touch_line)) {
+        const int offset = offsetof(struct arm_memory_cost, last_line);
         TCGLabel *done = gen_new_label(s);
         // The helper has two arguments. The third argument register is
         // caller-saved and already free on the fast and slow paths.

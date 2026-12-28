@@ -3111,36 +3111,37 @@ uc_err uc_ctl(uc_engine *uc, uc_control_type control, ...)
     // Private ARM32 memory timing. Changing instrumentation invalidates TBs.
     case 0x504F:
         if (uc->arch != UC_ARCH_ARM || uc->nested_level ||
-            control != UC_CTL_WRITE(0x504F, 5)) {
+            control != UC_CTL_WRITE(0x504F, 1)) {
             err = UC_ERR_ARG;
         } else {
-            uint64_t costs = va_arg(args, uint64_t);
-            unsigned write_allocate = va_arg(args, unsigned);
-            unsigned window = va_arg(args, unsigned);
-            unsigned pair_cost = va_arg(args, unsigned);
-            unsigned page_switch = va_arg(args, unsigned);
+            const struct arm_memory_config *c = va_arg(args, const struct arm_memory_config *);
             struct arm_memory_cost *next = NULL;
+            if (c && (!c->sets || (c->sets & (c->sets - 1)) ||
+                      c->sets > ARRAY_SIZE(next->victim) ||
+                      !c->ways || c->ways > 64 ||
+                      c->ways * c->sets > ARRAY_SIZE(next->lines) ||
+                      c->multi_setup > 2 ||
+                      c->write_slots > ARRAY_SIZE(next->drain) ||
+                      (c->write_slots && !c->word_cost))) {
+                err = UC_ERR_ARG;
+                break;
+            }
             UC_INIT(uc);
-            if (costs) {
+            if (c) {
                 next = calloc(1, sizeof(*next));
                 if (!next) {
                     err = UC_ERR_NOMEM;
                     restore_jit_state(uc);
                     break;
                 }
-                next->refill = (uint32_t)costs;
-                next->translation = costs >> 32;
-                next->write_allocate = write_allocate != 0;
+                next->config = *c;
                 next->last_line = next->last_page = UINT32_MAX;
                 next->owner = uc;
-                next->window = window;
-                next->pair_cost = pair_cost;
-                next->page_switch = page_switch;
             }
             uc->tb_flush(uc);
             free(uc->arm_memory);
             uc->arm_memory = next;
-            uc->arm_track_code = next && next->window;
+            uc->arm_track_code = next && next->config.window;
             restore_jit_state(uc);
         }
         break;

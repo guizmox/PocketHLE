@@ -2815,24 +2815,24 @@ static inline MemOp tcg_canonicalize_memop(MemOp op, bool is64, bool st)
     return op;
 }
 
-static inline void gen_memory_cost(TCGContext *ctx, TCGv addr, bool load)
+static inline void gen_memory_cost(TCGContext *ctx, TCGv addr, unsigned store_words)
 {
 #if defined(TARGET_ARM) && !defined(TARGET_AARCH64)
     // Translation-time selection. Unlimited blocks emit no probe or branch.
     if (ctx->uc->arm_memory) {
         // A mode change flushes translated blocks before freeing this table.
         struct arm_memory_cost *memory = ctx->uc->arm_memory;
-        bool allocate = load || memory->write_allocate;
         TCGv_ptr table = tcg_const_ptr(ctx, memory);
-        TCGv_i32 tag = tcg_temp_new_i32(ctx);
-        tcg_gen_shri_i32(ctx, tag, addr,
-                         allocate ? ARM_COST_LINE_SHIFT : ARM_COST_PAGE_SHIFT);
-        if (allocate) {
-            gen_helper_arm_touch_line(ctx, table, tag);
+        if (store_words && memory->config.write_slots) {
+            TCGv_i32 words = tcg_const_i32(ctx, memory->stm_continuation ? 0 : store_words);
+            gen_helper_arm_store(ctx, table, addr, words);
+            tcg_temp_free_i32(ctx, words);
         } else {
-            gen_helper_arm_write_page(ctx, table, tag);
+            TCGv_i32 line = tcg_temp_new_i32(ctx);
+            tcg_gen_shri_i32(ctx, line, addr, ARM_COST_LINE_SHIFT);
+            gen_helper_arm_touch_line(ctx, table, line);
+            tcg_temp_free_i32(ctx, line);
         }
-        tcg_temp_free_i32(ctx, tag);
         tcg_temp_free_ptr(ctx, table);
     }
 #endif
@@ -2925,7 +2925,7 @@ void tcg_gen_qemu_ld_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
         }
     }
 
-    gen_memory_cost(tcg_ctx, addr, true);
+    gen_memory_cost(tcg_ctx, addr, 0);
     gen_ldst_i32(tcg_ctx, INDEX_op_qemu_ld_i32, val, addr, memop, idx);
 
     if ((orig_memop ^ memop) & MO_BSWAP) {
@@ -2973,7 +2973,7 @@ void tcg_gen_qemu_st_i32(TCGContext *tcg_ctx, TCGv_i32 val, TCGv addr, TCGArg id
     }
 #endif
 
-    gen_memory_cost(tcg_ctx, addr, false);
+    gen_memory_cost(tcg_ctx, addr, 1);
     gen_ldst_i32(tcg_ctx, INDEX_op_qemu_st_i32, val, addr, memop, idx);
 
     if (swap) {
@@ -3014,7 +3014,7 @@ void tcg_gen_qemu_ld_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
     }
 #endif
 
-    gen_memory_cost(tcg_ctx, addr, true);
+    gen_memory_cost(tcg_ctx, addr, 0);
     gen_ldst_i64(tcg_ctx, INDEX_op_qemu_ld_i64, val, addr, memop, idx);
 
     if ((orig_memop ^ memop) & MO_BSWAP) {
@@ -3079,7 +3079,7 @@ void tcg_gen_qemu_st_i64(TCGContext *tcg_ctx, TCGv_i64 val, TCGv addr, TCGArg id
     }
 #endif
 
-    gen_memory_cost(tcg_ctx, addr, false);
+    gen_memory_cost(tcg_ctx, addr, (memop & MO_SIZE) == MO_64 ? 2 : 1);
     gen_ldst_i64(tcg_ctx, INDEX_op_qemu_st_i64, val, addr, memop, idx);
 
     if (swap) {

@@ -13,7 +13,7 @@
 _Static_assert(UC_CTL_READ(0x504D, 1) == 0x8400504Du, "work counter");
 _Static_assert(UC_CTL_WRITE(0x504D, 2) == 0x4800504Du, "work weights");
 _Static_assert(UC_CTL_WRITE(0x504E, 1) == 0x4400504Eu, "slice budget");
-_Static_assert(UC_CTL_WRITE(0x504F, 5) == 0x5400504Fu, "memory costs");
+_Static_assert(UC_CTL_WRITE(0x504F, 1) == 0x4400504Fu, "memory costs");
 
 static void ok(uc_err error) { assert(error == UC_ERR_OK); }
 static void reg(uc_engine *uc, int id, uint32_t value) {

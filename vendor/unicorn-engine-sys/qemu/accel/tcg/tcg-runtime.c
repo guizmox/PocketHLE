@@ -225,7 +225,7 @@ static inline void record_activity(struct arm_memory_cost *m, unsigned *count,
     }
     *count += 1;
     if (*count <= other) {
-        m->owner->arm_work += m->pair_cost;
+        m->owner->arm_work += m->config.pair_cost;
     }
 }
 
@@ -234,7 +234,7 @@ static inline void touch_code(struct arm_memory_cost *m, uint32_t line,
 {
     // Use only translated work as the clock. Memory charges, host stalls
     // and exits for scheduler ticks must not change the sample boundaries.
-    if (m->elapsed >= m->window) {
+    if (m->elapsed >= m->config.window) {
         m->elapsed = 0;
         m->replacements = 0;
         // A whole window without a refill cannot generate mixed work.
@@ -261,10 +261,62 @@ static inline bool touch_page(struct arm_memory_cost *m, uint32_t page)
     }
     m->last_page = page;
     if (tag_miss(&m->pages[(2 * page) % ARRAY_SIZE(m->pages)], page)) {
-        m->owner->arm_work += m->translation;
+        m->owner->arm_work += m->config.translation;
         return false;
     }
     return true;
+}
+
+// A buffered store looks up the line but never
+// displaces a resident line or warms a later load on a miss.
+static inline bool data_hit(struct arm_memory_cost *m, uint32_t line, bool fill)
+{
+    if (line == m->last_line) {
+        return true;
+    }
+    // Consecutive writes to an absent line still consume bus bandwidth.
+    // Avoid re-scanning the set until a read brings that line in.
+    if (!fill && m->last_store_miss == line + 1) {
+        m->last_line = UINT32_MAX;
+        return false;
+    }
+    unsigned set = line & (m->config.sets - 1);
+    unsigned ways = m->config.ways;
+    uint32_t *tags = m->lines + set * ways;
+    // Try the previous way for this index first. Always verify its tag:
+    // collisions and evictions must not change the replacement order.
+    uint8_t *hint = &m->hint[line % ARRAY_SIZE(m->hint)];
+    if (tags[*hint] == line + 1) {
+        m->last_line = line;
+        return true;
+    }
+    for (unsigned i = 0; i < ways && tags[i]; i++) {
+        if (tags[i] == line + 1) {
+            *hint = i;
+            m->last_line = line;
+            return true;
+        }
+    }
+    if (fill) {
+        unsigned i = m->victim[set];
+        if (m->config.random_replace && tags[ways - 1]) {
+            // Deterministic pseudo-random victims once all ways are occupied.
+            m->random_state = m->random_state * 1103515245u + 12345u;
+            i = ((uint64_t)m->random_state * ways) >> 32;
+        } else {
+            m->victim[set] = i + 1 == ways ? 0 : i + 1;
+        }
+        tags[i] = line + 1;
+        *hint = i;
+        if (m->last_store_miss == line + 1) {
+            m->last_store_miss = 0;
+        }
+        m->last_line = line;
+    } else {
+        m->last_store_miss = line + 1;
+        m->last_line = UINT32_MAX;
+    }
+    return false;
 }
 
 void HELPER(arm_touch_line)(void *p, uint32_t line)
@@ -272,25 +324,50 @@ void HELPER(arm_touch_line)(void *p, uint32_t line)
     struct arm_memory_cost *m = p;
     uint32_t page = line >> (ARM_COST_PAGE_SHIFT - ARM_COST_LINE_SHIFT);
     bool switched = touch_page(m, page);
-    if (tag_miss(&m->lines[(2 * line) % ARRAY_SIZE(m->lines)], line)) {
-        m->owner->arm_work += m->refill;
+    if (!data_hit(m, line, true)) {
+        m->owner->arm_work += m->config.refill;
         if (switched) {
-            m->owner->arm_work += m->page_switch;
+            m->owner->arm_work += m->config.page_switch;
         }
-        if (m->window) {
+        if (m->config.window) {
             m->owner->arm_track_code = true;
             record_activity(m, &m->fills, m->replacements);
         }
     }
-    m->last_line = line;
 }
 
-void HELPER(arm_write_page)(void *p, uint32_t page)
+// One masked bus word for byte, halfword and word stores. Only successive
+// words of one STM can share an aligned 16-byte burst. Keep each guest
+// access in place so a fault stops the transfer at the correct word.
+static inline void buffered_word(struct arm_memory_cost *m, uint32_t addr,
+                                 bool continuation)
 {
-    struct arm_memory_cost *m = p;
-    // A store can change page recency without allocating a read line.
-    touch_page(m, page);
-    m->last_line = UINT32_MAX;
+    touch_page(m, addr >> ARM_COST_PAGE_SHIFT);
+    if (data_hit(m, addr >> ARM_COST_LINE_SHIFT, false)) {
+        return;
+    }
+    unsigned slots = m->config.write_slots;
+    unsigned next = m->next_write;
+    unsigned tail = next ? next - 1 : slots - 1;
+    uint64_t *now = &m->owner->arm_work;
+    if (continuation && (addr & 12)) {
+        m->drain[tail] += m->config.word_cost;
+        return;
+    }
+    // Drain in parallel with guest work. Only a full queue stalls the core.
+    *now = MAX(*now, m->drain[next]);
+    m->drain[next] = MAX(*now, m->drain[tail]) + m->config.word_cost;
+    m->next_write = next + 1 == slots ? 0 : next + 1;
+}
+
+void HELPER(arm_store)(void *p, uint32_t addr, uint32_t words)
+{
+    // Zero denotes a continuation of the current STM. A doubleword can
+    // span two bursts or lines even when naturally word-aligned.
+    buffered_word(p, addr, words == 0);
+    if (words == 2 && addr <= UINT32_MAX - 4) {
+        buffered_word(p, addr + 4, true);
+    }
 }
 
 void HELPER(arm_account_work)(void *p, uint32_t weight, uint32_t line)

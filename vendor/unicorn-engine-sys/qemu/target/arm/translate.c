@@ -10294,6 +10294,22 @@ static TCGv_i32 op_addr_block_pre(DisasContext *s, arg_ldst_block *a, int n)
     TCGContext *tcg_ctx = s->uc->tcg_ctx;
     TCGv_i32 addr = load_reg(s, a->rn);
 
+#ifndef TARGET_AARCH64
+    // The block already includes one instruction. Emit the remaining issue
+    // cycles inside the ARM condition / Thumb IT guard, including PUSH/POP.
+    if (s->uc->arm_memory && s->uc->arm_memory->config.cycle) {
+        const struct arm_memory_config *c = &s->uc->arm_memory->config;
+        uint64_t extra = MAX(1u, n - 1u + c->multi_setup);
+        TCGv_ptr ptr = tcg_const_ptr(tcg_ctx, &s->uc->arm_work);
+        TCGv_i64 work = tcg_temp_new_i64(tcg_ctx);
+        tcg_gen_ld_i64(tcg_ctx, work, ptr, 0);
+        tcg_gen_addi_i64(tcg_ctx, work, work, extra * c->cycle);
+        tcg_gen_st_i64(tcg_ctx, work, ptr, 0);
+        tcg_temp_free_i64(tcg_ctx, work);
+        tcg_temp_free_ptr(tcg_ctx, ptr);
+    }
+#endif
+
     if (a->b) {
         if (a->i) {
             /* pre increment */
@@ -10388,6 +10404,9 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a, int min_n)
         } else {
             tmp = load_reg(s, i);
         }
+        if (s->uc->arm_memory) {
+            s->uc->arm_memory->stm_continuation = j != 0;
+        }
         gen_aa32_st32(s, tmp, addr, mem_idx);
         tcg_temp_free_i32(tcg_ctx, tmp);
 
@@ -10397,6 +10416,9 @@ static bool op_stm(DisasContext *s, arg_ldst_block *a, int min_n)
         }
     }
 
+    if (s->uc->arm_memory) {
+        s->uc->arm_memory->stm_continuation = false;
+    }
     op_addr_block_post(s, a, addr, n);
     return true;
 }
