@@ -7,18 +7,10 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 pub const MAX_PROFILE_BYTES: usize = 16 * 1024;
-
-macro_rules! defaults {
-    ($dir:literal, $($id:literal),+) => {{
-        const FILES: &[(Id, &str)] = &[
-            $((Id::new($id), include_str!(concat!("../../../profiles/", $dir, "/", $id, ".toml")))),+
-        ];
-        FILES
-    }}
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -44,28 +36,11 @@ impl Kind {
             .ok_or("Unknown profile type".into())
     }
     fn defaults(self) -> &'static [(Id, &'static str)] {
+        use crate::builtins;
         match self {
-            Self::Cpu => defaults!(
-                "cpu",
-                "sa1110",
-                "s3c2440",
-                "gizmondo",
-                "pxa255",
-                "pxa270_520",
-                "pxa270_624"
-            ),
-            Self::Gpu => defaults!("gpu", "intel2700g", "goforce5500", "goforce4500"),
-            Self::Device => defaults!(
-                "devices",
-                "sa1110",
-                "s3c2440",
-                "pxa255",
-                "pxa270_520",
-                "pxa270_520_goforce5500",
-                "pxa270_624",
-                "pxa270_624_intel2700g",
-                "gizmondo"
-            ),
+            Self::Cpu => builtins::CPUS,
+            Self::Gpu => builtins::GPUS,
+            Self::Device => builtins::DEVICES,
         }
     }
     fn original(self, id: Id) -> Option<&'static str> {
@@ -85,9 +60,8 @@ pub struct ProfileFile {
     pub warning: String,
 }
 
-#[derive(Default)]
-pub(super) struct Store {
-    pub catalog: Catalog,
+struct Store {
+    catalog: Catalog,
     files: BTreeMap<(Kind, Id), PathBuf>,
 }
 
@@ -182,6 +156,35 @@ fn directory(path: &Path) -> io::Result<()> {
 }
 
 impl Store {
+    fn new() -> Self {
+        let defaults = bundled();
+        Self {
+            catalog: Catalog {
+                cpus: defaults.cpus.clone(),
+                gpus: defaults.gpus.clone(),
+                devices: defaults.devices.clone(),
+                ..Catalog::default()
+            },
+            files: BTreeMap::new(),
+        }
+    }
+
+    /// Components are self-contained. Device operations need up-to-date
+    /// references, including components imported since the last launch.
+    fn open(root: &Path, kind: Kind) -> Result<Self, String> {
+        let mut store = Self::new();
+        let kinds = match kind {
+            Kind::Device => &Kind::ALL[..],
+            _ => std::slice::from_ref(&kind),
+        };
+        for &kind in kinds {
+            store
+                .scan(&root.join("profiles"), kind)
+                .map_err(|e| format!("profiles/{}: {e}", kind.dir()))?;
+        }
+        Ok(store)
+    }
+
     fn scan(&mut self, root: &Path, kind: Kind) -> io::Result<()> {
         directory(root)?;
         let dir = root.join(kind.dir());
@@ -210,16 +213,24 @@ impl Store {
             )
         });
         for path in paths {
-            let result = read_profile(&path)
-                .and_then(|s| parse(&s))
-                .and_then(|(id, fields)| {
-                    if let Some(first) = self.files.get(&(kind, id)) {
-                        return Err(format!("duplicate ID {id:?} in {}", first.display()));
+            let result = read_profile(&path).and_then(|data| {
+                // Unmodified defaults are already parsed and validated.
+                let (id, fields) = match kind.defaults().iter().find(|(_, text)| *text == data) {
+                    Some(&(id, _)) => (id, None),
+                    None => {
+                        let (id, fields) = parse(&data)?;
+                        (id, Some(fields))
                     }
+                };
+                if let Some(first) = self.files.get(&(kind, id)) {
+                    return Err(format!("duplicate ID {id:?} in {}", first.display()));
+                }
+                if let Some(fields) = fields {
                     self.catalog.insert(kind, id, fields)?;
-                    self.files.insert((kind, id), path.clone());
-                    Ok(())
-                });
+                }
+                self.files.insert((kind, id), path.clone());
+                Ok(())
+            });
             if let Err(e) = result {
                 self.catalog
                     .diagnostics
@@ -260,37 +271,40 @@ impl Store {
     }
 }
 
-pub(super) fn load(root: Option<&Path>) -> Store {
-    let mut store = Store::default();
+pub(super) fn bundled() -> &'static Catalog {
+    static DEFAULTS: OnceLock<Catalog> = OnceLock::new();
+    DEFAULTS.get_or_init(|| {
+        let mut catalog = Catalog::default();
+        for kind in Kind::ALL {
+            for &(id, data) in kind.defaults() {
+                let (key, fields) = parse(data).expect("bundled TOML");
+                assert_eq!(key, id);
+                catalog.insert(kind, id, fields).expect("bundled profile");
+            }
+        }
+        catalog.order_choices();
+        catalog
+    })
+}
+
+/// Startup can use embedded defaults if a directory is unreadable. File
+/// management instead reports I/O errors before making a change.
+pub(super) fn load(root: &Path) -> Catalog {
+    let mut store = Store::new();
     for kind in Kind::ALL {
-        // Install the fallback before attempting overrides. Only trusted, bundled
-        // coefficients go through this path. Device references are resolved last.
-        for &(id, data) in kind.defaults() {
-            let (key, fields) = parse(data).expect("bundled TOML");
-            assert_eq!(key, id);
+        if let Err(e) = store.scan(&root.join("profiles"), kind) {
             store
                 .catalog
-                .insert(kind, id, fields)
-                .expect("bundled profile");
-        }
-        if let Some(root) = root {
-            if let Err(e) = store.scan(&root.join("profiles"), kind) {
-                store
-                    .catalog
-                    .diagnostics
-                    .push(format!("profiles/{}: {e}", kind.dir()));
-            }
+                .diagnostics
+                .push(format!("profiles/{}: {e}", kind.dir()));
         }
     }
     store.catalog.order_choices();
-    store
+    store.catalog
 }
 
 pub fn profile_files(root: &Path) -> Result<Vec<ProfileFile>, String> {
-    let store = load(Some(root));
-    if store.files.is_empty() && !store.catalog.diagnostics.is_empty() {
-        return Err(store.catalog.diagnostics.join("\n"));
-    }
+    let store = Store::open(root, Kind::Device)?;
     Ok(store
         .files
         .keys()
@@ -314,7 +328,7 @@ pub fn profile_files(root: &Path) -> Result<Vec<ProfileFile>, String> {
 pub fn import_profile(root: &Path, kind: &str, bytes: &[u8]) -> Result<(), String> {
     let kind = Kind::parse(kind)?;
     let (id, fields) = parse(std::str::from_utf8(bytes).map_err(|e| e.to_string())?)?;
-    let mut store = load(Some(root));
+    let mut store = Store::open(root, kind)?;
     if kind.original(id).is_some() || store.files.contains_key(&(kind, id)) {
         return Err(format!("Profile {id:?} already exists. Choose a new ID."));
     }
@@ -323,16 +337,13 @@ pub fn import_profile(root: &Path, kind: &str, bytes: &[u8]) -> Result<(), Strin
         .join("profiles")
         .join(kind.dir())
         .join(format!("custom-{id:?}.toml"));
-    directory(&root.join("profiles"))
-        .and_then(|_| directory(&root.join("profiles").join(kind.dir())))
-        .and_then(|_| publish(&path, bytes, false))
-        .map_err(|e| e.to_string())
+    publish(&path, bytes, false).map_err(|e| e.to_string())
 }
 
 pub fn export_profile(root: &Path, kind: &str, id: &str) -> Result<Vec<u8>, String> {
-    let store = load(Some(root));
     let kind = Kind::parse(kind)?;
     let id = id.parse()?;
+    let store = Store::open(root, kind)?;
     let data = read_profile(store.file(kind, id)?)?;
     let (actual, fields) = parse(&data)?;
     if actual != id {
@@ -363,9 +374,18 @@ pub fn export_profile_to(root: &Path, kind: &str, id: &str, path: &Path) -> Resu
 pub fn prepare_removal(root: &Path, kind: &str, id: &str) -> Result<Option<PathBuf>, String> {
     let kind = Kind::parse(kind)?;
     let id = id.parse()?;
-    let store = load(Some(root));
+    let original = kind.original(id);
+    // Deleting a component requires checking every on-disk device reference.
+    let store = Store::open(
+        root,
+        if original.is_some() {
+            kind
+        } else {
+            Kind::Device
+        },
+    )?;
     let path = store.file(kind, id)?;
-    if let Some(data) = kind.original(id) {
+    if let Some(data) = original {
         return publish(path, data.as_bytes(), true)
             .map(|_| None)
             .map_err(|e| e.to_string());
@@ -388,7 +408,7 @@ mod tests {
     fn install_edit_rename_recover_and_reset_without_overwriting_user_files() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let first = load(Some(root));
+        let first = Store::open(root, Kind::Device).unwrap();
         assert!(first.catalog.diagnostics.is_empty());
         assert_eq!(first.files.len(), 17);
         let path = root.join("profiles/cpu/pxa270_624.toml");
@@ -397,9 +417,9 @@ mod tests {
         let alias = path.with_file_name("edited.toml");
         fs::rename(&path, &alias).unwrap();
         fs::write(&alias, &edited).unwrap();
-        let second = load(Some(root));
+        let second = load(root);
         assert!(!path.exists());
-        assert_eq!(second.catalog.cpu("pxa270_624").unwrap().mhz, 416);
+        assert_eq!(second.cpu("pxa270_624").unwrap().mhz, 416);
         assert!(import_profile(root, "cpu", original.as_bytes()).is_err());
         assert_eq!(fs::read_to_string(&alias).unwrap(), edited);
         assert!(prepare_removal(root, "cpu", "pxa270_624")
@@ -408,9 +428,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&alias).unwrap(), original);
         fs::rename(&alias, &path).unwrap();
         fs::write(&path, "bad toml").unwrap();
-        let recovered = load(Some(root));
-        assert!(!recovered.catalog.diagnostics.is_empty());
-        assert_eq!(recovered.catalog.cpu("pxa270_624").unwrap().mhz, 624);
+        let recovered = load(root);
+        assert!(!recovered.diagnostics.is_empty());
+        assert_eq!(recovered.cpu("pxa270_624").unwrap().mhz, 624);
         assert_eq!(fs::read_to_string(&path).unwrap(), "bad toml");
         assert!(prepare_removal(root, "cpu", "pxa270_624")
             .unwrap()
@@ -449,14 +469,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn component_operations_do_not_scan_unrelated_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let source = export_profile(root, "cpu", "sa1110").unwrap();
+        let data = String::from_utf8(source)
+            .unwrap()
+            .replace("id = \"sa1110\"", "id = \"test_cpu\"");
+        import_profile(root, "cpu", data.as_bytes()).unwrap();
+        assert_eq!(
+            export_profile(root, "cpu", "test_cpu").unwrap(),
+            data.as_bytes()
+        );
+        assert!(!root.join("profiles/gpu").exists());
+        assert!(!root.join("profiles/devices").exists());
+
+        // Losing access to device definitions must not bypass dependency checks.
+        fs::write(root.join("profiles/devices"), b"blocked").unwrap();
+        assert!(prepare_removal(root, "cpu", "test_cpu").is_err());
+        assert!(root.join("profiles/cpu/custom-test_cpu.toml").is_file());
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinked_directory_is_never_seeded_or_imported_into() {
         let temp = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), temp.path().join("profiles")).unwrap();
-        let store = load(Some(temp.path()));
-        assert!(!store.catalog.diagnostics.is_empty());
+        assert!(!load(temp.path()).diagnostics.is_empty());
         let data = "id='test'\nname='Test'\nplatform='pocketpc'\ncpu='sa1110'\n";
         assert!(import_profile(temp.path(), "devices", data.as_bytes()).is_err());
         assert_eq!(outside.path().read_dir().unwrap().count(), 0);

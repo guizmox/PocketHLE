@@ -239,7 +239,7 @@ class MainActivity : HostKeyActivity() {
                 .setItems(arrayOf("Merge (no overwrite)", "Merge (overwrite)", "Replace — remove existing files")) { _, mode ->
                     runLibraryBackup("Validating and restoring backup…") {
                         LibraryBackup.restore(this@MainActivity, rootDir, uri, mode)
-                        "Library restored. Restart PocketHLE to reload hardware profiles."
+                        "Library restored. Fully close and reopen PocketHLE to reload hardware profiles."
                     }
                 }.setNegativeButton(android.R.string.cancel, null).show()
         }
@@ -1100,13 +1100,16 @@ class MainActivity : HostKeyActivity() {
         val currentProcessor = entry.optString("pocketpc_profile", "unicorn")
         val currentProfile = entry.optString("current_profile")
         val currentScreen = entry.getString("current_screen")
-        fun options(key: String): List<JSONObject> {
-            val array = entry.getJSONArray(key)
+        fun JSONObject.options(key: String): List<JSONObject> {
+            val array = getJSONArray(key)
             return List(array.length()) { array.getJSONObject(it) }
         }
-        val screens = options("screens")
-        val profiles = options("profiles")
-        val processors = options("processor_profiles")
+        val screens = entry.options("screens")
+        val profiles = entry.options("profiles")
+        // Keep the dynamic list out of saved instance state and resolve it again after process death.
+        val processors = if (entry.optBoolean("supports_arm_profile")) {
+            JSONObject(NativeBridge.hardwareProfiles(rootDir, "choices")).options("processor_profiles")
+        } else emptyList()
         var processor = processors.firstOrNull { it.getString("id") == entry.optString("draft_processor", currentProcessor) }
             ?: processors.firstOrNull()
         var screen = screens.first { it.getString("id") == entry.optString("draft_screen", currentScreen) }

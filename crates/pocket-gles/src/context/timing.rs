@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 pub use pocket_profiles::gpu::Driver;
-use pocket_profiles::{gpu::Model, Id};
+use pocket_profiles::{builtins, gpu::Model, Id};
 
 /// Only resolve the catalog when entering a run. Even a custom profile
 /// leaves just one pointer in the per-thread queue.
@@ -13,9 +13,9 @@ use pocket_profiles::{gpu::Model, Id};
 pub struct Profile(Id);
 
 impl Profile {
-    pub const INTEL2700G: Self = Self(Id::new("intel2700g"));
-    pub const GOFORCE5500: Self = Self(Id::new("goforce5500"));
-    pub const GOFORCE4500: Self = Self(Id::new("goforce4500"));
+    pub const INTEL2700G: Self = Self(builtins::INTEL2700G);
+    pub const GOFORCE5500: Self = Self(builtins::GOFORCE5500);
+    pub const GOFORCE4500: Self = Self(builtins::GOFORCE4500);
 
     pub const fn from_id(id: Id) -> Self {
         Self(id)

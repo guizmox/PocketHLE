@@ -87,13 +87,30 @@ gpu="test_gpu"
         .into_iter()
         .find(|f| f.id == "test_device")
         .unwrap();
-    assert!(
-        file.warning.contains("alpha")
-            && file.warning.contains("beta")
-            && !file.warning.contains("other")
+    assert_eq!(
+        file.warning,
+        "2 games will switch to Unicorn ARM CPU:\nalpha\nbeta"
     );
+
+    // The same ID can belong to another library on disk.
+    let other = tempfile::tempdir().unwrap();
+    let mut other_library = Library::open(other.path()).unwrap();
+    let other_device = b"id='test_device'\nname='Other'\nplatform='pocketpc'\ncpu='sa1110'\n";
+    import_profile(other.path(), "devices", other_device).unwrap();
+    other_library
+        .delete_profile("devices", "test_device")
+        .unwrap();
+    assert!(selected.is_available());
+    assert!(PocketPcProfile::all().any(|p| p == selected));
+
     library.delete_profile("devices", "test_device").unwrap();
     assert!(!PocketPcProfile::all().any(|p| p == selected));
+    assert!(!selected.is_available());
+    assert!(selected.device().is_none());
+    assert_eq!(
+        PocketPcProfile::all().next(),
+        Some(PocketPcProfile::UNICORN)
+    );
     assert_eq!(
         library.games()[0].settings.pocketpc_profile,
         PocketPcProfile::UNICORN

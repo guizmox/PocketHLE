@@ -1,31 +1,8 @@
 //! Settings are pinned for a run. A deleted device must immediately disappear
 //! from new selections, even before the next process picks up imported files.
-use super::{catalog, PocketPcProfile, ProfileFile};
+use super::{PocketPcProfile, ProfileFile};
 use crate::{catalogue, Library};
-use std::{
-    path::Path,
-    sync::{Mutex, OnceLock},
-};
-
-static REMOVED: Mutex<Vec<PocketPcProfile>> = Mutex::new(Vec::new());
-
-pub(super) fn choices() -> Vec<PocketPcProfile> {
-    let removed = REMOVED.lock().unwrap_or_else(|e| e.into_inner());
-    catalog()
-        .pocket_pc()
-        .iter()
-        .copied()
-        .map(PocketPcProfile)
-        .filter(|p| !removed.contains(p))
-        .collect()
-}
-
-pub(super) fn removed(profile: PocketPcProfile) -> bool {
-    REMOVED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(&profile)
-}
+use std::{path::Path, sync::OnceLock};
 
 pub fn initialize_profiles(root: &Path) -> &'static [String] {
     static WARNINGS: OnceLock<Vec<String>> = OnceLock::new();
@@ -83,8 +60,10 @@ pub fn profile_files(root: &Path) -> Result<Vec<ProfileFile>, String> {
                 .collect();
             if !games.is_empty() {
                 file.warning = format!(
-                    "These games will switch to Unicorn ARM CPU: {}",
-                    games.join(", ")
+                    "{} {} will switch to Unicorn ARM CPU:\n{}",
+                    games.len(),
+                    if games.len() == 1 { "game" } else { "games" },
+                    games.join("\n")
                 );
             }
         }
@@ -124,12 +103,7 @@ impl Library {
                 .map_err(|e| e.to_string())?;
             self.library = next;
         }
-        if profile.device().is_some() {
-            REMOVED
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(profile);
-        }
+        pocket_profiles::retire_device(&self.root, profile.id());
         Ok(())
     }
 }

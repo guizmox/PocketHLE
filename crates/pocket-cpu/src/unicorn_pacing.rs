@@ -3,6 +3,7 @@
 use super::{CpuError, Unicorn, UnicornCpu};
 use crate::{MemoryTransfer, RuntimeMath};
 use pocket_profiles::{
+    builtins,
     cpu::{MathCosts, Model},
     Id,
 };
@@ -16,12 +17,12 @@ pub struct ArmProfile(Option<Id>);
 
 impl ArmProfile {
     pub const UNLIMITED: Self = Self(None);
-    pub const S3C2440: Self = Self::from_id(Id::new("s3c2440"));
-    pub const GIZMONDO: Self = Self::from_id(Id::new("gizmondo"));
-    pub const SA1110: Self = Self::from_id(Id::new("sa1110"));
-    pub const PXA255: Self = Self::from_id(Id::new("pxa255"));
-    pub const PXA270: Self = Self::from_id(Id::new("pxa270_624"));
-    pub const PXA270_520: Self = Self::from_id(Id::new("pxa270_520"));
+    pub const S3C2440: Self = Self::from_id(builtins::S3C2440);
+    pub const GIZMONDO: Self = Self::from_id(builtins::GIZMONDO);
+    pub const SA1110: Self = Self::from_id(builtins::SA1110);
+    pub const PXA255: Self = Self::from_id(builtins::PXA255);
+    pub const PXA270: Self = Self::from_id(builtins::PXA270_624);
+    pub const PXA270_520: Self = Self::from_id(builtins::PXA270_520);
 
     pub const fn from_id(id: Id) -> Self {
         Self(Some(id))

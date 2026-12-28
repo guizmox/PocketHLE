@@ -39,7 +39,7 @@ impl GpuCompatibilityProfile {
     }
 }
 
-use pocket_profiles::{catalog, gpu::Driver, Id};
+use pocket_profiles::{builtins, catalog, gpu::Driver, Id};
 mod management;
 pub use management::{
     delete_profile, export_profile, export_profile_to, import_profile, initialize_profiles,
@@ -59,17 +59,17 @@ impl Default for PocketPcProfile {
 }
 
 impl PocketPcProfile {
-    pub const UNICORN: Self = Self(pocket_profiles::UNICORN);
-    pub const SA1110: Self = Self(Id::new("sa1110"));
-    pub const S3C2440: Self = Self(Id::new("s3c2440"));
-    pub const PXA255: Self = Self(Id::new("pxa255"));
-    pub const PXA270_520: Self = Self(Id::new("pxa270_520"));
-    pub const PXA270_624: Self = Self(Id::new("pxa270_624"));
-    pub const AXIM: Self = Self(Id::new("pxa270_624_intel2700g"));
-    pub const XDA_FLAME: Self = Self(Id::new("pxa270_520_goforce5500"));
+    pub const UNICORN: Self = Self(builtins::UNICORN);
+    pub const SA1110: Self = Self(builtins::SA1110);
+    pub const S3C2440: Self = Self(builtins::S3C2440);
+    pub const PXA255: Self = Self(builtins::PXA255);
+    pub const PXA270_520: Self = Self(builtins::PXA270_520);
+    pub const PXA270_624: Self = Self(builtins::PXA270_624);
+    pub const AXIM: Self = Self(builtins::AXIM);
+    pub const XDA_FLAME: Self = Self(builtins::XDA_FLAME);
 
     pub fn all() -> impl ExactSizeIterator<Item = Self> {
-        management::choices().into_iter()
+        catalog().pocket_pc().into_iter().map(Self)
     }
 
     pub fn id(self) -> Id {
@@ -77,14 +77,14 @@ impl PocketPcProfile {
     }
 
     pub fn device(self) -> Option<&'static pocket_profiles::Device> {
-        if self == Self::UNICORN || self.0 == pocket_profiles::GIZMONDO {
+        if self == Self::UNICORN || self.0 == builtins::GIZMONDO {
             return None;
         }
         catalog().device(self.0)
     }
 
     pub fn is_available(self) -> bool {
-        self == Self::UNICORN || (self.device().is_some() && !management::removed(self))
+        self == Self::UNICORN || self.device().is_some()
     }
 
     pub fn label(self) -> &'static str {

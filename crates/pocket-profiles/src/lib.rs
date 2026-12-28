@@ -1,11 +1,17 @@
-//! A launcher's hardware catalog is immutable for the life of the process.
+//! Calibration stays pinned for the process. Deletion only changes which devices
+//! can be selected for future launches.
 //! The CPU and GPU retain resolved coefficients, never file paths or parser state.
+pub mod builtins;
 pub mod cpu;
 pub mod gpu;
 mod storage;
 
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{OnceLock, RwLock},
+};
 pub use storage::{
     export_profile, export_profile_to, import_profile, prepare_removal, profile_files,
     read_profile, ProfileFile, MAX_PROFILE_BYTES,
@@ -79,7 +85,7 @@ pub enum Platform {
     Gizmondo,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Device {
     pub name: String,
@@ -95,12 +101,11 @@ pub struct Catalog {
     cpus: BTreeMap<Id, cpu::Model>,
     gpus: BTreeMap<Id, gpu::Model>,
     devices: BTreeMap<Id, Device>,
-    choices: Vec<Id>,
+    choices: RwLock<Vec<Id>>,
     diagnostics: Vec<String>,
 }
 
-pub const UNICORN: Id = Id::new("unicorn");
-pub const GIZMONDO: Id = Id::new("gizmondo");
+pub use builtins::{GIZMONDO, UNICORN};
 
 impl Catalog {
     pub fn cpu(&self, id: &str) -> Option<&cpu::Model> {
@@ -110,10 +115,15 @@ impl Catalog {
         self.gpus.get(id)
     }
     pub fn device(&self, id: Id) -> Option<&Device> {
-        self.devices.get(&id)
+        let device = self.devices.get(&id)?;
+        if device.platform == Platform::PocketPc && !self.choices.read().unwrap().contains(&id) {
+            return None;
+        }
+        Some(device)
     }
-    pub fn pocket_pc(&self) -> &[Id] {
-        &self.choices
+
+    pub fn pocket_pc(&self) -> Vec<Id> {
+        self.choices.read().unwrap().clone()
     }
 
     fn validate_device(&self, id: Id, d: &Device) -> Result<(), String> {
@@ -157,24 +167,44 @@ impl Catalog {
             .map(|(&id, device)| (device.order, &device.name, id))
             .collect();
         choices.sort_unstable();
-        self.choices.push(UNICORN);
-        self.choices
-            .extend(choices.into_iter().map(|(_, _, id)| id));
+        let ids = self.choices.get_mut().unwrap();
+        ids.push(UNICORN);
+        ids.extend(choices.into_iter().map(|(_, _, id)| id));
     }
 }
 
-static ACTIVE: OnceLock<Catalog> = OnceLock::new();
+struct Active {
+    root: PathBuf,
+    catalog: Catalog,
+}
+
+static ACTIVE: OnceLock<Active> = OnceLock::new();
 
 pub fn initialize(root: &Path) -> &'static [String] {
     &ACTIVE
-        .get_or_init(|| storage::load(Some(root)).catalog)
+        .get_or_init(|| Active {
+            root: root.to_owned(),
+            catalog: storage::load(root),
+        })
+        .catalog
         .diagnostics
+}
+
+/// Call only after the library has committed the device removal.
+pub fn retire_device(root: &Path, id: Id) {
+    if let Some(active) = ACTIVE.get().filter(|a| a.root == root) {
+        if id != UNICORN && !builtins::DEVICES.iter().any(|&(key, _)| key == id) {
+            active
+                .catalog
+                .choices
+                .write()
+                .unwrap()
+                .retain(|&key| key != id);
+        }
+    }
 }
 
 /// Standalone engine users and tests use the same embedded TOML without disk I/O.
 pub fn catalog() -> &'static Catalog {
-    static DEFAULTS: OnceLock<Catalog> = OnceLock::new();
-    ACTIVE
-        .get()
-        .unwrap_or_else(|| DEFAULTS.get_or_init(|| storage::load(None).catalog))
+    ACTIVE.get().map_or_else(storage::bundled, |a| &a.catalog)
 }

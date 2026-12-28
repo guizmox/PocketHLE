@@ -35,6 +35,8 @@ class NativeBridgeTest {
             gpu = "intel2700g"
         """.trimIndent()
         assertNull(listed())
+        val choices = call("choices").getJSONArray("processor_profiles")
+        assertEquals("unicorn", choices.getJSONObject(0).getString("id"))
         assertTrue(call("import", ByteArray(16385)).has("error"))
         assertFalse(call("import", text.toByteArray()).has("error"))
         assertFalse(requireNotNull(listed()).getBoolean("builtin"))

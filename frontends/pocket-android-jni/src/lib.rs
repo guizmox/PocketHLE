@@ -204,6 +204,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_hardwareProfiles<'loc
         let id = jstring_to_string(&mut env, id).ok_or("Missing profile id")?;
         match action.as_str() {
             "initialize" => return Ok(json!({"warnings": warnings.join("\n\n")})),
+            "choices" => return Ok(json!({"processor_profiles": processor_profiles(true)})),
             "list" => return Ok(json!({"files": profile_files(&root)?})),
             "import" => {
                 if data.is_null()
@@ -885,6 +886,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_displayChoices<'local
 ) -> jstring {
     let result = (|| -> anyhow::Result<String> {
         let root = jstring_to_path(&mut env, library_root).context("missing library root")?;
+        initialize_profiles(&root);
         let id = jstring_to_string(&mut env, id).context("missing game id")?;
         let library = Library::open(&root)?;
         let game = library.get(&id).context("unknown game")?;
@@ -927,7 +929,8 @@ fn launch_options_json(
         "id": game.id,
         "display_name": game.display_name,
         "message": advice.message(),
-        "processor_profiles": processor_profiles(advice.display.supports_arm_profile),
+        // Resolve the list when the prompt opens, not once per queued title.
+        "supports_arm_profile": advice.display.supports_arm_profile,
         "pocketpc_profile": game.settings.pocketpc_profile,
         "screens": screen_choices(advice.display),
         "current_screen": game.settings.screen,
@@ -946,6 +949,7 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_launchExecutables<'lo
 ) -> jstring {
     let result = (|| -> anyhow::Result<String> {
         let root = jstring_to_path(&mut env, library_root).context("missing library root")?;
+        initialize_profiles(&root);
         let id = jstring_to_string(&mut env, id).context("missing game id")?;
         let mut library = Library::open(&root)?;
         if let Some(path) = jstring_to_path(&mut env, selected) {

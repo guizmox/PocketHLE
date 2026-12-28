@@ -89,18 +89,33 @@ impl Manager {
         if file.builtin {
             ui.label("The original profile will replace any local changes.");
         }
-        if !file.warning.is_empty() {
+        let (warning, games) = file.warning.split_once('\n').unwrap_or((&file.warning, ""));
+        if !warning.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
+        }
+        let (cancel, confirm) = ui
+            .horizontal(|ui| {
+                (
+                    pad::button(ui, "Cancel").clicked(),
+                    pad::button(ui, action).clicked(),
+                )
+            })
+            .inner;
+        if !games.is_empty() {
             ScrollArea::vertical()
-                .max_height((ui.available_height() - 72.).max(32.))
+                .id_source(("profile_warning", &file.id))
                 .show(ui, |ui| {
-                    ui.colored_label(ui.visuals().warn_fg_color, &file.warning)
+                    for title in games.lines() {
+                        let row = ui.add(
+                            egui::Label::new(title).sense(egui::Sense::focusable_noninteractive()),
+                        );
+                        pad::track_focus(ui, &row);
+                    }
                 });
         }
-        let cancel =
-            pad::button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if cancel {
+        if cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.confirm = None;
-        } else if pad::button(ui, action).clicked() {
+        } else if confirm {
             self.confirm = None;
             self.notice = library
                 .delete_profile(&file.kind, &file.id)
@@ -127,7 +142,7 @@ impl PocketLauncher {
             }
             pad::page_scope(ui, "hardware_profiles", |ui| {
                 ui.label(
-                    "Import CPU and GPU profiles before devices. Use a new ID for each import.",
+                    "Import CPU and GPU profiles before devices. Use a new ID and a unique device name.",
                 );
                 ui.label("Changes are saved immediately and take effect after restart.");
                 back = pad::button(ui, "Back").clicked()
@@ -144,7 +159,10 @@ impl PocketLauncher {
                         }
                         _ => {}
                     });
-                picker = ScrollArea::vertical().show(ui, |ui| manager.list(ui)).inner;
+                picker = ScrollArea::vertical()
+                    .id_source("profile_files")
+                    .show(ui, |ui| manager.list(ui))
+                    .inner;
             });
         });
         if back {

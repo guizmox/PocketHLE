@@ -21,18 +21,20 @@ without timing profiles.
    gpu = "intel2700g"
    ```
 
-4. **Restart PocketHLE**, then choose the device under **Processor profile** at
-   import or in the game's settings. Only native ARM PocketPC/WinMobile games
-   use this list.
+4. **Fully close and reopen PocketHLE**, then select the device under
+   **Processor profile** at import or in the game's settings. Only native ARM
+   PocketPC/WinMobile games use this list.
 
 PocketHLE installs defaults in `profiles/{cpu,gpu,devices}/` under the
 [library root](VFS.md#library-root). To edit an existing profile, change its
 file there and restart. Import never overwrites an ID. Invalid files trigger
 a warning. Built-in profiles fall back to their bundled values.
 
-**Reset** replaces a built-in file with the bundled version. **Delete** removes a custom profile.
-Remove device references before deleting a CPU or GPU. Deleting a device
-lists affected games and returns them to Unicorn after confirmation.
+**Reset** restores a built-in file. Restart PocketHLE to load its original
+values. **Delete** is available only for custom profiles. Remove device
+references before deleting a CPU or GPU. Deleting a device lists affected
+games first. On confirmation, the device leaves the list immediately and
+those games return to Unicorn with their saved GPU choices.
 [Snapshots](SNAPSHOTS.md#verified-restore-and-emulation-requirements) check
 the effective calibration.
 
