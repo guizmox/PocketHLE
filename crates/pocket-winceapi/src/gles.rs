@@ -1946,7 +1946,7 @@ fn gl_read_pixels(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
         return Ok(VOID);
     }
     #[cfg(feature = "experimental-gpu-timing")]
-    if let Some(outcome) = wait_for_gpu(ctx)? {
+    if let Some(outcome) = wait_for_gpu(ctx, timing::deadline())? {
         return Ok(outcome);
     }
     let alignment = PACK_ALIGNMENT.with(Cell::get);
@@ -2035,8 +2035,11 @@ fn gl_pixel_store(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
 }
 
 #[cfg(feature = "experimental-gpu-timing")]
-fn wait_for_gpu(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, KernelError> {
-    match timing::deadline() {
+fn wait_for_gpu(
+    ctx: &mut CallCtx<'_>,
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    match deadline {
         Some(end) => crate::coredll::wait_display_until(ctx, end),
         None => Ok(None),
     }
@@ -2045,8 +2048,18 @@ fn wait_for_gpu(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, Kernel
 /// GL completion is independent of EGL presentation and framebuffer readback.
 fn gl_finish(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     #[cfg(feature = "experimental-gpu-timing")]
-    if let Some(outcome) = wait_for_gpu(_ctx)? {
-        return Ok(outcome);
+    if let (Some(end), console) = timing::sync_timing() {
+        if console {
+            // The host and the modeled GPU can complete in parallel.
+            return Ok(crate::ddraw::wait_once(_ctx, |_, _| {
+                with_ctx(|c| c.finish());
+                end
+            })?
+            .unwrap_or(VOID));
+        }
+        if let Some(outcome) = wait_for_gpu(_ctx, Some(end))? {
+            return Ok(outcome);
+        }
     }
     with_ctx(|c| c.finish());
     Ok(VOID)
@@ -3086,6 +3099,19 @@ pub(crate) fn publish_shared_window(
     Ok(published)
 }
 
+fn window_deadline(
+    sync_to_lcd: bool,
+    clock: &pocket_kernel::framebuffer::DirectDrawTiming,
+    now: std::time::Instant,
+) -> std::time::Instant {
+    // Use the existing LCD phase, never the end of the last host readback.
+    // Keep explicit user overrides and the unpaced path unchanged.
+    if sync_to_lcd && matches!(clock.frame_rate_limit, None | Some(60)) {
+        return clock.blank_deadline(now, false);
+    }
+    clock.present_deadline(now)
+}
+
 /// `eglSwapBuffers` — the only place GL output becomes visible.
 /// Converts the RGBA8888 render target down to the kernel
 /// framebuffer's RGB565 and marks it dirty so the frontend picks it up.
@@ -3103,9 +3129,13 @@ pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
     }
     #[cfg(feature = "experimental-gpu-timing")]
-    if let Some(outcome) = wait_for_gpu(ctx)? {
+    let (deadline, sync_to_lcd) = timing::sync_timing();
+    #[cfg(feature = "experimental-gpu-timing")]
+    if let Some(outcome) = wait_for_gpu(ctx, deadline)? {
         return Ok(outcome);
     }
+    #[cfg(not(feature = "experimental-gpu-timing"))]
+    let sync_to_lcd = false;
     let draw = surface;
     if !SURFACES.with(|s| s.borrow().images[&draw].window.is_some()) {
         flush_pixmap(ctx, draw)?;
@@ -3117,7 +3147,9 @@ pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     // software rasterization cost. Use the same modeled 60 Hz LCD as DirectDraw,
     // including cooperative retries and one-shot credit for explicit blank waits.
     // Offscreen swaps above are synchronization, not display presentations.
-    if let Some(outcome) = crate::ddraw::wait_display(ctx, None)? {
+    if let Some(outcome) = crate::ddraw::wait_display_with(ctx, None, |clock, now| {
+        window_deadline(sync_to_lcd, clock, now)
+    })? {
         return Ok(outcome);
     }
     let active = SURFACES.with(|s| {
@@ -7717,6 +7749,92 @@ mod tests {
         with_ctx(|c| {
             assert_eq!((c.target.width, c.target.height), (w, h));
             assert_eq!(c.state.viewport, (0, 0, w as i32, h as i32));
+        });
+    }
+
+    #[cfg(feature = "experimental-gpu-timing")]
+    #[test]
+    fn console_finish_retries_preserve_the_fence_and_blank_credit() {
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        reset_for_test(kernel.framebuffer.width, kernel.framebuffer.height);
+        let t = thunk();
+        let key = (
+            kernel.current_thread,
+            t.thunk_va,
+            cpu.read_reg(ArmReg::Sp).unwrap(),
+        );
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &t,
+        };
+        let blank = std::time::Instant::now();
+        ctx.kernel
+            .framebuffer
+            .directdraw
+            .recent_blank
+            .insert(key.0, blank);
+        timing::with_profile(Some(timing::Profile::GoForce4500), || {
+            timing::upload(1024 * 1024);
+            let fence = timing::deadline().unwrap();
+            assert_eq!(
+                gl_finish(&mut ctx).unwrap(),
+                DispatchOutcome::JumpTo(t.thunk_va)
+            );
+            assert_eq!(ctx.kernel.framebuffer.directdraw.pending[&key], fence);
+            timing::upload(1024);
+            assert!(timing::deadline().unwrap() > fence);
+            assert!(
+                crate::ddraw::wait_once(&mut ctx, |_, _| panic!("repeated submission"))
+                    .unwrap()
+                    .is_some()
+            );
+            ctx.kernel.framebuffer.directdraw.pending.insert(key, blank);
+            assert_eq!(gl_finish(&mut ctx).unwrap(), VOID);
+            assert!(ctx.kernel.framebuffer.directdraw.pending.is_empty());
+            assert_eq!(
+                ctx.kernel.framebuffer.directdraw.recent_blank[&key.0],
+                blank
+            );
+        });
+    }
+
+    #[cfg(feature = "experimental-gpu-timing")]
+    #[test]
+    fn console_swaps_follow_lcd_phase_without_overriding_frame_limits() {
+        use pocket_kernel::framebuffer::DirectDrawTiming;
+        let mut clock = DirectDrawTiming::default();
+        let start = clock.epoch;
+        clock.last_present = Some(start + std::time::Duration::from_millis(2));
+        let late = start + std::time::Duration::from_millis(21);
+        for profile in [
+            None,
+            Some(timing::Profile::Intel2700G),
+            Some(timing::Profile::GoForce5500),
+        ] {
+            timing::with_profile(profile, || {
+                assert_eq!(window_deadline(timing::sync_timing().1, &clock, late), late)
+            });
+        }
+        timing::with_profile(Some(timing::Profile::GoForce4500), || {
+            for limit in [None, Some(60)] {
+                clock.frame_rate_limit = limit;
+                for (ms, ticks) in [(3, 1), (11, 1), (21, 2), (42, 3)] {
+                    let ready = start + std::time::Duration::from_millis(ms);
+                    assert_eq!(
+                        window_deadline(timing::sync_timing().1, &clock, ready),
+                        start + DirectDrawTiming::PERIOD * ticks
+                    );
+                }
+            }
+            for limit in [0, 10, 15, 20, 30, 45, 120] {
+                clock.frame_rate_limit = Some(limit);
+                assert_eq!(
+                    window_deadline(timing::sync_timing().1, &clock, late),
+                    clock.present_deadline(late)
+                );
+            }
         });
     }
 

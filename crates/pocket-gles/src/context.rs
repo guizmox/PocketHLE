@@ -2740,6 +2740,8 @@ impl Context {
         } else {
             &self.state
         };
+        #[cfg(feature = "experimental-gpu-timing")]
+        timing::clear(&self.target, state, mask);
         if let Some(gpu) = self.gpu.as_mut() {
             if let Err(e) = gpu.clear(
                 self.target.width,
@@ -3515,7 +3517,7 @@ impl Context {
                 };
                 let names = std::array::from_fn(|i| self.texture_units[i].bound_texture);
                 #[cfg(feature = "experimental-gpu-timing")]
-                timing::submit(self, mode, count, !sequential, |ctx, i| {
+                timing::submit(self, mode, count, !sequential, stages, |ctx, i| {
                     let relative = if sequential {
                         i as u32
                     } else {
@@ -3598,7 +3600,7 @@ impl Context {
             }
 
             #[cfg(feature = "experimental-gpu-timing")]
-            timing::submit(self, mode, count, !sequential, |_, i| {
+            timing::submit(self, mode, count, !sequential, stages, |_, i| {
                 let index = if direct_indexed {
                     usize::from(*dense.get(i)?)
                 } else {

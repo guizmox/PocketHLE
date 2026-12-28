@@ -1013,6 +1013,57 @@ pub(crate) fn wait_display(
     ctx: &mut CallCtx<'_>,
     blank: Option<bool>,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
+    wait_display_with(
+        ctx,
+        blank,
+        pocket_kernel::framebuffer::DirectDrawTiming::present_deadline,
+    )
+}
+
+pub(crate) fn wait_display_with(
+    ctx: &mut CallCtx<'_>,
+    blank: Option<bool>,
+    present: impl FnOnce(
+        &pocket_kernel::framebuffer::DirectDrawTiming,
+        std::time::Instant,
+    ) -> std::time::Instant,
+) -> Result<Option<DispatchOutcome>, KernelError> {
+    let thread = ctx.kernel.current_thread;
+    let outcome = wait_once(ctx, |clock, now| {
+        match blank {
+            Some(end) => clock.blank_deadline(now, end),
+            None => {
+                if clock.recent_blank.get(&thread).is_some_and(|last| {
+                    now.saturating_duration_since(*last)
+                        < pocket_kernel::framebuffer::DirectDrawTiming::PERIOD
+                }) {
+                    // A vblank wait pays for normal LCD synchronization, but
+                    // cannot bypass a lower user-selected frame ceiling.
+                    clock.frame_limit_deadline(now)
+                } else {
+                    present(clock, now)
+                }
+            }
+        }
+    })?;
+    if outcome.is_none() && blank.is_none() {
+        ctx.kernel
+            .framebuffer
+            .directdraw
+            .recent_blank
+            .remove(&thread);
+    }
+    Ok(outcome)
+}
+
+/// Run the submission once. Cooperative retries only wait for its original deadline.
+pub(crate) fn wait_once(
+    ctx: &mut CallCtx<'_>,
+    begin: impl FnOnce(
+        &pocket_kernel::framebuffer::DirectDrawTiming,
+        std::time::Instant,
+    ) -> std::time::Instant,
+) -> Result<Option<DispatchOutcome>, KernelError> {
     let key = (
         ctx.kernel.current_thread,
         ctx.thunk.thunk_va,
@@ -1023,25 +1074,7 @@ pub(crate) fn wait_display(
     let deadline = if let Some(deadline) = clock.pending.get(&key) {
         *deadline
     } else {
-        let deadline = match blank {
-            Some(end) => clock.blank_deadline(now, end),
-            None => {
-                if clock
-                    .recent_blank
-                    .get(&ctx.kernel.current_thread)
-                    .is_some_and(|last| {
-                        now.saturating_duration_since(*last)
-                            < pocket_kernel::framebuffer::DirectDrawTiming::PERIOD
-                    })
-                {
-                    // A vblank wait pays for normal LCD synchronization, but
-                    // cannot bypass a lower user-selected frame ceiling.
-                    clock.frame_limit_deadline(now)
-                } else {
-                    clock.present_deadline(now)
-                }
-            }
-        };
+        let deadline = begin(clock, now);
         clock.pending.insert(key, deadline);
         deadline
     };
@@ -1049,13 +1082,6 @@ pub(crate) fn wait_display(
         return Ok(Some(outcome));
     }
     ctx.kernel.framebuffer.directdraw.pending.remove(&key);
-    if blank.is_none() {
-        ctx.kernel
-            .framebuffer
-            .directdraw
-            .recent_blank
-            .remove(&ctx.kernel.current_thread);
-    }
     Ok(None)
 }
 

@@ -522,7 +522,7 @@ impl RenderTarget {
         } else {
             rgba
         };
-        let mask = [mask[0], mask[1], mask[2], mask[3] && !self.rgb565];
+        let mask = self.writable_color_mask(mask);
         if mask == [true; 4] || self.rgb565 && mask[..3] == [true; 3] {
             self.clear_color(rgba, scissor);
             return;
@@ -569,10 +569,15 @@ impl RenderTarget {
         x0 == 0 && y0 == 0 && x1 == self.width as i32 && y1 == self.height as i32
     }
 
+    pub(crate) fn writable_color_mask(&self, mut mask: [bool; 4]) -> [bool; 4] {
+        mask[3] &= !self.rgb565;
+        mask
+    }
+
     /// Intersect a GL scissor box (bottom-left origin) with the target,
     /// returning top-left-origin half-open bounds. `None` means the
     /// intersection is empty and the caller should do nothing.
-    fn scissor_bounds(
+    pub(crate) fn scissor_bounds(
         &self,
         scissor: Option<(i32, i32, i32, i32)>,
     ) -> Option<(i32, i32, i32, i32)> {
