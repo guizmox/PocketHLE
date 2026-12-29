@@ -97,9 +97,19 @@ impl Default for Dlu {
 impl Dlu {
     /// Keep a top-level template and its children inside the client area.
     pub(crate) fn fit(self, cx: i32, cy: i32, max_width: i32, max_height: i32) -> Self {
+        fn fit_axis(base: i32, extent: i32, pixels: i32, divisor: i64) -> i32 {
+            if extent <= 0 {
+                return base;
+            }
+            // Template conversion truncates: extent * base / divisor fits
+            // while the product is strictly below (pixels + 1) * divisor.
+            let last = (i64::from(pixels.max(0)) + 1) * divisor - 1;
+            (last / i64::from(extent)).clamp(1, i64::from(base)) as i32
+        }
+
         Self {
-            base_x: self.base_x.min((max_width.max(1) * 4 / cx.max(1)).max(1)),
-            base_y: self.base_y.min((max_height.max(1) * 8 / cy.max(1)).max(1)),
+            base_x: fit_axis(self.base_x, cx, max_width, 4),
+            base_y: fit_axis(self.base_y, cy, max_height, 8),
         }
     }
 
@@ -304,6 +314,39 @@ pub fn parse(buf: &[u8]) -> Option<DialogTemplate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_pixel_fit_keeps_the_dialog_and_its_controls_at_full_scale() {
+        let units = Dlu {
+            base_x: 7,
+            base_y: 16,
+        };
+        let fitted = units.fit(183, 120, 320, 240);
+        assert_eq!(fitted.to_px(0, 0, 183, 120), (0, 0, 320, 240));
+        assert_eq!(fitted.to_px(4, 8, 40, 16), (7, 16, 70, 32));
+        assert_eq!(units.fit(183, 120, 319, 240).base_x, 6);
+    }
+
+    #[test]
+    fn fitting_chooses_the_largest_usable_base_on_each_axis() {
+        let units = Dlu {
+            base_x: 12,
+            base_y: 24,
+        };
+        for extent in 1..=256 {
+            for pixels in 1..=320 {
+                let fitted = units.fit(extent, extent, pixels, pixels);
+                for (base, original, divisor) in [
+                    (fitted.base_x, units.base_x, 4),
+                    (fitted.base_y, units.base_y, 8),
+                ] {
+                    assert!((1..=original).contains(&base));
+                    assert!(base == 1 || extent * base / divisor <= pixels);
+                    assert!(base == original || extent * (base + 1) / divisor > pixels);
+                }
+            }
+        }
+    }
 
     #[test]
     fn oversized_dialog_and_its_button_row_fit_the_client_area() {
