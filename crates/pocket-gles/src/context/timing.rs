@@ -415,7 +415,7 @@ mod tests {
         ctx.state.color_mask = [false, false, false, true];
         ctx.target.rgb565 = true;
         assert_eq!(cost(&mut ctx, both), Duration::ZERO);
-        ctx.gizmondo_goforce_20051013 = true;
+        ctx.driver = crate::context::GlesDriver::Gizmondo;
         assert_eq!(cost(&mut ctx, GL_STENCIL_BUFFER_BIT), plane);
         ctx.target.depth.clear();
         assert_eq!(cost(&mut ctx, both), Duration::ZERO);

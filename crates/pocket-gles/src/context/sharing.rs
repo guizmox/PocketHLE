@@ -110,9 +110,7 @@ impl Context {
         let mut c = Self::new_rgb565(1, 1);
         c.gpu_requested = self.gpu_requested;
         c.internal_resolution = self.internal_resolution;
-        c.gizmondo_goforce_20051013 = self.gizmondo_goforce_20051013;
-        c.nv_combiner_client = self.nv_combiner_client;
-        c.nv_combiner_allowed = self.nv_combiner_allowed;
+        c.driver = self.driver;
         c.state.intel2700g_depth_bias = self.state.intel2700g_depth_bias;
         c
     }

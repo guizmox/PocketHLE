@@ -37,9 +37,7 @@ pub struct ContextSnapshot {
     state: PipelineState,
     clear_color: [f32; 4],
     clear_depth: f32,
-    gizmondo_goforce_20051013: bool,
-    nv_combiner_client: bool,
-    nv_combiner_allowed: bool,
+    driver: GlesDriver,
     cull_enabled: bool,
     scissor_enabled: bool,
     scissor_box: Option<(i32, i32, i32, i32)>,
@@ -180,9 +178,7 @@ impl Context {
             state: self.state.clone(),
             clear_color: self.clear_color,
             clear_depth: self.clear_depth,
-            gizmondo_goforce_20051013: self.gizmondo_goforce_20051013,
-            nv_combiner_client: self.nv_combiner_client,
-            nv_combiner_allowed: self.nv_combiner_allowed,
+            driver: self.driver,
             cull_enabled: self.cull_enabled,
             scissor_enabled: self.scissor_enabled,
             scissor_box: self.scissor_box,
@@ -199,8 +195,8 @@ impl ContextSnapshot {
     /// before making this context current.
     pub fn restore(self) -> Result<Context, String> {
         if self.palette_index >= self.palette_matrices.len()
-            || self.active_texture as usize >= MAX_TEXTURE_UNITS
-            || self.client_active_texture as usize >= MAX_TEXTURE_UNITS
+            || self.active_texture as usize >= self.driver.texture_units()
+            || self.client_active_texture as usize >= self.driver.coordinate_sets()
         {
             return Err("invalid saved GLES state index".into());
         }
@@ -240,9 +236,7 @@ impl ContextSnapshot {
         context.state = self.state;
         context.clear_color = self.clear_color;
         context.clear_depth = self.clear_depth;
-        context.gizmondo_goforce_20051013 = self.gizmondo_goforce_20051013;
-        context.nv_combiner_client = self.nv_combiner_client;
-        context.nv_combiner_allowed = self.nv_combiner_allowed;
+        context.driver = self.driver;
         context.cull_enabled = self.cull_enabled;
         context.scissor_enabled = self.scissor_enabled;
         context.scissor_box = self.scissor_box;

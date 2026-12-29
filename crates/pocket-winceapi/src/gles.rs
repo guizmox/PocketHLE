@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 
 use crate::guest_memory::optional;
+pub use pocket_gles::context::GlesDriver;
 use pocket_gles::context::{Context, GuestMemory};
 use pocket_gles::fixed::{word_to_f32, word_to_f32_bits};
 #[cfg(unix)]
@@ -168,8 +169,7 @@ struct EglImage {
 }
 struct EglSurfaces {
     initialized: bool,
-    goforce_4500: bool,
-    goforce_5500: bool,
+    driver: GlesDriver,
     intel2700g: bool,
     surface_format: EglSurfaceFormat,
     config_locked: bool,
@@ -194,7 +194,9 @@ struct EglSurfaces {
 }
 impl EglSurfaces {
     fn effective_surface_format(&self) -> EglSurfaceFormat {
-        if self.goforce_4500 || (self.intel2700g && self.surface_format == EglSurfaceFormat::Auto) {
+        if self.driver.is_gizmondo()
+            || (self.intel2700g && self.surface_format == EglSurfaceFormat::Auto)
+        {
             EglSurfaceFormat::Rgb565Only
         } else {
             self.surface_format
@@ -219,8 +221,7 @@ impl EglSurfaces {
         );
         Self {
             initialized: false,
-            goforce_4500: false,
-            goforce_5500: false,
+            driver: GlesDriver::Generic,
             intel2700g: false,
             surface_format: EglSurfaceFormat::Auto,
             config_locked: false,
@@ -333,63 +334,30 @@ fn update_stored_contexts(mut f: impl FnMut(&mut Context)) {
     });
 }
 
-/// Select the dated NVIDIA GoForce driver used by the Gizmondo platform.
-/// This belongs to the rendering session, independently of controls and audio.
-pub fn set_gizmondo_goforce_driver(enabled: bool) {
-    with_ctx(|c| {
-        c.gizmondo_goforce_20051013 = enabled;
-        for tex in c.textures.values_mut() {
-            tex.goforce_lod = enabled;
-        }
-    });
-    update_stored_contexts(|c| {
-        c.gizmondo_goforce_20051013 = enabled;
-        for tex in c.textures.values_mut() {
-            tex.goforce_lod = enabled;
-        }
-    });
-    SURFACES.with(|s| {
-        let mut s = s.borrow_mut();
-        s.goforce_4500 = enabled;
-        for group in s.groups.values_mut() {
-            group.set_goforce_profile(enabled);
-        }
-    });
-}
-
-/// Recognize clients that query the GoForce extension at runtime.
-pub fn uses_nv_combiner(image: &pocket_pe::LoadedImage) -> bool {
-    let marker = b"GL_NV_combiner_program\0";
-    image.sections.iter().any(|section| {
-        section.is_readable()
-            && section
-                .data
-                .windows(marker.len())
-                .any(|bytes| bytes == marker)
-    })
-}
-
-/// Select the PocketPC GoForce 5500 extension and EGL configuration list.
-pub fn set_goforce_5500_profile(enabled: bool) {
-    SURFACES.with(|s| s.borrow_mut().goforce_5500 = enabled);
-}
-
-/// Set the session capability gate without changing client detection.
-pub fn set_nv_combiner_allowed(allowed: bool) {
+/// Install the same driver for current, parked and future EGL contexts.
+pub fn set_driver(driver: GlesDriver) {
     let apply = |c: &mut Context| {
-        c.nv_combiner_allowed = allowed;
-        if !allowed {
+        c.driver = driver;
+        if !driver.supports_combiners() {
             c.combiner_programs.set_enabled(false);
+        }
+        for tex in c.textures.values_mut() {
+            tex.goforce_lod = driver.is_gizmondo();
         }
     };
     with_ctx(apply);
     update_stored_contexts(apply);
+    SURFACES.with(|s| {
+        let mut s = s.borrow_mut();
+        s.driver = driver;
+        for group in s.groups.values_mut() {
+            group.set_goforce_profile(driver.is_gizmondo());
+        }
+    });
 }
 
-/// Set the extension policy independently of the Gizmondo driver profile.
-pub fn set_nv_combiner_client(enabled: bool) {
-    with_ctx(|c| c.nv_combiner_client = enabled);
-    update_stored_contexts(|c| c.nv_combiner_client = enabled);
+fn driver() -> GlesDriver {
+    SURFACES.with(|s| s.borrow().driver)
 }
 
 /// Select Intel 2700G EGL and depth-bias behavior for the session.
@@ -530,31 +498,78 @@ pub(crate) fn resume(saved: SuspendedGles) {
     UNPACK_ALIGNMENT.with(|s| s.set(saved.unpack));
 }
 
-/// Compressed formats we decode, reported through
-/// `GL_COMPRESSED_TEXTURE_FORMATS` and the extension string.
-const COMPRESSED_FORMATS: [u32; 21] = [
-    pocket_gles::GL_ATC_RGB_AMD,
-    pocket_gles::GL_ATC_RGBA_EXPLICIT_ALPHA_AMD,
-    pocket_gles::GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD,
-    pocket_gles::GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
-    pocket_gles::GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
-    pocket_gles::GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
-    pocket_gles::GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
-    pocket_gles::GL_PALETTE4_RGB8_OES,
-    pocket_gles::GL_PALETTE4_RGBA8_OES,
-    pocket_gles::GL_PALETTE4_R5_G6_B5_OES,
-    pocket_gles::GL_PALETTE4_RGBA4_OES,
-    pocket_gles::GL_PALETTE4_RGB5_A1_OES,
-    pocket_gles::GL_PALETTE8_RGB8_OES,
-    pocket_gles::GL_PALETTE8_RGBA8_OES,
-    pocket_gles::GL_PALETTE8_R5_G6_B5_OES,
-    pocket_gles::GL_PALETTE8_RGBA4_OES,
-    pocket_gles::GL_PALETTE8_RGB5_A1_OES,
-    pocket_gles::GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG,
-    pocket_gles::GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG,
-    pocket_gles::GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG,
-    pocket_gles::GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG,
-];
+// A decoder may accept additional formats for compatibility. Only expose
+// families belonging to this guest driver, in both GLES queries.
+struct Compression {
+    names: &'static str,
+    formats: &'static [u32],
+}
+
+fn compression(driver: GlesDriver) -> impl Iterator<Item = &'static Compression> {
+    use pocket_gles::*;
+    const BASE: Compression = Compression {
+        names: "GL_EXT_texture_compression_dxt1 GL_OES_compressed_paletted_texture",
+        formats: &[
+            GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
+            GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+            GL_PALETTE4_RGB8_OES,
+            GL_PALETTE4_RGBA8_OES,
+            GL_PALETTE4_R5_G6_B5_OES,
+            GL_PALETTE4_RGBA4_OES,
+            GL_PALETTE4_RGB5_A1_OES,
+            GL_PALETTE8_RGB8_OES,
+            GL_PALETTE8_RGBA8_OES,
+            GL_PALETTE8_R5_G6_B5_OES,
+            GL_PALETTE8_RGBA4_OES,
+            GL_PALETTE8_RGB5_A1_OES,
+        ],
+    };
+    const DXT35: Compression = Compression {
+        names: "GL_ANGLE_texture_compression_dxt3 GL_ANGLE_texture_compression_dxt5",
+        formats: &[
+            GL_COMPRESSED_RGBA_S3TC_DXT3_EXT,
+            GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+        ],
+    };
+    const OTHER: Compression = Compression {
+        names: "GL_IMG_texture_compression_pvrtc GL_AMD_compressed_ATC_texture GL_ATI_texture_compression_atitc",
+        formats: &[GL_ATC_RGB_AMD, GL_ATC_RGBA_EXPLICIT_ALPHA_AMD, GL_ATC_RGBA_INTERPOLATED_ALPHA_AMD,
+            GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG, GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG,
+            GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG, GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG],
+    };
+    let families: &'static [Compression] = match driver {
+        GlesDriver::Generic => &[BASE, DXT35, OTHER],
+        GlesDriver::Gizmondo | GlesDriver::Companion => &[BASE],
+        GlesDriver::GoForce5500 => &[BASE, DXT35],
+    };
+    families.iter()
+}
+
+fn compressed_formats() -> impl Iterator<Item = u32> {
+    compression(driver()).flat_map(|group| group.formats.iter().copied())
+}
+
+fn extensions() -> String {
+    let profile = driver();
+    let mut names = String::from(
+        "GL_EXT_texture_lod_bias GL_SGIS_texture_lod GL_OES_query_matrix GL_OES_read_format",
+    );
+    for family in compression(profile) {
+        names.push(' ');
+        names.push_str(family.names);
+    }
+    match profile {
+        GlesDriver::Generic => names
+            .push_str(" GL_ARB_texture_env_combine GL_OES_point_size_array GL_OES_point_sprite"),
+        GlesDriver::GoForce5500 => names
+            .push_str(" GL_OES_vertex_buffer_object GL_OES_point_size_array GL_OES_point_sprite"),
+        GlesDriver::Gizmondo | GlesDriver::Companion => {}
+    }
+    if nv_combiner::enabled() {
+        names.push_str(" GL_NV_combiner_program");
+    }
+    names
+}
 
 /// Thin wrapper so `pocket_cpu::Cpu` satisfies `GuestMemory`.
 struct CpuMem<'a> {
@@ -1323,12 +1338,7 @@ fn gl_color_pointer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
         ctx.arg_u32(2)?,
         ctx.arg_u32(3)?,
     );
-    // The SC-10 companion driver accepts RGB without the later Gizmondo
-    // driver's texture, clear or LOD behaviour.
-    let sc10 = size == 3 && !goforce_5500_enabled() && nv_combiner::enabled();
-    with_ctx(|c| {
-        c.set_color_pointer_with_rgb(size, ty, stride, ptr, sc10 || c.gizmondo_goforce_20051013)
-    });
+    with_ctx(|c| c.set_color_pointer(size, ty, stride, ptr));
     Ok(VOID)
 }
 
@@ -1819,7 +1829,7 @@ fn gl_capability(pname: u32) -> Option<Vec<f32>> {
         0x8b9b => vec![pocket_gles::GL_RGBA as f32],
         pocket_gles::GL_MAX_TEXTURE_SIZE => vec![1024.],
         pocket_gles::GL_MAX_LIGHTS => vec![8.],
-        pocket_gles::GL_MAX_TEXTURE_UNITS => vec![pocket_gles::raster::MAX_TEXTURE_STAGES as f32],
+        pocket_gles::GL_MAX_TEXTURE_UNITS => vec![with_ctx(|c| c.texture_unit_capacity()) as f32],
         pocket_gles::GL_MAX_MODELVIEW_STACK_DEPTH
         | pocket_gles::GL_MAX_PROJECTION_STACK_DEPTH
         | pocket_gles::GL_MAX_TEXTURE_STACK_DEPTH => vec![16.],
@@ -1837,9 +1847,9 @@ fn gl_capability(pname: u32) -> Option<Vec<f32>> {
         }
         pocket_gles::GL_GREEN_BITS => vec![with_ctx(|c| if c.target.rgb565 { 6. } else { 8. })],
         pocket_gles::GL_MAX_TEXTURE_LOD_BIAS_EXT => vec![4.],
-        pocket_gles::GL_NUM_COMPRESSED_TEXTURE_FORMATS => vec![COMPRESSED_FORMATS.len() as f32],
+        pocket_gles::GL_NUM_COMPRESSED_TEXTURE_FORMATS => vec![compressed_formats().count() as f32],
         pocket_gles::GL_COMPRESSED_TEXTURE_FORMATS => {
-            COMPRESSED_FORMATS.iter().map(|v| *v as f32).collect()
+            compressed_formats().map(|v| v as f32).collect()
         }
         _ => return None,
     })
@@ -1897,48 +1907,43 @@ pub(crate) fn profile_adapter() -> Option<ProfileAdapter> {
 fn gl_get_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let name = ctx.arg_u32(0)?;
     let adapter = profile_adapter();
+    let identity = match driver() {
+        GlesDriver::Generic => None,
+        GlesDriver::Gizmondo | GlesDriver::Companion => Some("GoForce 3D 4500"),
+        GlesDriver::GoForce5500 => Some("NVIDIA GoForce 5500"),
+    };
     let text = match name {
+        pocket_gles::GL_VENDOR if identity.is_some() && adapter.is_none() => "NVIDIA Corporation",
         pocket_gles::GL_VENDOR => adapter.map_or("PocketHLE", |gpu| gpu.vendor),
         pocket_gles::GL_RENDERER => {
             if let Some(gpu) = adapter {
                 gpu.name
+            } else if let Some(name) = identity {
+                name
             } else {
                 let renderer = with_ctx(|c| c.renderer_name().to_owned());
                 return Ok(DispatchOutcome::ReturnedR0(intern_string(ctx, &renderer)?));
             }
+        }
+        pocket_gles::GL_VERSION if driver() == GlesDriver::Companion && !common_lite(ctx) => {
+            "OpenGL ES-CM 1.0"
         }
         pocket_gles::GL_VERSION => match adapter.and_then(|gpu| gpu.version) {
             Some(version) => version,
             None if common_lite(ctx) => "OpenGL ES-CL 1.1",
             None => "OpenGL ES-CM 1.1",
         },
-        // The ARB combine tokens and operations are identical to GLES 1.1 core.
-        // Older clients (including OGLESVirgin) still query the extension name.
         pocket_gles::GL_EXTENSIONS => {
-            "GL_ARB_texture_env_combine GL_IMG_texture_compression_pvrtc GL_AMD_compressed_ATC_texture GL_ATI_texture_compression_atitc GL_EXT_texture_compression_dxt1 GL_ANGLE_texture_compression_dxt3 GL_ANGLE_texture_compression_dxt5 GL_EXT_texture_lod_bias GL_SGIS_texture_lod GL_OES_compressed_paletted_texture GL_OES_query_matrix GL_OES_point_size_array GL_OES_point_sprite GL_OES_read_format"
+            return Ok(DispatchOutcome::ReturnedR0(intern_string(
+                ctx,
+                &extensions(),
+            )?))
         }
         _ => {
             with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_ENUM));
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
     };
-    if name == pocket_gles::GL_EXTENSIONS {
-        let vbo = goforce_5500_enabled();
-        let combiners = nv_combiner::enabled();
-        if vbo || combiners {
-            let mut extensions = text.to_owned();
-            if vbo {
-                extensions.push_str(" GL_OES_vertex_buffer_object");
-            }
-            if combiners {
-                extensions.push_str(" GL_NV_combiner_program");
-            }
-            return Ok(DispatchOutcome::ReturnedR0(intern_string(
-                ctx,
-                &extensions,
-            )?));
-        }
-    }
     Ok(DispatchOutcome::ReturnedR0(intern_string(ctx, text)?))
 }
 
@@ -2113,10 +2118,6 @@ fn gl_finish(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
 
 fn gl_flush(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     with_ctx(|c| c.flush());
-    Ok(VOID)
-}
-
-fn gl_ignored(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     Ok(VOID)
 }
 
@@ -2484,7 +2485,7 @@ fn egl_create_window_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     // The 2005-10-13 GoForce driver never reads attrib_list here (including
     // its address). Keep that device behavior: applications can reuse their
     // eglChooseConfig list. Other profiles retain EGL attribute validation.
-    if !with_ctx(|c| c.gizmondo_goforce_20051013) {
+    if !with_ctx(|c| c.driver.is_gizmondo()) {
         let attribs = ctx.arg_u32(3)?;
         match egl_config::read_pairs(ctx, attribs)? {
             Some(pairs) if pairs.is_empty() => {}
@@ -2510,7 +2511,7 @@ fn egl_create_window_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         set_egl_error(pocket_gles::EGL_BAD_MATCH);
         return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
     }
-    let goforce = with_ctx(|c| c.gizmondo_goforce_20051013);
+    let goforce = with_ctx(|c| c.driver.is_gizmondo());
     let (w, h) = (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height);
     let handle = SURFACES.with(|s| {
         let mut s = s.borrow_mut();
@@ -2999,7 +3000,9 @@ fn egl_query_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     }
     let name = ctx.arg_u32(1)?;
     let text = match name {
+        EGL_VENDOR if driver().supports_combiners() => "NVIDIA Corporation",
         EGL_VENDOR => "PocketHLE",
+        EGL_VERSION if driver().supports_combiners() => "1.1",
         EGL_VERSION => "1.1 PocketHLE",
         EGL_EXTENSIONS => "",
         _ => {
@@ -3438,10 +3441,6 @@ fn egl_no_surface(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
     Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE))
 }
 
-fn goforce_5500_enabled() -> bool {
-    SURFACES.with(|s| s.borrow().goforce_5500)
-}
-
 /// Resolve only known callable GLES thunks, without modifying ordinal tables.
 fn egl_get_proc_address(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     use pocket_kernel::{EGL_MODULE_HANDLE, GLES_CL_MODULE_HANDLE, GLES_CM_MODULE_HANDLE};
@@ -3479,7 +3478,7 @@ pub(crate) fn egl_get_proc_address_for(
     if name.ends_with("NV") && nv_combiner::is_entry_point(&name) && !nv_combiner::enabled() {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if GOFORCE_5500_VBO_EXPORTS.contains(&name.as_ref()) && !goforce_5500_enabled() {
+    if GOFORCE_5500_VBO_EXPORTS.contains(&name.as_ref()) && !driver().supports_ar11() {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let address = modules
@@ -3701,7 +3700,6 @@ fn handler_for(name: &str) -> Option<crate::Handler> {
         // Matrix-palette skinning (OES_matrix_palette). The rasterizer
         // transforms by the modelview alone, so a skinned mesh renders
         // in its bind pose rather than not at all.
-        "glMatrixIndexPointerOES" | "glWeightPointerOES" => gl_ignored,
         "glCurrentPaletteMatrixOES" => gl_current_palette_matrix,
         "glLoadPaletteFromModelViewMatrixOES" => gl_load_palette_from_modelview,
         "glPointSizePointerOES" => gl_point_size_pointer,
@@ -3825,7 +3823,7 @@ fn reset_for_test(width: u32, height: u32) {
 /// not extensions — and a game that imports by name (Xtrakt does, with
 /// 73 named symbols) resolves them through the name path regardless of
 /// what the ordinal table says.
-const EXTRA_NAMED_EXPORTS: [&str; 45] = [
+const EXTRA_NAMED_EXPORTS: [&str; 43] = [
     "glGetBooleanv",
     "glGetFixedv",
     "glGetPointerv",
@@ -3867,8 +3865,6 @@ const EXTRA_NAMED_EXPORTS: [&str; 45] = [
     "glBufferData",
     "glBufferSubData",
     "glGetFloatv",
-    "glMatrixIndexPointerOES",
-    "glWeightPointerOES",
     "glCurrentPaletteMatrixOES",
     "glLoadPaletteFromModelViewMatrixOES",
     "glPointSizePointerOES",
@@ -3892,7 +3888,7 @@ const GOFORCE_5500_VBO_EXPORTS: [&str; 9] = [
 ];
 
 fn goforce_5500_vbo(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if !goforce_5500_enabled() {
+    if !driver().supports_ar11() {
         with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_OPERATION));
         return Ok(VOID);
     }
@@ -4533,6 +4529,100 @@ mod tests {
     }
 
     #[test]
+    fn driver_limits_match_queries_and_reject_out_of_range_units_atomically() {
+        use pocket_gles::*;
+        let _g = guard();
+        reset_for_test(16, 16);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        for (profile, textures, coords, formats) in [
+            (GlesDriver::Generic, 4, 4, 21),
+            (GlesDriver::Companion, 4, 4, 12),
+            (GlesDriver::Gizmondo, 4, 4, 12),
+            (GlesDriver::GoForce5500, 5, 6, 14),
+        ] {
+            set_driver(profile);
+            for (pname, value) in [
+                (GL_MAX_TEXTURE_UNITS, textures),
+                (GL_NUM_COMPRESSED_TEXTURE_FORMATS, formats),
+            ] {
+                call(&mut cpu, &mut kernel, gl_get_integerv, &[pname, SCRATCH]);
+                assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), value);
+            }
+            for (handler, limit) in [
+                (gl_active_texture as crate::Handler, textures),
+                (gl_client_active_texture, coords),
+            ] {
+                call(&mut cpu, &mut kernel, handler, &[GL_TEXTURE0 + limit - 1]);
+                assert_eq!(with_ctx(|c| c.take_error()), GL_NO_ERROR);
+                call(&mut cpu, &mut kernel, handler, &[GL_TEXTURE0 + limit]);
+                assert_eq!(with_ctx(|c| c.take_error()), GL_INVALID_ENUM);
+            }
+            assert_eq!(
+                with_ctx(|c| (c.active_texture, c.client_active_texture)),
+                (textures - 1, coords - 1)
+            );
+        }
+        reset_for_session();
+    }
+
+    #[test]
+    fn nvidia_strings_formats_and_vbo_procedures_follow_the_selected_driver() {
+        use pocket_gles::*;
+        let _g = guard();
+        reset_for_test(16, 16);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        for profile in [
+            GlesDriver::GoForce5500,
+            GlesDriver::Gizmondo,
+            GlesDriver::Companion,
+            GlesDriver::Generic,
+        ] {
+            set_driver(profile);
+            let sc15 = profile == GlesDriver::GoForce5500;
+            let generic = profile == GlesDriver::Generic;
+            let ptr = call(&mut cpu, &mut kernel, gl_get_string, &[GL_EXTENSIONS]);
+            let text = kernel
+                .gles_strings
+                .iter()
+                .find(|(_, va)| **va == ptr)
+                .unwrap()
+                .0;
+            let names: std::collections::HashSet<_> = text.split_whitespace().collect();
+            assert_eq!(names.len(), text.split_whitespace().count());
+            assert_eq!(names.contains("GL_NV_combiner_program"), !generic);
+            assert_eq!(names.contains("GL_OES_vertex_buffer_object"), sc15);
+            assert_eq!(names.contains("GL_IMG_texture_compression_pvrtc"), generic);
+            assert_eq!(names.contains("GL_AMD_compressed_ATC_texture"), generic);
+            assert_eq!(
+                names.contains("GL_ANGLE_texture_compression_dxt5"),
+                sc15 || generic
+            );
+            assert_eq!(
+                compressed_formats().any(|f| f == GL_COMPRESSED_RGBA_S3TC_DXT5_EXT),
+                sc15 || generic
+            );
+            for name in GOFORCE_5500_VBO_EXPORTS {
+                kernel
+                    .dynamic_exports
+                    .entry(pocket_kernel::GLES_CM_MODULE_HANDLE)
+                    .or_default()
+                    .insert(name.into(), 0x70001000);
+                cpu.write_mem(SCRATCH, format!("{name}\0").as_bytes())
+                    .unwrap();
+                assert_eq!(
+                    call(&mut cpu, &mut kernel, egl_get_proc_address, &[SCRATCH]),
+                    if sc15 { 0x70001000 } else { 0 }
+                );
+            }
+        }
+        reset_for_session();
+    }
+
+    #[test]
     fn compressed_format_queries_and_extension_names_match_decoders() {
         use pocket_gles::*;
         let _g = guard();
@@ -4560,7 +4650,7 @@ mod tests {
             &[GL_COMPRESSED_TEXTURE_FORMATS, SCRATCH],
         );
         let mut unique = std::collections::HashSet::new();
-        for (i, &fmt) in COMPRESSED_FORMATS.iter().enumerate() {
+        for (i, fmt) in compressed_formats().enumerate() {
             assert_eq!(cpu.read_u32_le(SCRATCH + i as u32 * 4).unwrap(), fmt);
             assert!(unique.insert(fmt));
             let size = pocket_gles::texture::compressed_image_size(fmt, 4, 4).unwrap();
@@ -4855,7 +4945,11 @@ mod tests {
         ];
         cpu.write_mem(SCRATCH, &rgba).unwrap();
         for profile in [false, true, false] {
-            set_gizmondo_goforce_driver(profile);
+            set_driver(if profile {
+                GlesDriver::Gizmondo
+            } else {
+                GlesDriver::Generic
+            });
             for count in 1..=4 {
                 let args = [
                     GL_TEXTURE_2D,
@@ -4889,7 +4983,7 @@ mod tests {
                 }
             }
         }
-        set_gizmondo_goforce_driver(true);
+        set_driver(GlesDriver::Gizmondo);
         // Retain rejection and atomicity for the native driver's invalid values,
         // and for invalid dimensions/source types or inaccessible source bytes.
         for (index, value, error) in [
@@ -5027,7 +5121,7 @@ mod tests {
             call(&mut cpu, &mut kernel, gl_get_error, &[]),
             GL_INVALID_ENUM
         );
-        set_gizmondo_goforce_driver(true);
+        set_driver(GlesDriver::Gizmondo);
         call(&mut cpu, &mut kernel, gl_tex_image_2d, &args);
         assert_eq!(call(&mut cpu, &mut kernel, gl_get_error, &[]), GL_NO_ERROR);
         assert_eq!(
@@ -5077,7 +5171,7 @@ mod tests {
             [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
         );
         assert_eq!(with_ctx(|c| c.textures[&0].formats[&0]), GL_RGB);
-        set_gizmondo_goforce_driver(false);
+        set_driver(GlesDriver::Generic);
         call(&mut cpu, &mut kernel, gl_tex_image_2d, &args);
         assert_eq!(
             call(&mut cpu, &mut kernel, gl_get_error, &[]),
@@ -5110,7 +5204,7 @@ mod tests {
             call(&mut cpu, &mut kernel, gl_get_error, &[]),
             GL_INVALID_OPERATION
         );
-        set_gizmondo_goforce_driver(true);
+        set_driver(GlesDriver::Gizmondo);
         call(&mut cpu, &mut kernel, gl_tex_image_2d, &args);
         assert_eq!(call(&mut cpu, &mut kernel, gl_get_error, &[]), GL_NO_ERROR);
         assert_eq!(with_ctx(|c| c.textures[&0].rgba.clone()), pixels);
@@ -5131,7 +5225,7 @@ mod tests {
             GL_INVALID_OPERATION
         );
         reset_for_session();
-        assert!(!with_ctx(|c| c.gizmondo_goforce_20051013));
+        assert!(!with_ctx(|c| c.driver.is_gizmondo()));
         call(&mut cpu, &mut kernel, gl_tex_image_2d, &args);
         assert_eq!(
             call(&mut cpu, &mut kernel, gl_get_error, &[]),
@@ -7075,7 +7169,11 @@ mod tests {
         let mut kernel = fresh_kernel();
         write_egl_attributes(&mut cpu, &[(EGL_DEPTH_SIZE, 16)]);
         for profile in [false, true] {
-            set_gizmondo_goforce_driver(profile);
+            set_driver(if profile {
+                GlesDriver::Gizmondo
+            } else {
+                GlesDriver::Generic
+            });
             for attributes in [SCRATCH, 0xffff0000] {
                 assert_eq!(
                     call(
@@ -7253,7 +7351,7 @@ mod tests {
     fn egl_deferred_destroy_roundtrip(gpu: bool) {
         reset_for_test(8, 8);
         let (mut cpu, mut kernel) = (fresh_cpu(), fresh_kernel());
-        set_gizmondo_goforce_driver(true);
+        set_driver(GlesDriver::Gizmondo);
         set_internal_resolution(2);
         set_gpu_renderer(gpu);
         with_ctx(|c| {
@@ -7301,7 +7399,7 @@ mod tests {
             assert!(c.textures.is_empty());
             assert!(c.buffers.is_empty());
             assert_eq!(c.current_color, [1.; 4]);
-            assert!(c.gizmondo_goforce_20051013);
+            assert!(c.driver.is_gizmondo());
         });
         assert_eq!(
             call(
@@ -7459,7 +7557,11 @@ mod tests {
         for profile in [false, true] {
             for terminate in [false, true] {
                 reset_for_test(8, 8);
-                set_gizmondo_goforce_driver(profile);
+                set_driver(if profile {
+                    GlesDriver::Gizmondo
+                } else {
+                    GlesDriver::Generic
+                });
                 set_internal_resolution(2);
                 set_gpu_renderer(gpu);
                 let (mut cpu, mut kernel) = (fresh_cpu(), fresh_kernel());
@@ -8599,15 +8701,9 @@ mod tests {
         let mut kernel = fresh_kernel();
         for (pname, want) in [
             (pocket_gles::GL_MAX_TEXTURE_SIZE, 1024u32),
-            (
-                pocket_gles::GL_MAX_TEXTURE_UNITS,
-                pocket_gles::raster::MAX_TEXTURE_STAGES as u32,
-            ),
+            (pocket_gles::GL_MAX_TEXTURE_UNITS, 4u32),
             (pocket_gles::GL_DEPTH_BITS, 16),
-            (
-                pocket_gles::GL_NUM_COMPRESSED_TEXTURE_FORMATS,
-                COMPRESSED_FORMATS.len() as u32,
-            ),
+            (pocket_gles::GL_NUM_COMPRESSED_TEXTURE_FORMATS, 21u32),
         ] {
             call(&mut cpu, &mut kernel, gl_get_integerv, &[pname, SCRATCH]);
             assert_eq!(

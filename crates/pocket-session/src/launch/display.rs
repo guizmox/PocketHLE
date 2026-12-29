@@ -1,5 +1,5 @@
 use super::NativeLaunch;
-use pocket_core::Emulator;
+use pocket_core::{Emulator, GlesDriver};
 use pocket_library::gpu_profile::GpuCompatibilityProfile;
 
 /// A Gizmondo card uses the console driver regardless of saved Pocket PC overrides.
@@ -54,28 +54,28 @@ impl NativeLaunch<'_> {
                     .image
                     .is_some_and(pocket_library::uses_programmable_gles)
         });
-        let (programmable, goforce, intel) = match graphics {
-            Graphics::Gizmondo => (false, false, false),
+        let (programmable, driver, intel) = match graphics {
+            Graphics::Gizmondo => (false, GlesDriver::Gizmondo, false),
             Graphics::PocketPc {
                 profile,
                 programmable,
-            } => (
-                programmable,
-                profile.nvidia_combiners(),
-                profile.intel_depth_bias(),
-            ),
+            } => {
+                let driver = if profile.nvidia_combiners() {
+                    GlesDriver::GoForce5500
+                } else if !programmable && self.driver() == Some(GpuCompatibilityProfile::Generic) {
+                    emu.generic_gles_driver()
+                } else {
+                    GlesDriver::Generic
+                };
+                (programmable, driver, profile.intel_depth_bias())
+            }
         };
         emu.set_gpu_renderer(self.config.gpu_renderer);
-        emu.set_gizmondo_goforce_driver(self.gizmondo);
         emu.set_programmable_gles(programmable);
         if programmable && capture_gles2 {
             pocket_core::winceapi::gles2::capture_textures_on_start();
         }
-        emu.set_goforce_5500_profile(goforce);
-        let companion = !programmable
-            && self.driver() == Some(GpuCompatibilityProfile::Generic)
-            && emu.experimental_nv_companion();
-        emu.set_nv_combiner_allowed(self.gizmondo || goforce || companion);
+        emu.set_gles_driver(driver);
         emu.set_intel2700g_profile(intel);
         emu.set_gles_internal_resolution(self.internal_resolution());
     }

@@ -12,7 +12,7 @@ const AR10: u32 = u32::from_le_bytes(*b"AR10");
 const AR11: u32 = u32::from_le_bytes(*b"AR11");
 
 fn formats() -> &'static [u32] {
-    if super::goforce_5500_enabled() {
+    if super::driver().supports_ar11() {
         &[AR10, AR11]
     } else {
         &[AR10]
@@ -24,11 +24,7 @@ fn valid_range(ptr: u32, len: u32) -> bool {
 }
 
 pub(super) fn enabled() -> bool {
-    with_ctx(|c| {
-        c.nv_combiner_allowed
-            && c.nv_combiner_client
-            && (!c.gpu_active() || c.gpu_supports_combiner())
-    })
+    with_ctx(|c| c.driver.supports_combiners() && (!c.gpu_active() || c.gpu_supports_combiner()))
 }
 
 fn error(code: u32) -> DispatchOutcome {
@@ -123,7 +119,7 @@ fn load(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Ok(program) => program,
         Err(_) => return Ok(error(GL_INVALID_OPERATION)),
     };
-    if program.requires_sc15() && !super::goforce_5500_enabled() {
+    if program.requires_sc15() && !super::driver().supports_ar11() {
         return Ok(error(GL_INVALID_OPERATION));
     }
     if with_ctx(|c| {
@@ -220,43 +216,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_gate_survives_context_creation_and_client_reset() {
-        crate::gles::reset_for_session();
-        with_ctx(|context| context.nv_combiner_client = true);
-        for allowed in [false, true] {
-            crate::gles::set_nv_combiner_allowed(allowed);
-            assert_eq!(enabled(), allowed);
-            with_ctx(|context| {
-                assert_eq!(context.new_egl_context().nv_combiner_allowed, allowed);
-                context.reset_client_state();
-                assert_eq!(context.nv_combiner_allowed, allowed);
+    fn driver_survives_context_creation_and_client_reset() {
+        for driver in [
+            GlesDriver::Generic,
+            GlesDriver::Gizmondo,
+            GlesDriver::Companion,
+            GlesDriver::GoForce5500,
+        ] {
+            gles::reset_for_session();
+            gles::set_driver(driver);
+            with_ctx(|c| {
+                assert_eq!(c.new_egl_context().driver, driver);
+                c.reset_client_state();
+                assert_eq!(c.driver, driver);
+                c.set_egl_gpu_policy(true);
+                assert!(!c.gpu_active());
             });
-            assert_eq!(enabled(), allowed);
+            assert_eq!(enabled(), driver.supports_combiners());
         }
-        crate::gles::reset_for_session();
-        assert!(with_ctx(|context| context.nv_combiner_allowed));
+        gles::reset_for_session();
+        assert!(!enabled());
     }
 
-    #[test]
-    fn detected_software_client_gets_combiners_without_gpu() {
-        crate::gles::reset_for_session();
-        with_ctx(|context| {
-            context.nv_combiner_client = true;
-            assert!(!context.gpu_requested());
-            assert!(!context.gpu_active());
-        });
-        assert!(enabled());
-        with_ctx(|context| {
-            context.set_egl_gpu_policy(true);
-            assert!(context.gpu_requested());
-            assert!(!context.gpu_active());
-        });
-        assert!(
-            enabled(),
-            "software fallback also needs the detected extension"
-        );
-        crate::gles::reset_for_session();
-    }
+    use super::super::GlesDriver;
     use crate::{
         gles::{
             self,
@@ -268,8 +250,7 @@ mod tests {
 
     fn setup() {
         gles::reset_for_session();
-        gles::set_gizmondo_goforce_driver(true);
-        gles::set_nv_combiner_client(true);
+        gles::set_driver(GlesDriver::Gizmondo);
     }
 
     #[test]
@@ -279,8 +260,11 @@ mod tests {
         let mut kernel = fresh_kernel();
         let sentinel = 0x1234_5678u32;
         for (sc15, count) in [(false, 1), (true, 2)] {
-            gles::set_gizmondo_goforce_driver(!sc15);
-            gles::set_goforce_5500_profile(sc15);
+            gles::set_driver(if sc15 {
+                GlesDriver::GoForce5500
+            } else {
+                GlesDriver::Gizmondo
+            });
             for (pname, expected) in [(0x890c, count), (0x88b5, 4)] {
                 call(&mut cpu, &mut kernel, query, &[TARGET, pname, SCRATCH]);
                 assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), expected);
@@ -300,16 +284,15 @@ mod tests {
     #[test]
     fn companion_rgb_arrays_do_not_relax_generic_or_sc15_validation() {
         setup();
-        gles::set_gizmondo_goforce_driver(false);
+        gles::set_driver(GlesDriver::Generic);
         let mut cpu = fresh_cpu();
         let mut kernel = fresh_kernel();
-        for (allowed, sc15, expected) in [
-            (false, false, GL_INVALID_VALUE),
-            (true, false, 0),
-            (true, true, GL_INVALID_VALUE),
+        for (driver, expected) in [
+            (GlesDriver::Generic, GL_INVALID_VALUE),
+            (GlesDriver::Companion, 0),
+            (GlesDriver::GoForce5500, GL_INVALID_VALUE),
         ] {
-            gles::set_nv_combiner_allowed(allowed);
-            gles::set_goforce_5500_profile(sc15);
+            gles::set_driver(driver);
             call(
                 &mut cpu,
                 &mut kernel,
@@ -407,7 +390,7 @@ mod tests {
     #[test]
     fn nv_name_arrays_crossing_unmapped_memory_are_atomic() {
         gles::reset_for_session();
-        gles::set_nv_combiner_client(true);
+        gles::set_driver(GlesDriver::Gizmondo);
         let mut cpu = fresh_cpu();
         let mut kernel = fresh_kernel();
         let end = SCRATCH + 0x3ffc;
@@ -461,9 +444,17 @@ mod tests {
                 .insert(name.into(), address);
             cpu.write_mem(SCRATCH, format!("{name}\0").as_bytes())
                 .unwrap();
-            for (client, allowed) in [(true, false), (false, true), (true, true)] {
-                gles::set_nv_combiner_client(client);
-                gles::set_nv_combiner_allowed(allowed);
+            for driver in [
+                GlesDriver::Generic,
+                GlesDriver::Gizmondo,
+                GlesDriver::Companion,
+                GlesDriver::GoForce5500,
+            ] {
+                gles::set_driver(driver);
+                let advertised = gles::extensions()
+                    .split_whitespace()
+                    .any(|s| s == "GL_NV_combiner_program");
+                assert_eq!(advertised, driver != GlesDriver::Generic);
                 assert_eq!(
                     call(
                         &mut cpu,
@@ -471,7 +462,7 @@ mod tests {
                         gles::egl_get_proc_address,
                         &[SCRATCH]
                     ),
-                    if client && allowed { address } else { 0 }
+                    if advertised { address } else { 0 }
                 );
             }
         }

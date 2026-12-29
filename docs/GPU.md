@@ -229,12 +229,12 @@ Normally the projection makes W depend on Z, even with a constant term
 (Richard Burns Rally). For pre-projected streams (THPS2), the first triangle
 must supply a non-unit W in float or fixed-point positions. This fallback
 only reads validated CPU data when scanning or editing. Clip-space vertices,
-attachment passes, coverage, NV combiners, units 4–5 and explicit LOD ranges
+attachment passes, coverage, NV combiners, the fifth texture unit and explicit LOD ranges
 are excluded. Perspective menus and HUDs can match. Edited RGB565 draws use the full
 shader and can cost more.
 
 **GoForce 5500** uses the same scene checks but allows NVIDIA combiners
-and units 4–5 for texture replacement. It keeps the original program,
+and the fifth texture unit for texture replacement. It keeps the original program,
 looks up each sampled image independently and caches hits and misses by
 guest name and revision. It uses the GLES 2.0 texture-only key and PNG
 format. No draw override, material preview or highlight runs on this profile.
@@ -647,8 +647,21 @@ and restore native state after replay.
 
 ### NV combiner execution
 
-Detected `GL_NV_combiner_program` clients use the GoForce subset on Gizmondo
-or the GoForce 5500 profile. For a generic GLES1 session, opt in with
+Gizmondo and GoForce 5500 expose `GL_NV_combiner_program` to the whole
+session, including dynamically loaded libraries. Driver selection does
+not depend on strings in the executable or on timing emulation.
+
+| GLES1 profile | Texture units | Coordinate sets | Advertised compression |
+| --- | ---: | ---: | --- |
+| Gizmondo / AR10 companion | 4 | 4 | DXT1, palettes |
+| GoForce 5500 | 5 | 6 | DXT1/3/5, palettes |
+| Generic | 4 | 4 | DXT1/3/5, palettes, ATC, PVRTC |
+
+The native renderer limits both counts to four on hosts without extended
+coordinate support. `GL_MAX_TEXTURE_UNITS` counts textures only.
+Only the 5500 exposes the OES buffer procedures via `eglGetProcAddress`.
+
+For a generic GLES1 session, opt in to AR10 with
 `POCKETHLE_EXPERIMENTAL_NV_COMBINER=1` before launch. This also requires
 an imported companion `libGLES_CM.dll` exporting `eglSwapIntervalNV`.
 PocketHLE reads its export table without running the DLL. The seven NV

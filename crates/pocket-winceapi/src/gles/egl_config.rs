@@ -23,7 +23,7 @@ pub(super) struct Config {
 impl Config {
     pub(super) fn handles() -> &'static [u32] {
         let format = SURFACES.with(|s| s.borrow().effective_surface_format());
-        match (format, goforce_5500_enabled()) {
+        match (format, driver().supports_ar11()) {
             (EglSurfaceFormat::Rgb565Only, _) => &[CONFIG_HANDLE],
             (EglSurfaceFormat::Rgba8888Only, true) => {
                 &[CONFIG_RGBA_HANDLE, CONFIG_RGBA_COLOR_PBUFFER]
@@ -265,7 +265,7 @@ mod tests {
     fn goforce_4500_offers_only_rgb565_for_stuntcar_request() {
         let _g = super::super::tests::guard();
         reset_for_test(8, 8);
-        set_gizmondo_goforce_driver(true);
+        set_driver(GlesDriver::Gizmondo);
         assert_eq!(Config::handles(), &[CONFIG_HANDLE]);
         let config = Config::from_handle(CONFIG_HANDLE).unwrap();
         assert_eq!(config.attribute(EGL_ALPHA_SIZE), Some(0));
@@ -281,7 +281,7 @@ mod tests {
             Ok(true)
         );
         assert!(Config::from_handle(CONFIG_RGBA_HANDLE).is_none());
-        set_gizmondo_goforce_driver(false);
+        set_driver(GlesDriver::Generic);
         assert!(Config::from_handle(CONFIG_RGBA_HANDLE).is_some());
     }
 
@@ -314,7 +314,7 @@ mod tests {
         let _g = super::super::tests::guard();
         reset_for_test(8, 8);
         assert!(Config::from_handle(CONFIG_RGBA_COLOR_PBUFFER).is_none());
-        set_goforce_5500_profile(true);
+        set_driver(GlesDriver::GoForce5500);
         let config = Config::from_handle(CONFIG_RGBA_COLOR_PBUFFER).unwrap();
         assert_eq!(config.attribute(EGL_DEPTH_SIZE), Some(0));
         assert_eq!(config.attribute(EGL_ALPHA_SIZE), Some(8));
@@ -323,7 +323,7 @@ mod tests {
             config.matches(&[(EGL_SURFACE_TYPE, EGL_PBUFFER_BIT as i32)]),
             Ok(true)
         );
-        set_goforce_5500_profile(false);
+        set_driver(GlesDriver::Generic);
     }
 
     #[test]

@@ -203,21 +203,48 @@ fn decode_component(bytes: &[u8], ty: u32, normalize: bool) -> f32 {
     }
 }
 
-/// How many texture stages keep state, which is deliberately more than
-/// the `GL_MAX_TEXTURE_UNITS` we advertise.
-///
-/// `glActiveTexture` past the advertised maximum is an error that leaves
-/// the selected unit alone, so an engine that walks more stages than it
-/// asked about aims its per-unit calls at the last stage it *did*
-/// select. Sticky Balls (X-Forge) does exactly that: it sets up stage 1,
-/// then either binds a second layer to stage 2 or resets stage 2 before
-/// the draw. With two stages tracked, that stage-2 traffic landed on
-/// stage 1 — the reset unbound the texture that had just been bound, and
-/// the game's sky came out as an opaque white sheet. Tracking the stages
-/// the engine actually touches, plus one spare, keeps stage 2 harmless.
-// Ordinary clients retain four selectable units. NV clients additionally
-// need coordinate sets four/five; storage is shared, API limits are checked
-// by client_texture_unit_capacity and the native shader resource limits.
+/// GLES1 contract selected at launch, independent of GPU timing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum GlesDriver {
+    #[default]
+    Generic,
+    /// Gizmondo's October 2005 driver has additional texture and clear rules.
+    Gizmondo,
+    /// Opt-in AR10 companion, without Gizmondo's surface and LOD rules.
+    Companion,
+    GoForce5500,
+}
+
+impl GlesDriver {
+    pub fn is_gizmondo(self) -> bool {
+        self == Self::Gizmondo
+    }
+
+    pub fn supports_ar11(self) -> bool {
+        self == Self::GoForce5500
+    }
+
+    pub fn supports_combiners(self) -> bool {
+        self != Self::Generic
+    }
+
+    // SC15 can route six coordinate sets to five simultaneous textures.
+    fn texture_units(self) -> usize {
+        if self.supports_ar11() {
+            5
+        } else {
+            4
+        }
+    }
+    fn coordinate_sets(self) -> usize {
+        if self.supports_ar11() {
+            6
+        } else {
+            4
+        }
+    }
+}
+
 const MAX_TEXTURE_UNITS: usize = raster::MAX_TEXTURE_STAGES;
 
 /// A buffer object: the host-side copy of what `glBufferData` uploaded.
@@ -450,12 +477,7 @@ pub struct Context {
     pub combiner_programs: crate::combiner_program::ProgramObjects,
     pub clear_color: [f32; 4],
     pub clear_depth: f32,
-    /// Driver behavior observed in Gizmondo libgles_cm_20051013.dll, not
-    /// a hardware claim or an ES-wide relaxation. Standard profile is default.
-    pub gizmondo_goforce_20051013: bool,
-    pub nv_combiner_client: bool,
-    /// Session capability gate, independent of client detection and driver profile.
-    pub nv_combiner_allowed: bool,
+    pub driver: GlesDriver,
     /// `GL_CULL_FACE` enable, tracked separately from the face mode so
     /// `glCullFace` before `glEnable` is not lost.
     cull_enabled: bool,
@@ -562,9 +584,7 @@ impl Context {
             combiner_programs: Default::default(),
             clear_color: [0.0, 0.0, 0.0, 0.0],
             clear_depth: 1.0,
-            gizmondo_goforce_20051013: false,
-            nv_combiner_client: false,
-            nv_combiner_allowed: true,
+            driver: GlesDriver::Generic,
             cull_enabled: false,
             scissor_enabled: false,
             scissor_box: None,
@@ -665,9 +685,7 @@ impl Context {
         let mut fresh = Self::new(self.target.width, self.target.height);
         fresh.gpu_requested = self.gpu_requested;
         fresh.internal_resolution = self.internal_resolution;
-        fresh.gizmondo_goforce_20051013 = self.gizmondo_goforce_20051013;
-        fresh.nv_combiner_client = self.nv_combiner_client;
-        fresh.nv_combiner_allowed = self.nv_combiner_allowed;
+        fresh.driver = self.driver;
         fresh.state.intel2700g_depth_bias = self.state.intel2700g_depth_bias;
         std::mem::swap(&mut fresh.target, &mut self.target);
         std::mem::swap(&mut fresh.gpu, &mut self.gpu);
@@ -797,18 +815,17 @@ impl Context {
     pub fn gpu_requested(&self) -> bool {
         self.gpu_requested
     }
-    fn client_texture_unit_capacity(&self) -> usize {
-        if self.nv_combiner_client && self.nv_combiner_allowed {
-            self.nv_texture_coordinate_capacity()
-        } else {
-            4
-        }
+    pub fn texture_unit_capacity(&self) -> usize {
+        self.driver
+            .texture_units()
+            .min(self.nv_texture_coordinate_capacity())
     }
 
     pub fn nv_texture_coordinate_capacity(&self) -> usize {
+        let limit = self.driver.coordinate_sets();
         self.gpu
             .as_ref()
-            .map_or(MAX_TEXTURE_UNITS, |g| g.texture_coordinate_capacity())
+            .map_or(limit, |g| limit.min(g.texture_coordinate_capacity()))
     }
 
     /// Querying identity must not create, bind or synchronize a host context.
@@ -1069,7 +1086,7 @@ impl Context {
             }
             GL_TEXTURE_2D => {
                 let unit = self.active_texture as usize;
-                if unit >= self.client_texture_unit_capacity() {
+                if unit >= self.texture_unit_capacity() {
                     self.set_error(GL_INVALID_ENUM);
                     return;
                 }
@@ -1113,7 +1130,7 @@ impl Context {
             GL_COLOR_ARRAY => self.color_array.enabled = on,
             GL_TEXTURE_COORD_ARRAY => {
                 let unit = self.client_active_texture as usize;
-                if unit >= self.client_texture_unit_capacity() {
+                if unit >= self.nv_texture_coordinate_capacity() {
                     self.set_error(GL_INVALID_ENUM);
                     return;
                 }
@@ -1161,7 +1178,7 @@ impl Context {
             return;
         }
         let unit = self.active_texture as usize;
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.texture_unit_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
@@ -1375,7 +1392,7 @@ impl Context {
     }
 
     pub fn set_active_texture(&mut self, unit: u32) {
-        if unit as usize >= self.client_texture_unit_capacity() {
+        if unit as usize >= self.texture_unit_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
@@ -1383,7 +1400,7 @@ impl Context {
     }
 
     pub fn set_client_active_texture(&mut self, unit: u32) {
-        if unit as usize >= self.client_texture_unit_capacity() {
+        if unit as usize >= self.nv_texture_coordinate_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
@@ -1432,18 +1449,7 @@ impl Context {
 
     /// `glColorPointer`.
     pub fn set_color_pointer(&mut self, size: u32, ty: u32, stride: u32, pointer: u32) {
-        self.set_color_pointer_with_rgb(size, ty, stride, pointer, self.gizmondo_goforce_20051013);
-    }
-
-    /// GoForce drivers accept RGB arrays. Keep the actual size for stride and alpha expansion.
-    pub fn set_color_pointer_with_rgb(
-        &mut self,
-        size: u32,
-        ty: u32,
-        stride: u32,
-        pointer: u32,
-        allow_rgb: bool,
-    ) {
+        let allow_rgb = matches!(self.driver, GlesDriver::Gizmondo | GlesDriver::Companion);
         if !(size == 4 || (allow_rgb && size == 3)) || (stride as i32) < 0 {
             self.set_error(GL_INVALID_VALUE);
             return;
@@ -1483,7 +1489,7 @@ impl Context {
     }
 
     pub fn set_texcoord_pointer(&mut self, size: u32, ty: u32, stride: u32, pointer: u32) {
-        if !((2..=4).contains(&size) || (self.gizmondo_goforce_20051013 && size == 1))
+        if !((2..=4).contains(&size) || (self.driver.is_gizmondo() && size == 1))
             || (stride as i32) < 0
         {
             self.set_error(GL_INVALID_VALUE);
@@ -1494,7 +1500,7 @@ impl Context {
             return;
         }
         let unit = self.client_active_texture as usize;
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.nv_texture_coordinate_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
@@ -1514,7 +1520,7 @@ impl Context {
             self.set_error(GL_INVALID_ENUM);
             return;
         };
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.nv_texture_coordinate_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
@@ -1529,7 +1535,7 @@ impl Context {
         self.set_multi_texcoord(unit, values[0], values[1]);
         if let Some(index) = unit
             .checked_sub(GL_TEXTURE0)
-            .filter(|i| (*i as usize) < self.client_texture_unit_capacity())
+            .filter(|i| (*i as usize) < self.nv_texture_coordinate_capacity())
         {
             self.es11.current_texcoords[index as usize] = values;
             self.texture_units[index as usize].current_texcoord = values;
@@ -1860,7 +1866,7 @@ impl Context {
     ) {
         if target == GL_TEXTURE_2D && texture::is_s3tc(format) {
             self.set_error(
-                if self.gizmondo_goforce_20051013 && format > GL_COMPRESSED_RGBA_S3TC_DXT1_EXT {
+                if self.driver.is_gizmondo() && format > GL_COMPRESSED_RGBA_S3TC_DXT1_EXT {
                     GL_INVALID_VALUE
                 } else {
                     GL_INVALID_OPERATION
@@ -1974,7 +1980,7 @@ impl Context {
     /// NVIDIA's Gizmondo driver accepts BGR/BGRA source uploads. Keep the
     /// standard ES format validation unchanged outside that device profile.
     fn upload_format(&self, format: u32) -> u32 {
-        if self.gizmondo_goforce_20051013 {
+        if self.driver.is_gizmondo() {
             match format {
                 0x80E0 => GL_RGB,
                 0x80E1 => GL_RGBA,
@@ -2024,9 +2030,7 @@ impl Context {
             Some(GL_INVALID_ENUM)
         } else if texture::is_s3tc(internalformat) {
             Some(
-                if self.gizmondo_goforce_20051013
-                    && internalformat > GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
-                {
+                if self.driver.is_gizmondo() && internalformat > GL_COMPRESSED_RGBA_S3TC_DXT1_EXT {
                     GL_INVALID_VALUE
                 } else {
                     GL_INVALID_OPERATION
@@ -2035,7 +2039,7 @@ impl Context {
         } else if !matches!(
             internalformat,
             GL_ALPHA | GL_LUMINANCE | GL_LUMINANCE_ALPHA | GL_RGB | GL_RGBA
-        ) && !(self.gizmondo_goforce_20051013 && (1..=4).contains(&internalformat))
+        ) && !(self.driver.is_gizmondo() && (1..=4).contains(&internalformat))
         {
             // The dated NVIDIA driver also accepts legacy component counts.
             // Source format/type still determine decoding and retained alpha.
@@ -2050,7 +2054,7 @@ impl Context {
             Some(GL_INVALID_VALUE)
         } else if let Err(error) = self.upload_pixel_layout(format, ty) {
             Some(error)
-        } else if internalformat != format && !self.gizmondo_goforce_20051013 {
+        } else if internalformat != format && !self.driver.is_gizmondo() {
             Some(GL_INVALID_OPERATION)
         } else {
             None
@@ -2156,7 +2160,7 @@ impl Context {
             return;
         }
         let unit = self.active_texture as usize;
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.texture_unit_capacity() {
             self.set_error(GL_INVALID_OPERATION);
             return;
         }
@@ -2208,7 +2212,7 @@ impl Context {
         // legacy result while standard EXT/ANGLE compression uses INVALID_OPERATION.
         if texture::is_s3tc(format)
             && border != 0
-            && !(self.gizmondo_goforce_20051013 && format <= GL_COMPRESSED_RGBA_S3TC_DXT1_EXT)
+            && !(self.driver.is_gizmondo() && format <= GL_COMPRESSED_RGBA_S3TC_DXT1_EXT)
         {
             self.set_error(GL_INVALID_OPERATION);
             return None;
@@ -2259,7 +2263,7 @@ impl Context {
             return;
         }
         let unit = self.active_texture as usize;
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.texture_unit_capacity() {
             self.set_error(GL_INVALID_OPERATION);
             return;
         }
@@ -2374,7 +2378,7 @@ impl Context {
         patch: &[u8],
     ) {
         let unit = self.active_texture as usize;
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.texture_unit_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
@@ -2429,14 +2433,14 @@ impl Context {
             return;
         }
         let unit = self.active_texture as usize;
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.texture_unit_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
         let name = self.texture_units[unit].bound_texture;
         let tex = self.textures.entry(name).or_default();
-        tex.goforce_lod = self.gizmondo_goforce_20051013;
-        if self.gizmondo_goforce_20051013
+        tex.goforce_lod = self.driver.is_gizmondo();
+        if self.driver.is_gizmondo()
             && matches!(pname, GL_TEXTURE_WRAP_S | GL_TEXTURE_WRAP_T)
             && value == 0x2900
         {
@@ -2465,7 +2469,7 @@ impl Context {
         if matches!(pname, GL_TEXTURE_MIN_LOD_SGIS | GL_TEXTURE_MAX_LOD_SGIS) {
             let name = self.texture_units[self.active_texture as usize].bound_texture;
             let tex = self.textures.entry(name).or_default();
-            tex.goforce_lod = self.gizmondo_goforce_20051013;
+            tex.goforce_lod = self.driver.is_gizmondo();
             if pname == GL_TEXTURE_MIN_LOD_SGIS {
                 tex.min_lod = value;
             } else {
@@ -2536,7 +2540,7 @@ impl Context {
             }
         };
         let unit = self.active_texture as usize;
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.texture_unit_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
@@ -2547,7 +2551,7 @@ impl Context {
     /// the active unit.
     pub fn set_tex_env_color(&mut self, color: [f32; 4]) {
         let unit = self.active_texture as usize;
-        if unit >= self.client_texture_unit_capacity() {
+        if unit >= self.texture_unit_capacity() {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
@@ -2729,7 +2733,7 @@ impl Context {
         }
         // This NVIDIA window/depth path emits the same depth command for a
         // stencil clear as for a depth clear, independent of stencil state.
-        let mask = if self.gizmondo_goforce_20051013 && mask & GL_STENCIL_BUFFER_BIT != 0 {
+        let mask = if self.driver.is_gizmondo() && mask & GL_STENCIL_BUFFER_BIT != 0 {
             mask | GL_DEPTH_BUFFER_BIT
         } else {
             mask
@@ -2743,7 +2747,7 @@ impl Context {
         }
         // The dated GoForce driver submits a full depth clear even when
         // its guest depth-write state is false. Other drivers keep ES semantics.
-        let driver_depth_write = self.state.depth_write || self.gizmondo_goforce_20051013;
+        let driver_depth_write = self.state.depth_write || self.driver.is_gizmondo();
         let mut clear_state;
         let state = if driver_depth_write != self.state.depth_write {
             clear_state = self.state.clone();
@@ -4031,7 +4035,7 @@ mod tests {
             let mut c = native_ctx(es);
             // Three-component colors are a measured GoForce driver variant.
             // Keep exercising their typed fast path under the appropriate profile.
-            c.gizmondo_goforce_20051013 = true;
+            c.driver = GlesDriver::Gizmondo;
             let mut bytes = Vec::new();
             for i in 0..8 {
                 bytes.extend(fixeds(&[
@@ -4646,7 +4650,7 @@ mod tests {
                 c.enable_gpu().unwrap();
             }
             c.set_internal_resolution(2);
-            c.gizmondo_goforce_20051013 = true;
+            c.driver = GlesDriver::Gizmondo;
             c.state.intel2700g_depth_bias = true;
             let mut mem = FakeMem {
                 base: BASE,
@@ -4678,7 +4682,7 @@ mod tests {
                 assert!(c.target.rgb565);
                 assert!(c.gpu_active());
                 assert_eq!(c.internal_resolution, 2);
-                assert!(c.gizmondo_goforce_20051013);
+                assert!(c.driver.is_gizmondo());
                 assert!(c.state.intel2700g_depth_bias);
             }
         }
@@ -5405,7 +5409,7 @@ mod tests {
             };
             crate::gpu::with_shared_context_source(Some(root.shared_context_source()), || {
                 let mut c = ctx();
-                c.nv_combiner_client = true;
+                c.driver = GlesDriver::GoForce5500;
                 c.enable_gpu().unwrap();
                 let mut mem = FakeMem {
                     base: BASE,
@@ -5566,9 +5570,9 @@ mod tests {
         }
     }
 
-    fn fixed_sixth_texture_stage(gpu: bool) {
+    fn fixed_fifth_texture_stage(gpu: bool) {
         let mut c = ctx();
-        c.nv_combiner_client = true;
+        c.driver = GlesDriver::GoForce5500;
         if gpu {
             c.enable_gpu().unwrap();
         }
@@ -5578,7 +5582,7 @@ mod tests {
         };
         c.set_vertex_pointer(3, GL_FLOAT, 0, BASE);
         c.set_client_state(GL_VERTEX_ARRAY, true);
-        c.set_active_texture(5);
+        c.set_active_texture(4);
         c.bind_texture(GL_TEXTURE_2D, 1);
         c.tex_image_2d(
             GL_TEXTURE_2D,
@@ -5643,21 +5647,21 @@ mod tests {
         c.set_active_texture(4);
         assert_eq!(c.take_error(), GL_INVALID_ENUM);
         assert_eq!(c.active_texture, 0);
-        c.nv_combiner_client = true;
-        c.set_active_texture(5);
+        c.driver = GlesDriver::GoForce5500;
+        c.set_active_texture(4);
         assert_eq!(c.take_error(), GL_NO_ERROR);
         c.set_client_active_texture(5);
         assert_eq!(c.take_error(), GL_NO_ERROR);
         c.set_multi_texcoord4(GL_TEXTURE0 + 5, [0.25, 0.5, 0., 1.]);
         assert_eq!(c.es11.current_texcoords[5], [0.25, 0.5, 0., 1.]);
-        c.set_active_texture(6);
+        c.set_active_texture(5);
         assert_eq!(c.take_error(), GL_INVALID_ENUM);
-        assert_eq!(c.active_texture, 5);
-        fixed_sixth_texture_stage(false);
+        assert_eq!(c.active_texture, 4);
+        fixed_fifth_texture_stage(false);
     }
     #[test]
     #[ignore = "requires native desktop GL and GLES"]
-    fn gpu_nv_sixth_stage_and_return_to_four_stage_variants() {
+    fn gpu_nv_fifth_stage_and_return_to_four_stage_variants() {
         for es in [false, true] {
             let root = if es {
                 crate::gpu::Renderer::new_es_for_test(8, 8).unwrap()
@@ -5665,7 +5669,7 @@ mod tests {
                 crate::gpu::Renderer::new(8, 8).unwrap()
             };
             crate::gpu::with_shared_context_source(Some(root.shared_context_source()), || {
-                fixed_sixth_texture_stage(true)
+                fixed_fifth_texture_stage(true)
             });
         }
     }
@@ -5673,7 +5677,7 @@ mod tests {
     fn swizzled_combiner_coordinates(gpu: bool) {
         use crate::combiner_program::{Architecture, Program, Stage};
         let mut c = ctx();
-        c.nv_combiner_client = true;
+        c.driver = GlesDriver::GoForce5500;
         if gpu {
             c.enable_gpu().unwrap();
             assert_eq!(c.nv_texture_coordinate_capacity(), 6);
@@ -8419,7 +8423,11 @@ mod goforce_driver_tests {
             .into_iter()
             .flat_map(|p| [GL_DEPTH_BUFFER_BIT, GL_STENCIL_BUFFER_BIT].map(|m| (p, m)))
         {
-            c.gizmondo_goforce_20051013 = profile;
+            c.driver = if profile {
+                GlesDriver::Gizmondo
+            } else {
+                GlesDriver::Generic
+            };
             c.state.depth_test = true;
             c.state.depth_func = CompareFunc::Lequal;
             c.state.depth_write = true;
@@ -8490,7 +8498,11 @@ mod compressed_validation_tests {
     fn shared_palette_chain_is_atomic_and_preserves_explicit_mips() {
         for profile in [false, true] {
             let mut c = Context::new(8, 8);
-            c.gizmondo_goforce_20051013 = profile;
+            c.driver = if profile {
+                GlesDriver::Gizmondo
+            } else {
+                GlesDriver::Generic
+            };
             c.tex_image_2d(GL_TEXTURE_2D, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, &[7; 64]);
             let revision = c.textures[&0].revision;
             let data = palette();
@@ -8685,7 +8697,11 @@ mod retrospective_texture_tests {
     fn base_levels_and_fractional_bounds_select_real_images_without_level_zero() {
         for profile in [false, true] {
             let mut c = Context::new(16, 16);
-            c.gizmondo_goforce_20051013 = profile;
+            c.driver = if profile {
+                GlesDriver::Gizmondo
+            } else {
+                GlesDriver::Generic
+            };
             mip_colors(&mut c);
             c.tex_parameter_float(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD_SGIS, 1.25);
             let t = &c.textures[&0];
@@ -8728,7 +8744,7 @@ mod retrospective_texture_tests {
         let mut c = Context::new(4, 4);
         c.tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x2900);
         assert_eq!(c.take_error(), GL_INVALID_ENUM);
-        c.gizmondo_goforce_20051013 = true;
+        c.driver = GlesDriver::Gizmondo;
         c.tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x2900);
         c.tex_image_2d(
             GL_TEXTURE_2D,
@@ -8887,7 +8903,7 @@ mod retrospective_texture_tests {
                 draw(&mut c, 64., [255, 0, 0, 255]);
                 c.tex_parameter_float(GL_TEXTURE_2D, GL_TEXTURE_MAX_LOD_SGIS, 1000.);
                 draw(&mut c, 64., [0, 0, 255, 255]);
-                c.gizmondo_goforce_20051013 = true;
+                c.driver = GlesDriver::Gizmondo;
                 c.tex_parameter_float(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD_SGIS, 1.25);
                 draw(&mut c, 0., [0, 255, 0, 255]);
                 c.tex_parameter_float(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD_SGIS, -1000.);
@@ -8963,7 +8979,11 @@ mod array_validation_tests {
     fn native_goforce_array_exceptions_are_profile_scoped() {
         let mut c = Context::new(8, 8);
         for profile in [false, true, false] {
-            c.gizmondo_goforce_20051013 = profile;
+            c.driver = if profile {
+                GlesDriver::Gizmondo
+            } else {
+                GlesDriver::Generic
+            };
             c.set_color_pointer(3, GL_FLOAT, 0, 16);
             assert_eq!(
                 c.take_error(),
@@ -9123,7 +9143,11 @@ mod dxt5_update_tests {
     fn standard_dxt_errors_and_native_dxt1_border_are_distinct() {
         let mut c = Context::new(8, 8);
         for profile in [false, true, false] {
-            c.gizmondo_goforce_20051013 = profile;
+            c.driver = if profile {
+                GlesDriver::Gizmondo
+            } else {
+                GlesDriver::Generic
+            };
             assert_eq!(
                 c.validate_compressed_tex_image_2d(
                     GL_TEXTURE_2D,

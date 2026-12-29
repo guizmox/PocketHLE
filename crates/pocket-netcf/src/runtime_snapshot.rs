@@ -9,8 +9,8 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-const GRAPHICS_MAGIC: &[u8; 8] = b"PHCFSE02";
-const MAGIC: &[u8; 8] = b"PHCFSE01";
+const GRAPHICS_MAGIC: &[u8; 8] = b"PHCFSE04";
+const MAGIC: &[u8; 8] = b"PHCFSE03";
 #[derive(Serialize, Deserialize)]
 pub struct ManagedSnapshot {
     version: u16,

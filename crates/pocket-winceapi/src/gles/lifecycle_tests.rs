@@ -574,12 +574,12 @@ fn host_render_policies_apply_to_parked_contexts_and_mipmap_without_texture_is_l
     reset_for_test(8, 8);
     let (mut cpu, mut k) = (fresh_cpu(), fresh_kernel());
     let b = create(&mut cpu, &mut k, 0);
-    set_gizmondo_goforce_driver(true);
+    set_driver(GlesDriver::Gizmondo);
     set_intel2700g_profile(true);
     set_internal_resolution(2);
     bind(&mut cpu, &mut k, b, SURFACE_HANDLE);
     with_ctx(|c| {
-        assert!(c.gizmondo_goforce_20051013);
+        assert!(c.driver.is_gizmondo());
         assert!(c.state.intel2700g_depth_bias);
     });
     let attrs = [EGL_WIDTH, 2, EGL_HEIGHT, 2, 0x3082, 1, EGL_NONE];
@@ -630,7 +630,7 @@ fn a_terminated_guest_thread_does_not_keep_exclusive_context_or_surface_ownershi
 fn implicit_loader_thread_uses_sole_goforce_context_without_stealing_binding() {
     let _guard = guard();
     reset_for_test(2, 2);
-    set_gizmondo_goforce_driver(true);
+    set_driver(GlesDriver::Gizmondo);
     enter_gl_thread(1);
     assert!(!needs_thread_switch(0));
     with_ctx(|c| texture(c, 17, [21, 43, 65, 255]));
@@ -656,7 +656,11 @@ fn implicit_loader_thread_keeps_standard_and_multicontext_isolation() {
     let _guard = guard();
     for (goforce, additional) in [(false, false), (true, true)] {
         reset_for_test(2, 2);
-        set_gizmondo_goforce_driver(goforce);
+        set_driver(if goforce {
+            GlesDriver::Gizmondo
+        } else {
+            GlesDriver::Generic
+        });
         with_ctx(|c| texture(c, 17, [21, 43, 65, 255]));
         if additional {
             let mut cpu = fresh_cpu();
@@ -767,7 +771,11 @@ fn egl_snapshot_preserves_driver_and_surface_format() {
         ),
     ] {
         reset_for_session();
-        set_gizmondo_goforce_driver(goforce);
+        set_driver(if goforce {
+            GlesDriver::Gizmondo
+        } else {
+            GlesDriver::Generic
+        });
         set_intel2700g_profile(intel);
         set_egl_surface_format(format);
         let (mut cpu, mut kernel) = (fresh_cpu(), fresh_kernel());
@@ -785,7 +793,7 @@ fn egl_snapshot_preserves_driver_and_surface_format() {
         saved.restore().unwrap();
         SURFACES.with(|slot| {
             let surfaces = slot.borrow();
-            assert_eq!(surfaces.goforce_4500, goforce);
+            assert_eq!(surfaces.driver.is_gizmondo(), goforce);
             assert_eq!(surfaces.intel2700g, intel);
             assert_eq!(surfaces.surface_format, format);
             assert_eq!(surfaces.effective_surface_format(), effective);

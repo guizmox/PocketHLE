@@ -33,6 +33,7 @@ pub use pocket_cpu as cpu;
 pub use pocket_kernel as kernel;
 pub use pocket_pe as pe;
 pub use pocket_winceapi as winceapi;
+pub use pocket_winceapi::gles::GlesDriver;
 
 #[cfg(feature = "unicorn")]
 mod snapshot;
@@ -204,30 +205,24 @@ impl Emulator {
         pocket_winceapi::gles::configure_gpu_renderer(enabled);
     }
 
-    /// Select observed Gizmondo GoForce driver semantics for this session.
-    pub fn set_gizmondo_goforce_driver(&mut self, enabled: bool) {
-        pocket_winceapi::gles::set_gizmondo_goforce_driver(enabled);
+    pub fn set_gles_driver(&mut self, driver: GlesDriver) {
+        pocket_winceapi::gles::set_driver(driver);
     }
 
-    /// Select the PocketPC GoForce 5500 guest capabilities.
-    pub fn set_goforce_5500_profile(&mut self, enabled: bool) {
-        pocket_winceapi::gles::set_goforce_5500_profile(enabled);
-    }
-
-    /// Allow a generic GLES1 session to use a companion NVIDIA driver’s
-    /// combiner subset without loading native code or changing GPU identity.
-    pub fn experimental_nv_companion(&self) -> bool {
-        std::env::var_os("POCKETHLE_EXPERIMENTAL_NV_COMBINER").as_deref()
+    /// The optional companion is identified by its export table. Its native
+    /// code is never executed, and no application code needs to be scanned.
+    pub fn generic_gles_driver(&self) -> GlesDriver {
+        if std::env::var_os("POCKETHLE_EXPERIMENTAL_NV_COMBINER").as_deref()
             == Some(std::ffi::OsStr::new("1"))
             && self
                 .process()
                 .and_then(|process| process.state.gles_local_ordinals.get("libgles_cm.dll"))
                 .is_some_and(|table| table.values().any(|name| name == "eglSwapIntervalNV"))
-    }
-
-    /// Session gate for detected NVIDIA AR10/AR11 combiner clients.
-    pub fn set_nv_combiner_allowed(&mut self, allowed: bool) {
-        pocket_winceapi::gles::set_nv_combiner_allowed(allowed);
+        {
+            GlesDriver::Companion
+        } else {
+            GlesDriver::Generic
+        }
     }
 
     /// Before loading a PE, omit guest 3D libraries without disabling host rendering.
@@ -308,7 +303,6 @@ impl Emulator {
                     .map(|(dll, table)| (dll.clone(), table.clone())),
             );
         }
-        let nv_combiner_client = pocket_winceapi::gles::uses_nv_combiner(&image);
         let mut process = Process::map_into_with_ce_layout(
             image,
             self.cpu.as_mut(),
@@ -346,7 +340,6 @@ impl Emulator {
         if let Some(ce) = &self.ce_image {
             ce.configure_process(&mut process.state)?;
         }
-        pocket_winceapi::gles::set_nv_combiner_client(nv_combiner_client);
         self.process = Some(process);
         // A frontend that sized the screen before loading gets its
         // request honoured here rather than silently dropped.

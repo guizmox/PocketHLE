@@ -30,7 +30,7 @@ the writer starts.
 | Layer | Contents |
 | --- | --- |
 | Slot header | Eight-byte magic `PHSNAP01` and a little-endian 64-bit UTC timestamp in Unix milliseconds. |
-| Backend header | `PHSECT01` for ARM sections, `PHCFSE01` for managed state or `PHCFSE02` with managed D3DM. Each uses one zlib stream. |
+| Backend header | `PHSECT01` for ARM sections, `PHCFSE03` for managed state or `PHCFSE04` with managed D3DM. Each uses one zlib stream. |
 | Native stream | Little-endian 16-bit section count, then each section's 16-bit tag, 16-bit version, 64-bit byte length and owner-defined payload. WinCE uses the record envelope below; typed record and other section payloads use fixed-integer bincode. |
 | Managed stream | Little-endian 64-bit payload length and a versioned fixed-integer bincode document, using the same bounded codec, zlib and buffered I/O implementation. |
 
@@ -49,7 +49,7 @@ enforces a cumulative 512 MiB budget for section headers and payloads. It can
 skip unknown optional sections and rejects unknown required sections.
 
 Current native versions include session identity 3, WinCE 12, fixed-function
-EGL 2, programmable EGL 6, media 2 and device domain 2.
+EGL 3, native D3DM 2, programmable EGL 6, media 2 and device domain 2.
 [Native sections](../crates/pocket-core/src/snapshot.rs) ·
 [Shared format/compression](../crates/pocket-snapshot/src/lib.rs) ·
 [Managed state](../crates/pocket-netcf/src/runtime_snapshot.rs)
@@ -104,7 +104,7 @@ Snapshots preserve the active viewport and each sample of multisampled targets.
 Capture reads back GPU targets once. Restore rebuilds host graphics resources
 from the saved pixels. Native display attachments and video-memory buffers
 require a compatible renderer. Older builds cannot load this extra section.
-Sessions without native D3DM objects keep the previous format.
+The native D3DM section is omitted when no D3DM objects are live.
 
 ## Managed interpreter state
 

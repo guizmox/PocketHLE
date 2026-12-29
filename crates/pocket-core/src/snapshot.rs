@@ -19,7 +19,7 @@ const ARM: u16 = SECTION_REQUIRED | 2;
 const KERNEL: u16 = SECTION_REQUIRED | 3;
 const KERNEL_VERSION: u16 = 12;
 const EGL_FIXED: u16 = SECTION_REQUIRED | 4;
-const EGL_FIXED_VERSION: u16 = 2;
+const EGL_FIXED_VERSION: u16 = 3;
 const MEDIA: u16 = SECTION_REQUIRED | 5;
 const EGL_PROGRAMMABLE: u16 = SECTION_REQUIRED | 6;
 const EGL_PROGRAMMABLE_VERSION: u16 = 6;
@@ -30,6 +30,7 @@ const DEVICE_VERSION: u16 = 2;
 const MEDIA_EVENTS: u16 = SECTION_REQUIRED | 10;
 const MEDIA_BALANCE: u16 = SECTION_REQUIRED | 11;
 const NATIVE_D3DM: u16 = SECTION_REQUIRED | 12;
+const NATIVE_D3DM_VERSION: u16 = 2;
 const SECTION_HEADER_SIZE: u64 = 12;
 
 pub struct SessionSnapshot {
@@ -262,7 +263,9 @@ impl SessionSnapshot {
                         "unsupported WinCE snapshot container {version}; create a new snapshot"
                     )))
                 }
-                (NATIVE_D3DM, 1) => native_d3dm = Some(read_section(&mut section)?),
+                (NATIVE_D3DM, NATIVE_D3DM_VERSION) => {
+                    native_d3dm = Some(read_section(&mut section)?)
+                }
                 (EGL_FIXED, EGL_FIXED_VERSION) => egl = Some(read_section(&mut section)?),
                 (MEDIA, 2) => media = Some(read_section(&mut section)?),
                 (MEDIA_EVENTS, 1) => media_events = read_section(&mut section)?,
@@ -365,6 +368,8 @@ fn write_section(
     output.write_all(&id.to_le_bytes())?;
     let version = if id == EGL_FIXED {
         EGL_FIXED_VERSION
+    } else if id == NATIVE_D3DM {
+        NATIVE_D3DM_VERSION
     } else if id == EGL_PROGRAMMABLE {
         EGL_PROGRAMMABLE_VERSION
     } else if id == DEVICE {

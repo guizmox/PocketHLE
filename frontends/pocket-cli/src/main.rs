@@ -710,7 +710,13 @@ fn cmd_run(
     if gizmondo {
         emu.set_gizmondo_platform_identity();
     }
-    emu.set_nv_combiner_allowed(gizmondo || (!adreno200 && emu.experimental_nv_companion()));
+    emu.set_gles_driver(if gizmondo {
+        pocket_core::GlesDriver::Gizmondo
+    } else if adreno200 {
+        pocket_core::GlesDriver::Generic
+    } else {
+        emu.generic_gles_driver()
+    });
     emu.set_gizmondo_audio_compatibility(gizmondo);
     if !emu.set_memory_division(
         gizmondo.then(pocket_core::kernel::memory_division::MemoryDivision::gizmondo_sdk_default),
