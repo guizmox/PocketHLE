@@ -666,9 +666,9 @@ Only the 5500 exposes the OES buffer procedures via `eglGetProcAddress`.
   Driver 3700 routes `eglSwapIntervalNV(display, interval)` to the standard
   EGL call. The advertised interval range is fixed at one.
 - **5500** reports GLES-CM 1.0 and EGL 1.2, matching the combined and split
-  SC15 drivers. It advertises S3TC for DXT1/3/5. Both `EGL_NV_system_time`
-  procedures use the guest performance clock at 1 MHz. PocketHLE preserves
-  the full 64-bit counter across the 32-bit rollover.
+  SC15 drivers. It advertises S3TC for DXT1/3/5. Both WinCE drivers
+  report 1 MHz for `EGL_NV_system_time` but return `GetTickCount` in
+  milliseconds. PocketHLE preserves this mismatch and the 32-bit wrap.
 
 These version strings identify the drivers. PocketHLE advertises only the
 implemented subset of their extensions.
@@ -691,6 +691,13 @@ evaluates the same decoded operations.
 | AR10 (GoForce 4500 driver 3700) | Up to four stages, four coordinates, four constants and two temporaries. RGB arrays, signed quarter units up to ±1.75 and output saturation. |
 | AR11 (GoForce 5500 only) | Up to twelve stages, six coordinates, signed quarter-unit literals, additional registers |
 | Five or six coordinates | Attributes 8/9 require ten attributes, ten varying vectors and seven fragment texture units |
+
+Both drivers truncate uploaded constants to a signed magnitude with eight
+fractional bits. PocketHLE models register writes on the same grid, rounding
+to the nearest 1/256 (ties away from zero) after the operation and explicit
+saturation. Products are compared before rounding. Unclamped AR11 values
+can exceed 2. This is a shared software and GPU approximation. The 5500
+manual specifies a 40-bit color pipeline but does not define rounding.
 
 AR10 selector `0x73` is interpreted as a comparison of two products
 (`a*b <= c*d`). The equality case still needs a hardware reference.

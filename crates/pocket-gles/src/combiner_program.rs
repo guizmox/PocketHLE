@@ -261,6 +261,15 @@ struct InputTerm {
     bias: f32,
 }
 
+// AR10 and SC15 pack constants with eight fractional bits. Use the same
+// spacing for register writes, rounding once after both products. Only
+// explicit saturation narrows the range (AR11 literals reach ±3.75).
+const COLOR_SCALE: f32 = 256.;
+
+fn store_color(value: f32) -> f32 {
+    (value * COLOR_SCALE).round() / COLOR_SCALE
+}
+
 #[derive(Debug)]
 struct Calculation {
     register: usize,
@@ -737,8 +746,10 @@ impl BasicProgram {
     pub(crate) fn fragment_function(&self) -> String {
         use std::fmt::Write as _;
 
-        let mut glsl = String::from(
-            "uniform vec4 nvConstants[4];\nvec4 nvCombiner(vec4 primary) {\n\
+        let mut glsl = format!(
+            "uniform vec4 nvConstants[4];\n\
+             float nvStore(float x) {{ float m=abs(x)*{COLOR_SCALE:.1}; return sign(x)*(floor(m)+step(0.5,fract(m)))/{COLOR_SCALE:.1}; }}\n\
+             vec4 nvCombiner(vec4 primary) {{\n\
              vec4 r0=vec4(0.0),r1=r0,r2=r0,r3=r0,texel=r0;\n",
         );
         for stage in &self.stages {
@@ -832,8 +843,9 @@ impl BasicProgram {
                     [true, false] => format!("clamp({result},-1.0,1.0)"),
                     [_, true] => format!("clamp({result},0.0,1.0)"),
                 };
+                let result = format!("nvStore({result})");
                 if let Some(destination) = calc.compare_register {
-                    writeln!(glsl, "r{destination}.{channel}=left{index}<right{index}?clamp(right{index},0.0,1.0):0.0;").unwrap();
+                    writeln!(glsl, "r{destination}.{channel}=left{index}<right{index}?nvStore(clamp(right{index},0.0,1.0)):0.0;").unwrap();
                 }
                 if calc.register == usize::from(TEXTURE_ALPHA_DESTINATION) {
                     writeln!(glsl, "texel.a={result};").unwrap();
@@ -969,16 +981,16 @@ impl BasicProgram {
                     CalculationMode::Maximum => left.max(right),
                     CalculationMode::KillEqual | CalculationMode::KillNotEqual => unreachable!(),
                 };
-                let result = match calc.clamp {
+                let result = store_color(match calc.clamp {
                     [false, false] => result,
                     [true, false] => result.clamp(-1., 1.),
                     [_, true] => result.clamp(0., 1.),
-                };
+                });
                 if let Some(index) = calc.compare_register {
                     // The secondary alpha write selects the positive
                     // contribution when the right product wins.
                     registers[index][channel] = if left < right {
-                        right.clamp(0., 1.)
+                        store_color(right.clamp(0., 1.))
                     } else {
                         0.
                     };
@@ -1129,7 +1141,8 @@ impl ProgramObjects {
             return false;
         };
         *constant = value.map(|v| {
-            let magnitude = (v.unsigned_abs() >> 8).min(511) as f32 / 256.0;
+            // Unlike arithmetic results, uploaded 16.16 constants truncate.
+            let magnitude = (v.unsigned_abs() >> 8).min(511) as f32 / COLOR_SCALE;
             if v < 0 {
                 -magnitude
             } else {
@@ -1314,7 +1327,7 @@ mod tests {
                 [0.1, 0.2, 0.3, 0.9],
                 |_| unreachable!()
             ),
-            [0.1, 0.2, 0.3, 0.5],
+            [26. / 256., 51. / 256., 77. / 256., 0.5],
         );
 
         let program = Program {
@@ -1539,6 +1552,66 @@ mod tests {
             stages,
         }
         .compile_basic()
+    }
+
+    #[test]
+    fn register_precision_rounds_once_without_clipping_overbright_values() {
+        for byte in 0..=255 {
+            let input = byte as f32 / 255.;
+            assert_eq!((store_color(input) * 255.).round() as u8, byte);
+        }
+        let half = 1. / 512.;
+        for sign in [-1., 1.] {
+            assert_eq!(store_color(sign * half), sign / 256.);
+            assert_eq!(store_color(sign * half.next_down()), 0.);
+            assert_eq!(store_color(sign * 3.75), sign * 3.75);
+        }
+        // Each product is half a step. Rounding them separately doubles the sum.
+        for architecture in [Architecture::Ar10, Architecture::Ar11] {
+            let first = Stage {
+                color_output: 0x8070,
+                ..constant_stage()
+            };
+            let second = Stage {
+                color_inputs: 0x0041_4243,
+                ..first
+            };
+            let program = Program {
+                architecture,
+                flags: 0,
+                stages: vec![first, second],
+            }
+            .compile_basic()
+            .unwrap();
+            let step = 1. / 256.;
+            let constants = [
+                [step, -step, step, 0.],
+                [0.5; 4],
+                [step, -step, 0., 0.],
+                [0.5; 4],
+            ];
+            // Red/green accumulate two halves. Blue tests writeback between stages.
+            let color = program.evaluate_sampled([0.; 4], constants, [0.; 4], |_| unreachable!());
+            assert_eq!(color, [step, -step, step, 0.]);
+        }
+    }
+
+    #[test]
+    fn ar10_compares_products_before_rounding_the_destination() {
+        let compare = Stage {
+            color_output: 0x8073,
+            ..constant_stage()
+        };
+        let program = ar10(vec![compare]).unwrap();
+        let step = 1. / 256.;
+        let constants = [
+            [step, -step, step, 0.],
+            [0.25; 4],
+            [0., 0., step, 0.],
+            [0.25; 4],
+        ];
+        let color = program.evaluate_sampled([0.; 4], constants, [0.; 4], |_| unreachable!());
+        assert_eq!(color, [0., 1., 1., 0.]);
     }
 
     #[test]

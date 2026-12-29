@@ -3448,24 +3448,21 @@ fn egl_copy_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     Ok(DispatchOutcome::ReturnedR0(EGL_TRUE))
 }
 
-// Both SC15 timer implementations report 1 MHz.
-// Use the same monotonic time base as WinCE QueryPerformanceCounter.
 fn has_system_time() -> bool {
     driver() == GlesDriver::GoForce5500
 }
 
-fn timer_result(ticks: u64) -> DispatchOutcome {
-    DispatchOutcome::ReturnedR0R1(ticks as u32, (ticks >> 32) as u32)
-}
-
+// Both WinCE SC15 drivers report 1 MHz but return GetTickCount (COREDLL
+// ordinal 535) unchanged, zero-extended in R0:R1. Preserve the 32-bit wrap.
 fn egl_system_time(_: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(timer_result(
-        pocket_kernel::guest_clock::performance_micros(),
+    Ok(DispatchOutcome::ReturnedR0R1(
+        pocket_kernel::guest_clock::tick_ms(),
+        0,
     ))
 }
 
 fn egl_system_time_frequency(_: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    Ok(timer_result(1_000_000))
+    Ok(DispatchOutcome::ReturnedR0R1(1_000_000, 0))
 }
 
 const TIMER_PROCS: [(&str, crate::Handler); 2] = [
@@ -4616,7 +4613,7 @@ mod tests {
     }
 
     #[test]
-    fn nv_timer_uses_the_guest_clock_and_returns_both_arm_words() {
+    fn sc15_timer_returns_zero_extended_guest_ticks_despite_advertised_frequency() {
         let _g = guard();
         reset_for_test(8, 8);
         let mut cpu = fresh_cpu();
@@ -4627,27 +4624,22 @@ mod tests {
             kernel: &mut kernel,
             thunk: &t,
         };
-        let read = |result| match result {
-            DispatchOutcome::ReturnedR0R1(lo, hi) => (u64::from(hi) << 32) | u64::from(lo),
-            _ => panic!("expected a 64-bit ARM result"),
-        };
-        assert_eq!(
-            read(timer_result(0x1234_5678_89ab_cdef)),
-            0x1234_5678_89ab_cdef
-        );
         set_driver(GlesDriver::GoForce5500);
-        let before = pocket_kernel::guest_clock::performance_micros();
-        let first = read(egl_system_time(&mut ctx).unwrap());
         assert_eq!(
-            read(egl_system_time_frequency(&mut ctx).unwrap()),
-            1_000_000
+            egl_system_time_frequency(&mut ctx).unwrap(),
+            DispatchOutcome::ReturnedR0R1(1_000_000, 0)
         );
-        let second = read(egl_system_time(&mut ctx).unwrap());
-        assert!(
-            before <= first
-                && first <= second
-                && second <= pocket_kernel::guest_clock::performance_micros()
-        );
+        // A nonzero resume offset distinguishes milliseconds from microseconds
+        // even on the first timer call, without sleeping or changing host time.
+        let epoch = std::time::Instant::now() - std::time::Duration::from_secs(2);
+        pocket_kernel::guest_clock::GuestClockSnapshot::capture().run_at(epoch, || {
+            let before = pocket_kernel::guest_clock::tick_ms();
+            let DispatchOutcome::ReturnedR0R1(ticks, 0) = egl_system_time(&mut ctx).unwrap() else {
+                panic!("expected zero-extended WinCE ticks");
+            };
+            let after = pocket_kernel::guest_clock::tick_ms();
+            assert!(ticks.wrapping_sub(before) <= after.wrapping_sub(before));
+        });
         reset_for_session();
     }
 
