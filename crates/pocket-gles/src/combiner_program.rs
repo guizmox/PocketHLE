@@ -183,6 +183,15 @@ pub struct Program {
     pub stages: Vec<Stage>,
 }
 
+impl Architecture {
+    fn max_stages(self) -> usize {
+        match self {
+            Self::Ar10 => 4,
+            Self::Ar11 => 12,
+        }
+    }
+}
+
 impl Program {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let header = bytes.get(..5).ok_or(DecodeError::Truncated)?;
@@ -192,13 +201,7 @@ impl Program {
             _ => return Err(DecodeError::UnknownArchitecture),
         };
         let count = usize::from(header[4] & 0x3f);
-        // The loader caps both formats at twelve records. AR10's
-        // architecture validator further limits its programs to four.
-        let limit = match architecture {
-            Architecture::Ar10 => 4,
-            Architecture::Ar11 => 12,
-        };
-        if count == 0 || count > limit {
+        if !(1..=architecture.max_stages()).contains(&count) {
             return Err(DecodeError::InvalidStageCount);
         }
 
@@ -459,7 +462,10 @@ impl Program {
             Architecture::Ar10 => 2,
             Architecture::Ar11 => 4,
         };
-        if output_register >= registers {
+        // Snapshots restore decoded stages directly, bypassing the binary reader.
+        if output_register >= registers
+            || !(1..=self.architecture.max_stages()).contains(&self.stages.len())
+        {
             return Err(UnsupportedOperation);
         }
         let mut stages = Vec::with_capacity(self.stages.len());
@@ -519,7 +525,7 @@ impl Program {
                 for output in outputs {
                     let texture_alpha = alpha && output.destination == TEXTURE_ALPHA_DESTINATION;
                     if (!ar11 && output.modifiers != [false; 2])
-                        || (output.destination >= 4 && !texture_alpha)
+                        || (usize::from(output.destination) >= registers && !texture_alpha)
                     {
                         return Err(UnsupportedOperation);
                     }
@@ -1013,6 +1019,9 @@ impl ProgramObjects {
     }
 
     pub fn delete(&mut self, name: u32) {
+        if name == 0 {
+            return;
+        }
         self.programs.remove(&name);
         if self.bound == name {
             self.bound = 0;
@@ -1027,6 +1036,11 @@ impl ProgramObjects {
         self.bound = name;
         self.retained = self.programs.get(&name).cloned().flatten();
         true
+    }
+
+    /// The capability can be enabled before a program has been uploaded.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -1441,6 +1455,34 @@ mod tests {
             [0.0, 1.0 / 256.0, -1.0 / 256.0, 511.0 / 256.0],
         );
         assert!(!objects.set_constant(4, [0; 4]));
+    }
+
+    #[test]
+    fn ar10_modulation_and_decoded_stage_limits() {
+        let bytes =
+            b"AR10\x01\x70\x06\0\0\x83\xc3\xcc\x70\x80\0\0\0\0\xa4\xe4\0\x88\x08\x5c\x5b\x29";
+        let mut program = Program::decode(bytes).unwrap();
+        let mut textures = [[0.; 4]; 5];
+        textures[0] = [0.5, 0.25, 1., 1.];
+        let inputs = Inputs {
+            textures,
+            primary: [0.25, 0.5, 0.75, 1.],
+            constants: [[0.; 4]; 4],
+        };
+        let compiled = program.compile_basic().unwrap();
+        assert_eq!(compiled.evaluate(&inputs), [0.125, 0.125, 0.75, 1.]);
+        let mut objects = ProgramObjects::default();
+        objects.load_bound(compiled, 4).unwrap();
+        objects.set_enabled(true);
+        objects.delete(0);
+        assert!(objects.active().is_some());
+        let stage = program.stages[0];
+        program.stages[0].color_output |= 2 << 13;
+        assert!(program.compile_basic().is_err());
+        for count in [0, 4, 5] {
+            program.stages = vec![stage; count];
+            assert_eq!(program.compile_basic().is_ok(), count == 4);
+        }
     }
 
     #[test]

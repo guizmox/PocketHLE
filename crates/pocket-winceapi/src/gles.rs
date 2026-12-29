@@ -15,6 +15,7 @@ mod es11;
 #[cfg(test)]
 mod lifecycle_tests;
 mod nv_combiner;
+pub(crate) use nv_combiner::is_entry_point as is_combiner_proc;
 
 pub(crate) use egl_context::{enter_gl_thread, enter_thread, needs_thread_switch};
 use egl_context::{EglContext, EglThread};
@@ -1322,7 +1323,12 @@ fn gl_color_pointer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
         ctx.arg_u32(2)?,
         ctx.arg_u32(3)?,
     );
-    with_ctx(|c| c.set_color_pointer(size, ty, stride, ptr));
+    // The SC-10 companion driver accepts RGB without the later Gizmondo
+    // driver's texture, clear or LOD behaviour.
+    let sc10 = size == 3 && !goforce_5500_enabled() && nv_combiner::enabled();
+    with_ctx(|c| {
+        c.set_color_pointer_with_rgb(size, ty, stride, ptr, sc10 || c.gizmondo_goforce_20051013)
+    });
     Ok(VOID)
 }
 
@@ -3460,7 +3466,10 @@ pub(crate) fn egl_get_proc_address_for(
     }
     let mut bytes = Vec::new();
     for index in 0..256u32 {
-        let byte = ctx.cpu.read_u8(pointer + index)?;
+        let Some(addr) = pointer.checked_add(index) else {
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        };
+        let byte = ctx.cpu.read_u8(addr)?;
         if byte == 0 {
             break;
         }
@@ -4358,7 +4367,7 @@ mod tests {
         }
     }
 
-    fn thunk() -> Thunk {
+    pub(super) fn thunk() -> Thunk {
         Thunk {
             thunk_va: 0x7000_0000,
             iat_va: 0x4000_0000,

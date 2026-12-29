@@ -72,7 +72,10 @@ impl NativeLaunch<'_> {
             pocket_core::winceapi::gles2::capture_textures_on_start();
         }
         emu.set_goforce_5500_profile(goforce);
-        emu.set_nv_combiner_allowed(self.gizmondo || goforce);
+        let companion = !programmable
+            && self.driver() == Some(GpuCompatibilityProfile::Generic)
+            && emu.experimental_nv_companion();
+        emu.set_nv_combiner_allowed(self.gizmondo || goforce || companion);
         emu.set_intel2700g_profile(intel);
         emu.set_gles_internal_resolution(self.internal_resolution());
     }

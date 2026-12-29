@@ -3,17 +3,32 @@
 use super::{with_ctx, VOID};
 use crate::{CallCtx, DispatchOutcome, KernelError, WinCeDispatcher};
 use pocket_gles::{
-    combiner_program::Program, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE,
+    combiner_program::{Architecture, Program},
+    GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE,
 };
 
 pub(super) const TARGET: u32 = 0x890a;
+const BINARY_FORMAT: u32 = 0x890b;
+const AR10: u32 = u32::from_le_bytes(*b"AR10");
+const AR11: u32 = u32::from_le_bytes(*b"AR11");
+
+fn formats() -> &'static [u32] {
+    if super::goforce_5500_enabled() {
+        &[AR10, AR11]
+    } else {
+        &[AR10]
+    }
+}
+
+fn valid_range(ptr: u32, len: u32) -> bool {
+    ptr != 0 && ptr.checked_add(len.saturating_sub(1)).is_some()
+}
 
 pub(super) fn enabled() -> bool {
     with_ctx(|c| {
         c.nv_combiner_allowed
-            && ((c.nv_combiner_client && (!c.gpu_active() || c.gpu_supports_combiner()))
-                || (!c.gpu_requested()
-                    && std::env::var_os("POCKETHLE_EXPERIMENTAL_NV_COMBINER").is_some()))
+            && c.nv_combiner_client
+            && (!c.gpu_active() || c.gpu_supports_combiner())
     })
 }
 
@@ -32,15 +47,19 @@ fn generate(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     let count = ctx.arg_u32(0)?;
     let out = ctx.arg_u32(1)?;
-    if count > 4096 || out == 0 {
+    if count > 4096 || !valid_range(out, count * 4) {
         return Ok(error(GL_INVALID_VALUE));
     }
+    if count == 0 {
+        return Ok(VOID);
+    }
+    // Validate the entire array before modifying the shared namespace.
+    ctx.cpu.prepare_guest_write(out, count * 4)?;
     for index in 0..count {
         let Some(name) = with_ctx(|c| c.combiner_programs.generate()) else {
             return Ok(error(pocket_gles::GL_OUT_OF_MEMORY));
         };
-        ctx.cpu
-            .write_mem(out.wrapping_add(index * 4), &name.to_le_bytes())?;
+        ctx.cpu.write_mem(out + index * 4, &name.to_le_bytes())?;
     }
     Ok(VOID)
 }
@@ -51,13 +70,20 @@ fn delete(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     let count = ctx.arg_u32(0)?;
     let pointer = ctx.arg_u32(1)?;
-    if count > 4096 || pointer == 0 {
+    if count > 4096 || !valid_range(pointer, count * 4) {
         return Ok(error(GL_INVALID_VALUE));
     }
-    for index in 0..count {
-        let name = ctx.cpu.read_u32_le(pointer.wrapping_add(index * 4))?;
-        with_ctx(|c| c.combiner_programs.delete(name));
+    if count == 0 {
+        return Ok(VOID);
     }
+    ctx.cpu
+        .check_guest_access(pointer, count * 4, pocket_cpu::Prot::READ)?;
+    let names = ctx.cpu.read_mem(pointer, count * 4)?;
+    with_ctx(|c| {
+        for name in names.as_chunks::<4>().0 {
+            c.combiner_programs.delete(u32::from_le_bytes(*name));
+        }
+    });
     Ok(VOID)
 }
 
@@ -79,19 +105,24 @@ fn load(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if !enabled() {
         return Ok(error(GL_INVALID_OPERATION));
     }
-    if ctx.arg_u32(0)? != TARGET || ctx.arg_u32(1)? != 0x890b {
+    if ctx.arg_u32(0)? != TARGET || ctx.arg_u32(1)? != BINARY_FORMAT {
         return Ok(error(GL_INVALID_ENUM));
     }
     let length = ctx.arg_u32(2)?;
     let pointer = ctx.arg_u32(3)?;
-    if !(5..=4096).contains(&length) || pointer == 0 {
+    if !(5..=4096).contains(&length) || !valid_range(pointer, length) {
         return Ok(error(GL_INVALID_VALUE));
     }
+    ctx.cpu
+        .check_guest_access(pointer, length, pocket_cpu::Prot::READ)?;
     let bytes = ctx.cpu.read_mem(pointer, length)?;
     let decoded = match Program::decode(&bytes) {
         Ok(program) => program,
         Err(_) => return Ok(error(GL_INVALID_OPERATION)),
     };
+    if decoded.architecture == Architecture::Ar11 && !super::goforce_5500_enabled() {
+        return Ok(error(GL_INVALID_OPERATION));
+    }
     let program = match decoded.compile_basic() {
         Ok(program) => program,
         Err(_) => return Ok(error(GL_INVALID_OPERATION)),
@@ -118,15 +149,21 @@ fn query(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         return Ok(error(GL_INVALID_ENUM));
     }
     let pointer = ctx.arg_u32(2)?;
+    let supported = formats();
     let values: &[u32] = match ctx.arg_u32(1)? {
-        0x890c => &[2],
-        0x890d => &[u32::from_le_bytes(*b"AR10"), u32::from_le_bytes(*b"AR11")],
+        0x890c => &[supported.len() as u32],
+        0x890d => supported,
         0x88b5 => &[4],
         _ => return Ok(error(GL_INVALID_ENUM)),
     };
+    let bytes = values.len() as u32 * 4;
+    if !valid_range(pointer, bytes) {
+        return Ok(error(GL_INVALID_VALUE));
+    }
+    ctx.cpu.prepare_guest_write(pointer, bytes)?;
     for (index, value) in values.iter().enumerate() {
         ctx.cpu
-            .write_mem(pointer.wrapping_add(index as u32 * 4), &value.to_le_bytes())?;
+            .write_mem(pointer + index as u32 * 4, &value.to_le_bytes())?;
     }
     Ok(VOID)
 }
@@ -172,7 +209,7 @@ const ENTRY_POINTS: &[(&str, crate::Handler)] = &[
     ("glProgramEnvParameter4fNV", parameter_f),
 ];
 
-pub(super) fn is_entry_point(name: &str) -> bool {
+pub(crate) fn is_entry_point(name: &str) -> bool {
     ENTRY_POINTS.iter().any(|(entry, _)| *entry == name)
 }
 
@@ -223,5 +260,225 @@ mod tests {
             "software fallback also needs the detected extension"
         );
         crate::gles::reset_for_session();
+    }
+    use crate::{
+        gles::{
+            self,
+            tests::{call, fresh_cpu, SCRATCH},
+        },
+        gx::tests::fresh_kernel,
+    };
+    use pocket_cpu::Cpu;
+
+    fn setup() {
+        gles::reset_for_session();
+        gles::set_gizmondo_goforce_driver(true);
+        gles::set_nv_combiner_client(true);
+    }
+
+    #[test]
+    fn sc10_reports_only_ar10_without_overwriting_the_next_word() {
+        setup();
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        let sentinel = 0x1234_5678u32;
+        for (sc15, count) in [(false, 1), (true, 2)] {
+            gles::set_gizmondo_goforce_driver(!sc15);
+            gles::set_goforce_5500_profile(sc15);
+            for (pname, expected) in [(0x890c, count), (0x88b5, 4)] {
+                call(&mut cpu, &mut kernel, query, &[TARGET, pname, SCRATCH]);
+                assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), expected);
+            }
+            cpu.write_mem(SCRATCH + 4, &sentinel.to_le_bytes()).unwrap();
+            call(&mut cpu, &mut kernel, query, &[TARGET, 0x890d, SCRATCH]);
+            assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), AR10);
+            assert_eq!(
+                cpu.read_u32_le(SCRATCH + 4).unwrap(),
+                if sc15 { AR11 } else { sentinel }
+            );
+            assert_eq!(with_ctx(|c| c.take_error()), 0);
+        }
+        gles::reset_for_session();
+    }
+
+    #[test]
+    fn companion_rgb_arrays_do_not_relax_generic_or_sc15_validation() {
+        setup();
+        gles::set_gizmondo_goforce_driver(false);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        for (allowed, sc15, expected) in [
+            (false, false, GL_INVALID_VALUE),
+            (true, false, 0),
+            (true, true, GL_INVALID_VALUE),
+        ] {
+            gles::set_nv_combiner_allowed(allowed);
+            gles::set_goforce_5500_profile(sc15);
+            call(
+                &mut cpu,
+                &mut kernel,
+                gles::gl_color_pointer,
+                &[3, pocket_gles::GL_FLOAT, 20, SCRATCH],
+            );
+            assert_eq!(with_ctx(|c| c.take_error()), expected);
+        }
+        gles::reset_for_session();
+    }
+
+    #[test]
+    fn enable_state_is_independent_of_binding_and_upload() {
+        setup();
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        for (handler, value) in [
+            (gles::gl_enable as crate::Handler, 1),
+            (gles::gl_disable, 0),
+        ] {
+            call(&mut cpu, &mut kernel, handler, &[TARGET]);
+            assert_eq!(
+                call(&mut cpu, &mut kernel, gles::es11::is_enabled, &[TARGET]),
+                value
+            );
+            call(
+                &mut cpu,
+                &mut kernel,
+                gles::gl_get_integerv,
+                &[TARGET, SCRATCH],
+            );
+            assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), value);
+            assert_eq!(with_ctx(|c| c.take_error()), 0);
+        }
+        gles::reset_for_session();
+    }
+
+    #[test]
+    fn upload_and_failed_replacement_preserve_the_program_and_constants() {
+        setup();
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        call(&mut cpu, &mut kernel, generate, &[1, SCRATCH]);
+        let name = cpu.read_u32_le(SCRATCH).unwrap();
+        assert_ne!(name, 0);
+        call(&mut cpu, &mut kernel, bind, &[TARGET, name]);
+        set_enabled(true);
+        // T0 * primary, using the first coordinate set.
+        let mut program =
+            *b"AR10\x01\x70\x06\0\0\x83\xc3\xcc\x70\x80\0\0\0\0\xa4\xe4\0\x88\x08\x5c\x5b\x29";
+        let upload = [TARGET, BINARY_FORMAT, program.len() as u32, SCRATCH + 4];
+        cpu.write_mem(SCRATCH + 4, &program).unwrap();
+        call(&mut cpu, &mut kernel, load, &upload);
+        assert_eq!(with_ctx(|c| c.take_error()), 0);
+        let id = with_ctx(|c| c.combiner_programs.active().unwrap() as *const _);
+        for version in [b'1', b'9'] {
+            program[3] = version;
+            cpu.write_mem(SCRATCH + 4, &program).unwrap();
+            call(&mut cpu, &mut kernel, load, &upload);
+            assert_eq!(with_ctx(|c| c.take_error()), GL_INVALID_OPERATION);
+            assert_eq!(
+                with_ctx(|c| c.combiner_programs.active().unwrap() as *const _),
+                id
+            );
+        }
+        let rgba = [0.25f32, -0.5, 1., 0.75];
+        call(
+            &mut cpu,
+            &mut kernel,
+            parameter_f,
+            &[
+                TARGET,
+                0,
+                rgba[0].to_bits(),
+                rgba[1].to_bits(),
+                rgba[2].to_bits(),
+                rgba[3].to_bits(),
+            ],
+        );
+        call(
+            &mut cpu,
+            &mut kernel,
+            parameter_x,
+            &[TARGET, 1, 16384, (-32768i32) as u32, 65536, 49152],
+        );
+        let constants = with_ctx(|c| c.combiner_programs.constants());
+        assert_eq!(&constants[..2], &[rgba, rgba]);
+        call(&mut cpu, &mut kernel, delete, &[1, SCRATCH]);
+        assert!(with_ctx(|c| c.combiner_programs.active().is_none()));
+        call(&mut cpu, &mut kernel, bind, &[TARGET, name]);
+        assert_eq!(with_ctx(|c| c.take_error()), GL_INVALID_OPERATION);
+        gles::reset_for_session();
+    }
+
+    #[test]
+    fn nv_name_arrays_crossing_unmapped_memory_are_atomic() {
+        gles::reset_for_session();
+        gles::set_nv_combiner_client(true);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        let end = SCRATCH + 0x3ffc;
+        let t = gles::tests::thunk();
+        use pocket_cpu::regs::ArmReg;
+        for (handler, deleting) in [(generate as crate::Handler, false), (delete, true)] {
+            if deleting {
+                assert_eq!(with_ctx(|c| c.combiner_programs.generate()), Some(1));
+                cpu.write_mem(end, &1u32.to_le_bytes()).unwrap();
+            }
+            cpu.write_reg(ArmReg::R0, 2).unwrap();
+            cpu.write_reg(ArmReg::R1, end).unwrap();
+            assert!(handler(&mut CallCtx {
+                cpu: &mut cpu,
+                kernel: &mut kernel,
+                thunk: &t
+            })
+            .is_err());
+        }
+        assert!(with_ctx(|c| c.combiner_programs.bind(1)));
+        gles::reset_for_session();
+    }
+
+    #[test]
+    fn invalid_ranges_do_not_allocate_or_delete_names() {
+        setup();
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        for address in [0, u32::MAX - 3] {
+            call(&mut cpu, &mut kernel, generate, &[2, address]);
+            assert_eq!(with_ctx(|c| c.take_error()), GL_INVALID_VALUE);
+        }
+        call(&mut cpu, &mut kernel, generate, &[1, SCRATCH]);
+        assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), 1);
+        call(&mut cpu, &mut kernel, delete, &[2, u32::MAX - 3]);
+        assert_eq!(with_ctx(|c| c.take_error()), GL_INVALID_VALUE);
+        assert!(with_ctx(|c| c.combiner_programs.bind(1)));
+        gles::reset_for_session();
+    }
+    #[test]
+    fn all_seven_egl_procedures_require_the_same_gate_as_extensions() {
+        setup();
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        for (i, &(name, _)) in ENTRY_POINTS.iter().enumerate() {
+            let address = 0x7000_0000 + i as u32 * 4;
+            kernel
+                .dynamic_exports
+                .entry(pocket_kernel::GLES_CM_MODULE_HANDLE)
+                .or_default()
+                .insert(name.into(), address);
+            cpu.write_mem(SCRATCH, format!("{name}\0").as_bytes())
+                .unwrap();
+            for (client, allowed) in [(true, false), (false, true), (true, true)] {
+                gles::set_nv_combiner_client(client);
+                gles::set_nv_combiner_allowed(allowed);
+                assert_eq!(
+                    call(
+                        &mut cpu,
+                        &mut kernel,
+                        gles::egl_get_proc_address,
+                        &[SCRATCH]
+                    ),
+                    if client && allowed { address } else { 0 }
+                );
+            }
+        }
+        gles::reset_for_session();
     }
 }

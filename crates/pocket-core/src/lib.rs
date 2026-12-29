@@ -214,6 +214,17 @@ impl Emulator {
         pocket_winceapi::gles::set_goforce_5500_profile(enabled);
     }
 
+    /// Allow a generic GLES1 session to use a companion NVIDIA driver’s
+    /// combiner subset without loading native code or changing GPU identity.
+    pub fn experimental_nv_companion(&self) -> bool {
+        std::env::var_os("POCKETHLE_EXPERIMENTAL_NV_COMBINER").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+            && self
+                .process()
+                .and_then(|process| process.state.gles_local_ordinals.get("libgles_cm.dll"))
+                .is_some_and(|table| table.values().any(|name| name == "eglSwapIntervalNV"))
+    }
+
     /// Session gate for detected NVIDIA AR10/AR11 combiner clients.
     pub fn set_nv_combiner_allowed(&mut self, allowed: bool) {
         pocket_winceapi::gles::set_nv_combiner_allowed(allowed);

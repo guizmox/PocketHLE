@@ -37,7 +37,11 @@ fn emit(
 pub(super) fn query(ctx: &mut CallCtx<'_>, kind: Output) -> Result<DispatchOutcome, KernelError> {
     let pname = ctx.arg_u32(0)?;
     let out = ctx.arg_u32(1)?;
-    let value = if matches!(
+    let value = if pname == nv_combiner::TARGET && nv_combiner::enabled() {
+        Some(StateValue::Number(vec![f64::from(with_ctx(|c| {
+            c.combiner_programs.is_enabled()
+        }))]))
+    } else if matches!(
         pname,
         pocket_gles::GL_PACK_ALIGNMENT | pocket_gles::GL_UNPACK_ALIGNMENT
     ) {
@@ -105,9 +109,12 @@ pub(super) fn get_buffer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 }
 pub(super) fn is_enabled(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let cap = ctx.arg_u32(0)?;
-    Ok(DispatchOutcome::ReturnedR0(
-        with_ctx(|c| c.is_enabled(cap)).unwrap_or(false) as u32,
-    ))
+    let enabled = if cap == nv_combiner::TARGET && nv_combiner::enabled() {
+        with_ctx(|c| c.combiner_programs.is_enabled())
+    } else {
+        with_ctx(|c| c.is_enabled(cap)).unwrap_or(false)
+    };
+    Ok(DispatchOutcome::ReturnedR0(u32::from(enabled)))
 }
 pub(super) fn is_texture(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let n = ctx.arg_u32(0)?;

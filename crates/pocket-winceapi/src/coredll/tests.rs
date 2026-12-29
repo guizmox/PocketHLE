@@ -17662,3 +17662,31 @@ fn rejected_module_publication_preserves_both_registry_and_free_slot() {
     assert_eq!(kernel.module_slots().candidate(), Some(next));
     assert_eq!(kernel.loaded_modules().len(), 1);
 }
+
+#[test]
+fn egl_only_procedure_is_not_a_dll_export() {
+    let mut kernel = fresh_kernel();
+    let mut cpu = StubCpu::new();
+    let thunk = dummy_thunk();
+    let module = pocket_kernel::GLES_CM_MODULE_HANDLE;
+    let name = "glBindProgramNV";
+    kernel
+        .dynamic_exports
+        .insert(module, [(name.to_string(), 0x70001000)].into());
+    let ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    assert_eq!(
+        super::module_loader::resolve_dynamic_export(&ctx, module, name),
+        0
+    );
+    ctx.kernel
+        .gles_local_ordinals
+        .insert("libgles_cm.dll".into(), [(1, name.to_string())].into());
+    assert_eq!(
+        super::module_loader::resolve_dynamic_export(&ctx, module, name),
+        0x70001000
+    );
+}

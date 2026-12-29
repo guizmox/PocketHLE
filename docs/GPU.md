@@ -647,13 +647,24 @@ and restore native state after replay.
 
 ### NV combiner execution
 
-The CPU decodes AR10/AR11 at load time. Native rendering caches host shaders.
-Software evaluates supported operations directly. Reject unsupported programs.
+Detected `GL_NV_combiner_program` clients use the GoForce subset on Gizmondo
+or the GoForce 5500 profile. For a generic GLES1 session, opt in with
+`POCKETHLE_EXPERIMENTAL_NV_COMBINER=1` before launch. This also requires
+an imported companion `libGLES_CM.dll` exporting `eglSwapIntervalNV`.
+PocketHLE reads its export table without running the DLL. The seven NV
+procedures are resolved through `eglGetProcAddress`.
+
+Target `0x890A` accepts binary format `0x890B`. After the four-byte magic,
+one byte selects the result register (high two bits) and stage count (low
+six bits). Each stage occupies 21 bytes. Supported operations include paired
+products and sums of products. Unsupported encodings fail at upload without
+replacing the bound program. Native rendering caches shaders and software
+evaluates the same decoded operations.
 
 | Program | Limits |
 | --- | --- |
-| AR10 | Four coordinates and two temporaries |
-| AR11 | Up to six coordinates, signed quarter-unit literals, additional registers |
+| AR10 (SC-10) | Up to four stages, four coordinates, four constants and two temporaries. RGB color arrays are accepted. |
+| AR11 (GoForce 5500 only) | Up to twelve stages, six coordinates, signed quarter-unit literals, additional registers |
 | Five or six coordinates | Attributes 8/9 require ten attributes, ten varying vectors and seven fragment texture units |
 
 Selector banks 0–7 and 8–15 select x and y independently. Reject unsupported

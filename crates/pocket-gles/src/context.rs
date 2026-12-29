@@ -1432,7 +1432,19 @@ impl Context {
 
     /// `glColorPointer`.
     pub fn set_color_pointer(&mut self, size: u32, ty: u32, stride: u32, pointer: u32) {
-        if !(size == 4 || (self.gizmondo_goforce_20051013 && size == 3)) || (stride as i32) < 0 {
+        self.set_color_pointer_with_rgb(size, ty, stride, pointer, self.gizmondo_goforce_20051013);
+    }
+
+    /// GoForce drivers accept RGB arrays. Keep the actual size for stride and alpha expansion.
+    pub fn set_color_pointer_with_rgb(
+        &mut self,
+        size: u32,
+        ty: u32,
+        stride: u32,
+        pointer: u32,
+        allow_rgb: bool,
+    ) {
+        if !(size == 4 || (allow_rgb && size == 3)) || (stride as i32) < 0 {
             self.set_error(GL_INVALID_VALUE);
             return;
         }

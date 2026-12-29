@@ -1626,6 +1626,19 @@ pub(super) fn get_proc_address_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 }
 
 pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str) -> u32 {
+    // EGL procedures have dispatcher thunks even when the companion DLL
+    // does not export the corresponding symbol to WinCE.
+    if module == pocket_kernel::GLES_CM_MODULE_HANDLE
+        && name.ends_with("NV")
+        && crate::gles::is_combiner_proc(name)
+        && !ctx
+            .kernel
+            .gles_local_ordinals
+            .get("libgles_cm.dll")
+            .is_some_and(|table| table.values().any(|entry| entry == name))
+    {
+        return 0;
+    }
     // A graphics handle must never fall back to another module's ordinal.
     if pocket_kernel::GUEST_3D_MODULES
         .iter()

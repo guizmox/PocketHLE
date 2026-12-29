@@ -710,6 +710,7 @@ fn cmd_run(
     if gizmondo {
         emu.set_gizmondo_platform_identity();
     }
+    emu.set_nv_combiner_allowed(gizmondo || (!adreno200 && emu.experimental_nv_companion()));
     emu.set_gizmondo_audio_compatibility(gizmondo);
     if !emu.set_memory_division(
         gizmondo.then(pocket_core::kernel::memory_division::MemoryDivision::gizmondo_sdk_default),
