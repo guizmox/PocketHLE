@@ -249,7 +249,7 @@ enum Source {
     Register(usize),
     Primary(usize),
     Interpolant { unit: usize, component: usize },
-    Constant(usize, bool),
+    Constant(usize),
     Texture(usize),
     Literal(f32),
 }
@@ -275,6 +275,7 @@ struct Calculation {
 enum CalculationMode {
     Sum,
     Maximum,
+    LessEqual,
     KillEqual,
     KillNotEqual,
 }
@@ -322,7 +323,55 @@ pub struct BasicProgram {
     reads_framebuffer: bool,
     framebuffer_reads: u8,
     output_register: usize,
-    requires_sc15: bool,
+}
+
+// AR10 interpolator selectors 16..19 are valid in the driver but are not
+// UV arrays. A draw must not depend on an unresolved sample. Trace the
+// output backwards at upload time, including tex.a forwarding within a
+// stage and the simultaneous reads of the previous register bank.
+fn prune_unused_samples(
+    stages: &mut [CompiledStage],
+    output: usize,
+    unresolved: u16,
+) -> Result<(), UnsupportedOperation> {
+    let mut live = [0u8; 4];
+    live[output] = 0xf;
+    let mut texel = 0u8;
+    for (index, stage) in stages.iter_mut().enumerate().rev() {
+        let mut inputs = [0u8; 4];
+        stage.calculations.reverse();
+        stage.calculations.retain(|calc| {
+            let bit = 1 << calc.channel;
+            let mask = if calc.register == usize::from(TEXTURE_ALPHA_DESTINATION) {
+                &mut texel
+            } else {
+                &mut live[calc.register]
+            };
+            if *mask & bit == 0 {
+                return false;
+            }
+            *mask &= !bit;
+            for term in calc.terms {
+                match term.source {
+                    Source::Register(reg) => inputs[reg] |= bit,
+                    Source::Texture(component) => texel |= 1 << component,
+                    _ => {}
+                }
+            }
+            true
+        });
+        stage.calculations.reverse();
+        for (reg, mask) in live.iter_mut().zip(inputs) {
+            *reg |= mask;
+        }
+        if unresolved & (1 << index) != 0 && texel != 0 {
+            return Err(UnsupportedOperation);
+        }
+        if !matches!(stage.fetch, Fetch::Keep) {
+            texel = 0;
+        }
+    }
+    Ok(())
 }
 
 impl Stage {
@@ -338,13 +387,15 @@ impl Stage {
         let t_selector = (coords & 31) as usize;
         let route = if let Some(texture) = unit {
             let coordinate_limit = if ar11 { 8 } else { 4 };
-            if texture >= if ar11 { 5 } else { 4 }
-                || s_unit >= 16
-                || t_selector >= 16
-                || (s_unit & 7) >= coordinate_limit
-                || (t_selector & 7) >= coordinate_limit
-            {
+            let valid = |selector: usize| {
+                (selector < 16 && (selector & 7) < coordinate_limit)
+                    || (!ar11 && (16..=19).contains(&selector))
+            };
+            if texture >= if ar11 { 5 } else { 4 } || !valid(s_unit) || !valid(t_selector) {
                 return Err(UnsupportedOperation);
+            }
+            if s_unit >= 16 || t_selector >= 16 {
+                return Ok(None);
             }
             Some(TextureRoute {
                 texture,
@@ -400,14 +451,12 @@ impl Routing {
         &mut self,
         mut term: InputTerm,
         color_routes: u32,
-        requires_sc15: &mut bool,
     ) -> Result<InputTerm, UnsupportedOperation> {
         let Source::Primary(component) = term.source else {
             return Ok(term);
         };
         // RGB and alpha may read independently routed components
         // of the interpolated color register. Ignore unused lanes.
-        *requires_sc15 |= !matches!(color_routes, 0xfffff | 0xa56d7);
         term.source = match color_routes {
             0xfffff | 0xa56d7 => term.source,
             _ => match (color_routes >> ((3 - component) * 5)) & 31 {
@@ -471,15 +520,18 @@ impl Program {
         let mut stages = Vec::with_capacity(self.stages.len());
         let mut routing = Routing::default();
         let mut available_texel = 0u8;
-        let mut requires_sc15 = false;
-        for stage in &self.stages {
+        let mut unresolved = 0u16;
+        for (index, stage) in self.stages.iter().enumerate() {
             let route = stage.route(ar11)?;
             let color_routes = (stage.texture_routing >> 10) & 0xfffff;
             if !ar11 && !matches!(color_routes, 0xfffff | 0xa56d7) {
                 return Err(UnsupportedOperation);
             }
             let fetch = routing.fetch(stage, route)?;
-            if !matches!(fetch, Fetch::Keep) {
+            if route.is_none() && stage.texture_operation() <= 4 {
+                unresolved |= 1 << index;
+            }
+            if stage.texture_operation() != 7 {
                 available_texel = 0xf;
             }
             let mut calculations = Vec::with_capacity(4);
@@ -507,10 +559,25 @@ impl Program {
                     stage.color_output
                 };
                 let paired = mode == 2;
-                let kill = ar11 && mode == 1 && matches!(word & 0x7f, 0x70 | 0x71);
                 let compare_positive = alpha && word & 0x01ff == 0x0121;
-                let maximum = ar11 && mode == 3 && (word & 0x01ff == 0x0071 || compare_positive);
-                if !kill && !paired && !maximum && (mode != 3 || word & 0x7f != 0x70) {
+                // Build 3700 maps arithmetic selector 3 to the non-discarding
+                // counterpart of the ordered alpha-test comparison.
+                let operation = match (mode, word & 0x7f) {
+                    (2, _) | (3, 0x70) => CalculationMode::Sum,
+                    (3, 0x73) if !ar11 => CalculationMode::LessEqual,
+                    (1, 0x70) if ar11 => CalculationMode::KillEqual,
+                    (1, 0x71) if ar11 => CalculationMode::KillNotEqual,
+                    (3, _) if ar11 && (word & 0x01ff == 0x0071 || compare_positive) => {
+                        CalculationMode::Maximum
+                    }
+                    _ => return Err(UnsupportedOperation),
+                };
+                let kill = matches!(
+                    operation,
+                    CalculationMode::KillEqual | CalculationMode::KillNotEqual
+                );
+                let maximum = matches!(operation, CalculationMode::Maximum);
+                if !ar11 && paired && (outputs[0].destination != 0 || outputs[1].destination != 1) {
                     return Err(UnsupportedOperation);
                 }
                 let compare_register = (maximum && compare_positive).then(|| {
@@ -524,11 +591,21 @@ impl Program {
                 let outputs = &outputs[..if paired { 2 } else { 1 }];
                 for output in outputs {
                     let texture_alpha = alpha && output.destination == TEXTURE_ALPHA_DESTINATION;
-                    if (!ar11 && output.modifiers != [false; 2])
+                    if (!ar11 && output.modifiers[0])
                         || (usize::from(output.destination) >= registers && !texture_alpha)
                     {
                         return Err(UnsupportedOperation);
                     }
+                }
+                // Only the first factor of an AR10 product may carry a sign.
+                if !ar11
+                    && [operands[1], operands[3]].iter().any(|operand| {
+                        operand.modifiers[2] != 0
+                            || (operand.selector == 0x80
+                                && operand.components.iter().any(|c| c & 16 != 0))
+                    })
+                {
+                    return Err(UnsupportedOperation);
                 }
                 for channel in if alpha { 3..4 } else { 0..3 } {
                     let [a, b, c, d] = operands.map(|operand| {
@@ -538,7 +615,7 @@ impl Program {
                             if alpha { 0 } else { channel },
                             ar11,
                         )?;
-                        routing.route_primary(term, color_routes, &mut requires_sc15)
+                        routing.route_primary(term, color_routes)
                     });
                     let terms = [a?, b?, c?, d?];
                     if paired {
@@ -557,17 +634,7 @@ impl Program {
                             register: usize::from(outputs[0].destination),
                             channel,
                             terms,
-                            mode: if kill {
-                                if word & 1 == 0 {
-                                    CalculationMode::KillEqual
-                                } else {
-                                    CalculationMode::KillNotEqual
-                                }
-                            } else if maximum {
-                                CalculationMode::Maximum
-                            } else {
-                                CalculationMode::Sum
-                            },
+                            mode: operation,
                             clamp: outputs[0].modifiers,
                             compare_register,
                         });
@@ -575,14 +642,12 @@ impl Program {
                 }
                 // Alpha runs before RGB. It can initialize tex.a even in
                 // a stage that did not fetch a texel.
-                if ar11
-                    && alpha
+                if alpha
                     && !kill
                     && outputs
                         .iter()
                         .any(|o| o.destination == TEXTURE_ALPHA_DESTINATION)
                 {
-                    requires_sc15 |= available_texel == 0;
                     available_texel |= 1 << 3;
                 }
             }
@@ -590,6 +655,9 @@ impl Program {
                 fetch,
                 calculations,
             });
+        }
+        if unresolved != 0 {
+            prune_unused_samples(&mut stages, output_register, unresolved)?;
         }
         let reads_framebuffer = stages
             .iter()
@@ -611,7 +679,6 @@ impl Program {
             reads_framebuffer,
             framebuffer_reads,
             output_register,
-            requires_sc15,
         })
     }
 
@@ -633,13 +700,12 @@ fn compile_term(
     let component = usize::from(operand.components[channel]);
     let source = match operand.selector {
         register @ 0..=3 if ar11 || register < 2 => Source::Register(usize::from(register)),
-        index @ 0x20..=0x23 if ar11 => Source::Constant(usize::from(index - 0x20), false),
-        index @ 0x20..=0x23 => Source::Constant(usize::from((index - 0x20) >> 1), index & 1 != 0),
+        index @ 0x20..=0x23 => Source::Constant(usize::from(index - 0x20)),
         0x40 if component < 4 => Source::Primary(component),
         0x60 if component < 4 && available_texel & (1 << component) != 0 => {
             Source::Texture(component)
         }
-        0x80 if component < if ar11 { 32 } else { 5 } => {
+        0x80 if component < 32 && (ar11 || component & 15 < 8) => {
             let magnitude = (component & 15) as f32 * 0.25;
             Source::Literal(if component & 16 == 0 {
                 magnitude
@@ -728,10 +794,7 @@ impl BasicProgram {
                         Source::Interpolant { unit, component } => {
                             format!("uv{unit}.{}", ["x", "y"][component])
                         }
-                        Source::Constant(index, alpha) => {
-                            let component = if alpha { "a" } else { channel };
-                            format!("nvConstants[{index}].{component}")
-                        }
+                        Source::Constant(index) => format!("nvConstants[{index}].{channel}"),
                         Source::Texture(component) => {
                             let texture = if calc.channel == 3 {
                                 "previousTexel"
@@ -759,6 +822,7 @@ impl BasicProgram {
                     continue;
                 }
                 let result = match calc.mode {
+                    CalculationMode::LessEqual => format!("(left{index}<=right{index}?1.0:0.0)"),
                     CalculationMode::Sum => format!("left{index}+right{index}"),
                     CalculationMode::Maximum => format!("max(left{index},right{index})"),
                     CalculationMode::KillEqual | CalculationMode::KillNotEqual => unreachable!(),
@@ -805,9 +869,9 @@ impl BasicProgram {
         self.texture_units
     }
 
-    /// Uses additional color routing or a texture-alpha result before any fetch.
+    /// An AR11 container always requires the newer driver, even for simple math.
     pub fn requires_sc15(&self) -> bool {
-        self.requires_sc15
+        self.source.architecture == Architecture::Ar11
     }
 
     pub fn coordinate_units(&self) -> u8 {
@@ -874,9 +938,7 @@ impl BasicProgram {
                         Source::Register(index) => previous[index][channel],
                         Source::Primary(component) => primary[component],
                         Source::Interpolant { unit, component } => interpolant(unit, component),
-                        Source::Constant(index, alpha) => {
-                            constants[index][if alpha { 3 } else { channel }]
-                        }
+                        Source::Constant(index) => constants[index][channel],
                         Source::Texture(component) => {
                             if channel == 3 {
                                 previous_texel[component]
@@ -902,6 +964,7 @@ impl BasicProgram {
                     continue;
                 }
                 let result = match calc.mode {
+                    CalculationMode::LessEqual => f32::from(left <= right),
                     CalculationMode::Sum => left + right,
                     CalculationMode::Maximum => left.max(right),
                     CalculationMode::KillEqual | CalculationMode::KillNotEqual => unreachable!(),
@@ -1443,7 +1506,6 @@ mod tests {
             assert!(matches!(term.source, Source::Literal(value) if value == expected));
         }
         assert!(compile_term(Operand::literal([32; 3]), 0, 0, true).is_err());
-        assert!(compile_term(Operand::literal([5; 3]), 0, 0, false).is_err());
     }
 
     #[test]
@@ -1455,6 +1517,106 @@ mod tests {
             [0.0, 1.0 / 256.0, -1.0 / 256.0, 511.0 / 256.0],
         );
         assert!(!objects.set_constant(4, [0; 4]));
+    }
+
+    fn constant_stage() -> Stage {
+        Stage {
+            alpha_output: 0x1070,
+            alpha_inputs: 0x4041_4243,
+            flags: 0xef,
+            color_output: 0x9070,
+            color_input_modifiers: 0,
+            color_inputs: 0x4041_4243,
+            color_input_modes: 0x8888,
+            texture_routing: 0xffff_ffff,
+        }
+    }
+
+    fn ar10(stages: Vec<Stage>) -> Result<BasicProgram, UnsupportedOperation> {
+        Program {
+            architecture: Architecture::Ar10,
+            flags: 0,
+            stages,
+        }
+        .compile_basic()
+    }
+
+    #[test]
+    fn ar10_saturates_each_component_after_both_products() {
+        let constants = [
+            [1., -1., 1., 0.25],
+            [1., 0.5, 1., 0.5],
+            [-0.5, 0.25, 0.5, 1.],
+            [0.5, 1., 1., 0.5],
+        ];
+        let evaluate = |stage| {
+            ar10(vec![stage]).unwrap().evaluate_sampled(
+                [0.; 4],
+                constants,
+                [0.; 4],
+                |_| unreachable!(),
+            )
+        };
+        let mut stage = constant_stage();
+        assert_eq!(evaluate(stage), [0.75, 0., 1., 0.625]);
+        stage.color_output = 0x8070;
+        assert_eq!(evaluate(stage), [0.75, -0.25, 1.5, 0.625]);
+        stage.color_output = 0x8073;
+        assert_eq!(evaluate(stage), [0., 1., 0., 0.625]);
+        stage.color_inputs = 0x4041_4041;
+        assert_eq!(evaluate(stage), [1., 1., 1., 0.625]);
+        for invalid in [0x8870, 0x907f, 0xd070] {
+            stage.color_output = invalid;
+            assert!(ar10(vec![stage]).is_err());
+        }
+    }
+
+    #[test]
+    fn ar10_limits_signed_quarters_and_product_signs() {
+        for (code, expected) in [(7, 1.75), (0x17, -1.75)] {
+            let term = compile_term(Operand::literal([code; 3]), 0, 0, false).unwrap();
+            assert!(matches!(term.source,Source::Literal(v) if v==expected));
+        }
+        assert!(compile_term(Operand::literal([8; 3]), 0, 0, false).is_err());
+        let mut stage = constant_stage();
+        stage.color_input_modifiers = 0x8000;
+        assert!(ar10(vec![stage]).is_ok());
+        stage.color_input_modifiers = 0x0800;
+        assert!(ar10(vec![stage]).is_err());
+    }
+
+    #[test]
+    fn unresolved_samples_must_not_reach_any_output_channel() {
+        let sample = Stage {
+            flags: 0,
+            color_inputs: 0xe440_0000,
+            color_input_modes: 0x8800,
+            texture_routing: 0x3fff_fc12,
+            ..constant_stage()
+        };
+        let overwrite = constant_stage();
+        assert!(ar10(vec![sample]).is_err());
+        let independent = ar10(vec![sample, overwrite]).unwrap();
+        assert!(independent.routes().is_empty());
+        assert_eq!(independent.texture_units(), 0);
+        let read_back = Stage {
+            color_inputs: 0x0040_4243,
+            ..overwrite
+        };
+        assert!(ar10(vec![sample, read_back]).is_err());
+        let forwarded = Stage {
+            alpha_output: 0x8070,
+            alpha_inputs: 0xc040_4243,
+            flags: 0xcf,
+            color_inputs: 0xff40_0000,
+            ..sample
+        };
+        assert!(ar10(vec![forwarded]).is_err());
+        let invalid = Stage {
+            texture_routing: 0x3fff_fc14,
+            ..sample
+        };
+        assert!(ar10(vec![invalid, overwrite]).is_err());
     }
 
     #[test]

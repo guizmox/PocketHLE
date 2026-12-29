@@ -3,8 +3,7 @@
 use super::{with_ctx, VOID};
 use crate::{CallCtx, DispatchOutcome, KernelError, WinCeDispatcher};
 use pocket_gles::{
-    combiner_program::{Architecture, Program},
-    GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE,
+    combiner_program::Program, GL_INVALID_ENUM, GL_INVALID_OPERATION, GL_INVALID_VALUE,
 };
 
 pub(super) const TARGET: u32 = 0x890a;
@@ -120,9 +119,6 @@ fn load(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Ok(program) => program,
         Err(_) => return Ok(error(GL_INVALID_OPERATION)),
     };
-    if decoded.architecture == Architecture::Ar11 && !super::goforce_5500_enabled() {
-        return Ok(error(GL_INVALID_OPERATION));
-    }
     let program = match decoded.compile_basic() {
         Ok(program) => program,
         Err(_) => return Ok(error(GL_INVALID_OPERATION)),

@@ -663,12 +663,16 @@ evaluates the same decoded operations.
 
 | Program | Limits |
 | --- | --- |
-| AR10 (SC-10) | Up to four stages, four coordinates, four constants and two temporaries. RGB color arrays are accepted. |
+| AR10 (GoForce 4500 driver 3700) | Up to four stages, four coordinates, four constants and two temporaries. RGB arrays, signed quarter units up to ±1.75 and output saturation. |
 | AR11 (GoForce 5500 only) | Up to twelve stages, six coordinates, signed quarter-unit literals, additional registers |
 | Five or six coordinates | Attributes 8/9 require ten attributes, ten varying vectors and seven fragment texture units |
 
-Selector banks 0–7 and 8–15 select x and y independently. Reject unsupported
-selectors and unavailable sets. Fragment rejection writes neither depth nor
+AR10 selector `0x73` is interpreted as a comparison of two products
+(`a*b <= c*d`). The equality case still needs a hardware reference.
+Coordinate selectors 0–7 and 8–15 select x and y independently. An AR10
+sample using selectors 16–19 is accepted only when its result cannot
+affect the output. Other unsupported selectors and unavailable sets fail.
+Fragment rejection writes neither depth nor
 color. GoForce 5500 supports AR11 coordinate routing and co-issued texture
 alpha reads. Coordinate-only inputs require no sampler or LOD preparation.
 
