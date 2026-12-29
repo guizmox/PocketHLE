@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct ContextSnapshot {
+    attributes: attrib::Stacks,
     es11: es11::Es11State,
     gpu_requested: bool,
     internal_resolution: u8,
@@ -92,6 +93,14 @@ impl SurfaceSnapshot {
     }
 
     pub fn restore(self, render_policy: u8) -> Result<SurfaceBuffers, String> {
+        self.restore_for_driver(render_policy, GlesDriver::Generic)
+    }
+
+    pub fn restore_for_driver(
+        self,
+        render_policy: u8,
+        driver: GlesDriver,
+    ) -> Result<SurfaceBuffers, String> {
         let pixels = (self.width as usize)
             .checked_mul(self.height as usize)
             .ok_or("saved surface dimensions overflow")?;
@@ -102,7 +111,7 @@ impl SurfaceSnapshot {
         }
         let gpu = self
             .native
-            .map(|frame| frame.build_renderer(self.width, self.height, render_policy))
+            .map(|frame| frame.build_renderer(self.width, self.height, render_policy, driver))
             .transpose()?;
         Ok(SurfaceBuffers {
             target: RenderTarget {
@@ -147,6 +156,7 @@ impl Context {
             .collect::<Result<_, _>>()?;
 
         Ok(ContextSnapshot {
+            attributes: self.attributes.clone(),
             es11: self.es11.clone(),
             gpu_requested: self.gpu_requested,
             internal_resolution: self.internal_resolution,
@@ -202,9 +212,11 @@ impl ContextSnapshot {
         }
         let programs = self
             .combiner_programs
-            .restore()
+            .restore(self.driver)
             .map_err(|_| "invalid saved combiner program")?;
         let mut context = Context::new_rgb565(1, 1);
+        self.attributes.validate(self.driver)?;
+        context.attributes = self.attributes;
         context.es11 = self.es11;
         context.gpu_requested = self.gpu_requested;
         context.internal_resolution = self.internal_resolution;

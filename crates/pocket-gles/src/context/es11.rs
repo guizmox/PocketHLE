@@ -23,6 +23,31 @@ pub(super) struct Es11State {
     pub dither: bool,
     pub stencil: bool,
 }
+impl Es11State {
+    /// Object namespaces and draw scratch are never attribute state.
+    pub(super) fn attribute_state(&self) -> Self {
+        Self {
+            auxiliary: self.auxiliary.clone(),
+            combiners: self.combiners,
+            planes: self.planes,
+            clip_enabled: self.clip_enabled,
+            point_min: self.point_min,
+            point_max: self.point_max,
+            point_max_changed: self.point_max_changed,
+            current_texcoords: self.current_texcoords,
+            point_fade: self.point_fade,
+            attenuation: self.attenuation,
+            extra_enables: self.extra_enables.clone(),
+            dither: self.dither,
+            stencil: self.stencil,
+            point_draw: false,
+            pretransform: false,
+            point_primitive: false,
+            texture_objects: HashSet::new(),
+            buffer_objects: HashSet::new(),
+        }
+    }
+}
 impl Default for Es11State {
     fn default() -> Self {
         Self {
@@ -279,11 +304,20 @@ impl Context {
             self.set_error(GL_INVALID_ENUM);
             return None;
         }
-        let t = self
+        let fallback;
+        let t = match self
             .textures
             .get(&self.texture_units[self.active_texture as usize].bound_texture)
-            .cloned()
-            .unwrap_or_default();
+        {
+            Some(t) => t,
+            None => {
+                fallback = Texture::default();
+                &fallback
+            }
+        };
+        if pname == GL_TEXTURE_CROP_RECT_OES && self.driver.supports_ar11() {
+            return Some(StateValue::Number(t.crop_rect.map(f64::from).to_vec()));
+        }
         let f = |f: crate::texture::Filter| match f {
             crate::texture::Filter::Nearest => GL_NEAREST,
             crate::texture::Filter::Linear => GL_LINEAR,

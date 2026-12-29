@@ -1,6 +1,8 @@
 //! Optional draw selection. Never decode, read back or copy pixels to identify a texture.
 use super::pack::{CAPTURE_BUDGET, MAX_CAPTURE_MATERIALS, MAX_IMAGE_SIDE};
-use super::{HashMap, HashSet, PipelineState, TexEnvMode, Texture, TextureStage, GL_RGBA};
+use super::{
+    HashMap, HashSet, PipelineState, TexEnvMode, Texture, TextureStage, GL_RGBA, MAX_TEXTURE_STAGES,
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
@@ -115,7 +117,7 @@ impl Matcher {
         &mut self,
         state: &PipelineState,
         stages: &[TextureStage],
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         textures: &HashMap<u32, Texture>,
         resident: &HashSet<u32>,
     ) -> bool {
@@ -225,7 +227,7 @@ impl Multi {
         &mut self,
         state: &PipelineState,
         stages: &[TextureStage],
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         textures: &HashMap<u32, Texture>,
         resident: &HashSet<u32>,
     ) -> bool {
@@ -463,7 +465,7 @@ impl Scan {
         &mut self,
         state: &PipelineState,
         stages: &[TextureStage],
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         textures: &HashMap<u32, Texture>,
         resident: &HashSet<u32>,
     ) {
@@ -685,7 +687,7 @@ mod tests {
         let state = PipelineState::default();
         let none = HashSet::new();
         let check = |m: &mut Matcher, name, s, t: &HashMap<_, _>, r: &HashSet<_>| {
-            m.matches(&state, &[s], [0, name, 0, 0, 0, 0], t, r)
+            m.matches(&state, &[s], crate::gpu::texture_names(&[0, name]), t, r)
         };
         assert!(!check(
             &mut matcher,
@@ -720,7 +722,7 @@ mod tests {
             m.matches(
                 &state,
                 &[TextureStage { unit: 0, ..stage }, stage],
-                [4, 3, 0, 0, 0, 0],
+                crate::gpu::texture_names(&[4, 3]),
                 t,
                 r,
             )

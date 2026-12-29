@@ -1629,7 +1629,6 @@ pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str)
     // EGL procedures have dispatcher thunks even when the companion DLL
     // does not export the corresponding symbol to WinCE.
     if module == pocket_kernel::GLES_CM_MODULE_HANDLE
-        && name.ends_with("NV")
         && crate::gles::is_egl_only_proc(name)
         && !ctx
             .kernel

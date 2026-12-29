@@ -886,6 +886,12 @@ impl BasicProgram {
         self.source.architecture == Architecture::Ar11
     }
 
+    pub fn supports_driver(&self, driver: crate::context::GlesDriver) -> bool {
+        driver.supports_combiners()
+            && (!self.requires_sc15() || driver.supports_ar11())
+            && self.supports_texture_units(driver.coordinate_sets())
+    }
+
     pub fn coordinate_units(&self) -> u8 {
         self.coordinate_units
     }
@@ -1006,13 +1012,23 @@ impl BasicProgram {
     }
 }
 
-/// GoForce program names, binding and per-context constants.
+// A name can be reused after deletion while another context still has
+// the old object bound. Only a matching generation shares replacements.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct ProgramSlot<T> {
+    generation: u64,
+    body: Option<T>,
+}
+
+type LiveProgram = ProgramSlot<std::sync::Arc<BasicProgram>>;
+
 #[derive(Default)]
 pub struct ProgramObjects {
-    programs: std::collections::BTreeMap<u32, Option<std::sync::Arc<BasicProgram>>>,
+    programs: std::collections::BTreeMap<u32, LiveProgram>,
     next: u32,
+    generation: u64,
     bound: u32,
-    retained: Option<std::sync::Arc<BasicProgram>>,
+    retained: Option<LiveProgram>,
     enabled: bool,
     constants: [[f32; 4]; 4],
 }
@@ -1020,24 +1036,42 @@ pub struct ProgramObjects {
 /// Driver source and guest bindings, independent of native shader caches.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct ProgramObjectSnapshot {
-    sources: std::collections::BTreeMap<u32, Option<Program>>,
+    sources: std::collections::BTreeMap<u32, ProgramSlot<Program>>,
     next: u32,
+    generation: u64,
     bound: u32,
-    retained: Option<Program>,
+    retained: Option<ProgramSlot<Program>>,
     enabled: bool,
     constants: [[f32; 4]; 4],
 }
 
 impl ProgramObjectSnapshot {
-    pub(crate) fn restore(self) -> Result<ProgramObjects, UnsupportedOperation> {
-        fn compile(
-            source: Option<Program>,
-        ) -> Result<Option<std::sync::Arc<BasicProgram>>, UnsupportedOperation> {
-            source
-                .map(|p| p.compile_basic().map(std::sync::Arc::new))
-                .transpose()
+    pub(crate) fn restore(
+        self,
+        driver: crate::context::GlesDriver,
+    ) -> Result<ProgramObjects, UnsupportedOperation> {
+        if (self.bound == 0) != self.retained.is_none()
+            || !driver.supports_combiners()
+                && (self.enabled || !self.sources.is_empty() || self.retained.is_some())
+        {
+            return Err(UnsupportedOperation);
         }
-
+        let compile = |slot: ProgramSlot<Program>| {
+            let body = slot
+                .body
+                .map(|p| {
+                    let program = p.compile_basic()?;
+                    if !program.supports_driver(driver) {
+                        return Err(UnsupportedOperation);
+                    }
+                    Ok(std::sync::Arc::new(program))
+                })
+                .transpose()?;
+            Ok::<_, UnsupportedOperation>(ProgramSlot {
+                generation: slot.generation,
+                body,
+            })
+        };
         let programs = self
             .sources
             .into_iter()
@@ -1046,8 +1080,9 @@ impl ProgramObjectSnapshot {
         Ok(ProgramObjects {
             programs,
             next: self.next,
+            generation: self.generation,
             bound: self.bound,
-            retained: compile(self.retained)?,
+            retained: self.retained.map(compile).transpose()?,
             enabled: self.enabled,
             constants: self.constants,
         })
@@ -1056,60 +1091,97 @@ impl ProgramObjectSnapshot {
 
 impl ProgramObjects {
     pub(crate) fn capture_snapshot(&self) -> ProgramObjectSnapshot {
+        let save = |slot: &LiveProgram| ProgramSlot {
+            generation: slot.generation,
+            body: slot.body.as_ref().map(|p| p.source.clone()),
+        };
         ProgramObjectSnapshot {
             sources: self
                 .programs
                 .iter()
-                .map(|(&name, body)| (name, body.as_ref().map(|p| p.source.clone())))
+                .map(|(&name, slot)| (name, save(slot)))
                 .collect(),
             next: self.next,
+            generation: self.generation,
             bound: self.bound,
-            retained: self.retained.as_ref().map(|p| p.source.clone()),
+            retained: self.retained.as_ref().map(save),
             enabled: self.enabled,
             constants: self.constants,
         }
     }
 
-    /// Transfer the shared program namespace at EGL switches, preserving each
-    /// context's enable, binding, constants and default (name-zero) program.
+    /// Keep a private binding for deleted objects and a context-local name zero.
     pub(crate) fn exchange_namespace(&mut self, group: &mut Self) {
-        // A deletion in another sharing context removes the name, not an
-        // existing binding. Keep that immutable body until this context rebinds.
-        if let Some(program) = self.programs.get(&self.bound) {
-            self.retained = program.clone();
-        }
         let zero = self.programs.remove(&0);
         std::mem::swap(&mut self.programs, &mut group.programs);
         std::mem::swap(&mut self.next, &mut group.next);
+        std::mem::swap(&mut self.generation, &mut group.generation);
         if let Some(zero) = zero {
             self.programs.insert(0, zero);
+        }
+        // A sharing context may have replaced the body since our last draw.
+        if let Some(retained) = self.retained.as_mut() {
+            if let Some(slot) = self
+                .programs
+                .get(&self.bound)
+                .filter(|s| s.generation == retained.generation)
+            {
+                *retained = slot.clone();
+            }
         }
     }
 
     pub fn generate(&mut self) -> Option<u32> {
-        let name = self.next.checked_add(1)?;
+        let mut name = self.next.checked_add(1)?;
+        while self.programs.contains_key(&name) {
+            name = name.checked_add(1)?;
+        }
+        self.reserve(name)?;
         self.next = name;
-        self.programs.insert(name, None);
         Some(name)
+    }
+
+    fn reserve(&mut self, name: u32) -> Option<&LiveProgram> {
+        use std::collections::btree_map::Entry;
+        Some(match self.programs.entry(name) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                self.generation = self.generation.checked_add(1)?;
+                entry.insert(ProgramSlot {
+                    generation: self.generation,
+                    body: None,
+                })
+            }
+        })
     }
 
     pub fn delete(&mut self, name: u32) {
         if name == 0 {
             return;
         }
-        self.programs.remove(&name);
-        if self.bound == name {
-            self.bound = 0;
-            self.retained = None;
+        if let Some(deleted) = self.programs.remove(&name) {
+            if self.bound == name
+                && self
+                    .retained
+                    .as_ref()
+                    .is_some_and(|p| p.generation == deleted.generation)
+            {
+                self.bound = 0;
+                self.retained = None;
+            }
         }
     }
 
     pub fn bind(&mut self, name: u32) -> bool {
-        if name != 0 && !self.programs.contains_key(&name) {
-            return false;
-        }
+        self.retained = if name == 0 {
+            None
+        } else {
+            let Some(slot) = self.reserve(name) else {
+                return false;
+            };
+            Some(slot.clone())
+        };
         self.bound = name;
-        self.retained = self.programs.get(&name).cloned().flatten();
         true
     }
 
@@ -1131,8 +1203,24 @@ impl ProgramObjects {
             return Err(UnsupportedOperation);
         }
         let program = std::sync::Arc::new(program);
-        self.retained = Some(program.clone());
-        self.programs.insert(self.bound, Some(program));
+        if let Some(retained) = self.retained.as_mut() {
+            retained.body = Some(program);
+            if let Some(slot) = self
+                .programs
+                .get_mut(&self.bound)
+                .filter(|s| s.generation == retained.generation)
+            {
+                *slot = retained.clone();
+            }
+        } else {
+            self.programs.insert(
+                0,
+                ProgramSlot {
+                    generation: 0,
+                    body: Some(program),
+                },
+            );
+        }
         Ok(())
     }
 
@@ -1161,13 +1249,14 @@ impl ProgramObjects {
     }
 
     pub(crate) fn active_shared(&self) -> Option<&std::sync::Arc<BasicProgram>> {
-        if self.enabled {
-            self.programs
-                .get(&self.bound)
-                .map_or(self.retained.as_ref(), |p| p.as_ref())
-        } else {
-            None
+        if !self.enabled {
+            return None;
         }
+        self.retained
+            .as_ref()
+            .or_else(|| self.programs.get(&0))?
+            .body
+            .as_ref()
     }
 }
 
@@ -1408,7 +1497,7 @@ mod tests {
         let name = first.generate().unwrap();
         assert!(first.bind(name));
         first.load_bound(alpha_predicate(false), 4).unwrap();
-        let id = first.programs[&name].as_ref().unwrap().id();
+        let id = first.programs[&name].body.as_ref().unwrap().id();
         first.set_enabled(true);
         first.set_constant(0, [65536; 4]);
         first.exchange_namespace(&mut group);
@@ -1420,16 +1509,47 @@ mod tests {
         assert_eq!(second.active().unwrap().id(), id);
         assert!(second.generate().unwrap() > name);
         second.delete(name);
+        assert!(second.bind(name));
+        second.load_bound(alpha_predicate(true), 4).unwrap();
+        let replacement = second.active().unwrap().id();
         second.exchange_namespace(&mut group);
         first.exchange_namespace(&mut group);
-        // A deleted name cannot be rebound, but an existing binding survives.
+        // Reusing the name in the other context must not redirect this binding.
         assert_eq!(first.active().unwrap().id(), id);
         assert_eq!(first.constants()[0], [1.; 4]);
-        assert!(!first.bind(name));
+        first.load_bound(alpha_predicate(false), 4).unwrap();
+        assert!(first.bind(name));
+        assert_eq!(first.active().unwrap().id(), replacement);
         assert!(first.bind(0));
         assert!(first.active().is_none());
         let mut independent = ProgramObjects::default();
-        assert!(!independent.bind(name));
+        assert!(independent.bind(name));
+        independent.set_enabled(true);
+        assert!(independent.active().is_none());
+        assert_ne!(independent.generate(), Some(name));
+    }
+
+    #[test]
+    fn saved_programs_are_checked_against_the_restored_driver() {
+        use crate::context::GlesDriver;
+        let mut objects = ProgramObjects::default();
+        objects.set_enabled(true);
+        assert!(objects.bind(4));
+        objects.load_bound(alpha_predicate(false), 8).unwrap();
+        assert!(objects
+            .capture_snapshot()
+            .restore(GlesDriver::Gizmondo)
+            .is_err());
+        let mut restored = objects
+            .capture_snapshot()
+            .restore(GlesDriver::GoForce5500)
+            .unwrap();
+        assert!(restored.active().is_some());
+        restored.exchange_namespace(&mut ProgramObjects::default());
+        assert!(restored
+            .capture_snapshot()
+            .restore(GlesDriver::Companion)
+            .is_err());
     }
 
     #[test]

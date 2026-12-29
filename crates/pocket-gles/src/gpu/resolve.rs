@@ -369,7 +369,7 @@ mod tests {
                             &vertices,
                             &[],
                             &HashMap::new(),
-                            [0; 6],
+                            [0; _],
                         )
                         .unwrap();
                         let mut rgb = vec![0; 320 * 240 * 2];

@@ -174,6 +174,7 @@ impl EglSessionSnapshot {
         {
             self.loaded_surface.discard_native_attachment();
         }
+        let mut context = self.loaded_context.restore()?;
         let contexts = self
             .contexts
             .into_iter()
@@ -196,8 +197,10 @@ impl EglSessionSnapshot {
         let groups = self
             .groups
             .into_iter()
-            .map(|(id, objects)| objects.restore().map(|objects| (id, objects)))
+            .map(|(id, objects)| objects.restore(context.driver).map(|objects| (id, objects)))
             .collect::<Result<_, _>>()?;
+        let restore_surface =
+            |b: SurfaceSnapshot| b.restore_for_driver(self.policy, context.driver);
         let images = self
             .images
             .into_iter()
@@ -213,14 +216,13 @@ impl EglSessionSnapshot {
                         largest: image.largest,
                         mipmap: image.mipmap,
                         deleted: image.deleted,
-                        buffers: image.buffers.map(|b| b.restore(self.policy)).transpose()?,
+                        buffers: image.buffers.map(restore_surface).transpose()?,
                     },
                 ))
             })
             .collect::<Result<_, String>>()?;
 
-        let mut context = self.loaded_context.restore()?;
-        let mut surface = self.loaded_surface.restore(self.policy)?;
+        let mut surface = restore_surface(self.loaded_surface)?;
         context.park_surface(&mut surface);
         let mut restored = EglSurfaces {
             initialized: self.initialized,

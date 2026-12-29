@@ -7,6 +7,8 @@
 //! Callers implement [`GuestMemory`] for client arrays. Buffer objects retain
 //! CPU bytes for validation and can reuse native geometry on compatible draws.
 
+mod attrib;
+mod draw_texture;
 mod es11;
 mod sharing;
 mod snapshot;
@@ -64,7 +66,7 @@ impl raster::TextureSampler for SoftwareSampler<'_> {
         let (w, h) = tex.sampling_size();
         let x = (g[0] * w as f32).powi(2) + (g[1] * h as f32).powi(2);
         let y = (g[2] * w as f32).powi(2) + (g[3] * h as f32).powi(2);
-        let lod = 0.5 * x.max(y).max(1e-30).log2() + bias.clamp(-4., 4.);
+        let lod = 0.5 * x.max(y).max(1e-30).log2() + bias;
         let levels = self
             .cache
             .get(&self.names[unit])
@@ -233,15 +235,48 @@ impl GlesDriver {
         }
     }
 
+    /// Limits verified in the 3700 and SC15 drivers. The console uses 3200.
+    pub fn has_measured_limits(self) -> bool {
+        matches!(self, Self::Companion | Self::GoForce5500)
+    }
+
+    pub fn max_texture_size(self) -> u32 {
+        if self == Self::Companion {
+            256
+        } else {
+            1024
+        }
+    }
+
+    pub fn matrix_limits(self) -> [usize; 3] {
+        if self.has_measured_limits() {
+            [32, 10, 2]
+        } else {
+            [16; 3]
+        }
+    }
+
+    pub fn max_lod_bias(self) -> f32 {
+        if self.has_measured_limits() {
+            7.9375
+        } else {
+            4.
+        }
+    }
+
     pub fn supports_ar11(self) -> bool {
         self == Self::GoForce5500
     }
 
-    pub fn supports_combiners(self) -> bool {
-        self != Self::Generic
+    pub(crate) fn is_goforce(self) -> bool {
+        matches!(self, Self::Gizmondo | Self::Companion | Self::GoForce5500)
     }
 
-    // SC15 can route six coordinate sets to five simultaneous textures.
+    pub fn supports_combiners(self) -> bool {
+        self.is_goforce()
+    }
+
+    // SC15 can route eight coordinate sets to five simultaneous textures.
     fn texture_units(self) -> usize {
         if self.supports_ar11() {
             5
@@ -249,9 +284,9 @@ impl GlesDriver {
             4
         }
     }
-    fn coordinate_sets(self) -> usize {
+    pub(crate) fn coordinate_sets(self) -> usize {
         if self.supports_ar11() {
-            6
+            MAX_TEXTURE_UNITS
         } else {
             4
         }
@@ -433,6 +468,7 @@ fn write_rgb565_target(target: &mut RenderTarget, pixels: &[u8]) -> bool {
 }
 
 pub struct Context {
+    attributes: attrib::Stacks,
     es11: es11::Es11State,
     gpu: Option<crate::gpu::Renderer>,
     gpu_requested: bool,
@@ -558,6 +594,7 @@ impl Context {
         // the app enables it.
         state.depth_func = CompareFunc::Less;
         Self {
+            attributes: Default::default(),
             es11: Default::default(),
             gpu: None,
             gpu_requested: false,
@@ -776,7 +813,11 @@ impl Context {
             return Ok(());
         }
         if self.gpu.is_none() {
-            let mut gpu = crate::gpu::Renderer::new(self.target.width, self.target.height)?;
+            let mut gpu = crate::gpu::Renderer::for_driver(
+                self.target.width,
+                self.target.height,
+                self.driver,
+            )?;
             gpu.set_surface_rgb565(self.target.rgb565)?;
             gpu.set_render_scale(self.internal_resolution)?;
             if !self.es11.point_max_changed {
@@ -1035,7 +1076,14 @@ impl Context {
     }
 
     pub fn push_matrix(&mut self) {
-        if !self.stack_mut().push() {
+        let [model, projection, texture] = self.driver.matrix_limits();
+        let limit = match self.matrix_mode {
+            MatrixMode::Modelview => model,
+            MatrixMode::Projection => projection,
+            MatrixMode::Texture => texture,
+            MatrixMode::Palette => 1,
+        };
+        if !self.stack_mut().push_with_limit(limit) {
             self.set_error(GL_STACK_OVERFLOW);
         }
     }
@@ -1404,9 +1452,19 @@ impl Context {
         valid
     }
 
+    // NVIDIA distinguishes a valid GL_TEXTUREi token beyond the available
+    // stages from an unknown token. MultiTexCoord itself always uses ENUM.
+    fn reject_texture_selector(&mut self, unit: u32) {
+        self.set_error(if self.driver.has_measured_limits() && unit < 32 {
+            GL_INVALID_OPERATION
+        } else {
+            GL_INVALID_ENUM
+        });
+    }
+
     pub fn set_active_texture(&mut self, unit: u32) {
         if unit as usize >= self.texture_unit_capacity() {
-            self.set_error(GL_INVALID_ENUM);
+            self.reject_texture_selector(unit);
             return;
         }
         self.active_texture = unit;
@@ -1414,7 +1472,7 @@ impl Context {
 
     pub fn set_client_active_texture(&mut self, unit: u32) {
         if unit as usize >= self.nv_texture_coordinate_capacity() {
-            self.set_error(GL_INVALID_ENUM);
+            self.reject_texture_selector(unit);
             return;
         }
         self.client_active_texture = unit;
@@ -1620,7 +1678,12 @@ impl Context {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
-        if !(0..=10).contains(&level) || xo < 0 || yo < 0 || width < 0 || height < 0 {
+        if !(0..=self.driver.max_texture_size().ilog2() as i32).contains(&level)
+            || xo < 0
+            || yo < 0
+            || width < 0
+            || height < 0
+        {
             self.set_error(GL_INVALID_VALUE);
             return;
         }
@@ -1749,7 +1812,12 @@ impl Context {
             self.set_error(GL_INVALID_ENUM);
             return None;
         }
-        if !(0..=10).contains(&level) || xo < 0 || yo < 0 || width < 0 || height < 0 {
+        if !(0..=self.driver.max_texture_size().ilog2() as i32).contains(&level)
+            || xo < 0
+            || yo < 0
+            || width < 0
+            || height < 0
+        {
             self.set_error(GL_INVALID_VALUE);
             return None;
         }
@@ -1900,7 +1968,10 @@ impl Context {
             self.set_error(GL_INVALID_VALUE);
             return;
         }
-        if level > 10 || width > (1024 >> level) || height > (1024 >> level) {
+        if level > self.driver.max_texture_size().ilog2() as i32
+            || width > (self.driver.max_texture_size() as i32 >> level)
+            || height > (self.driver.max_texture_size() as i32 >> level)
+        {
             self.set_error(GL_INVALID_VALUE);
             return;
         }
@@ -2043,10 +2114,10 @@ impl Context {
             // The dated NVIDIA driver also accepts legacy component counts.
             // Source format/type still determine decoding and retained alpha.
             Some(GL_INVALID_VALUE)
-        } else if !(0..=10).contains(&level)
+        } else if !(0..=self.driver.max_texture_size().ilog2() as i32).contains(&level)
             || border != 0
-            || width > (1024u32 >> level)
-            || height > (1024u32 >> level)
+            || width > (self.driver.max_texture_size() >> level)
+            || height > (self.driver.max_texture_size() >> level)
             || (width != 0 && !width.is_power_of_two())
             || (height != 0 && !height.is_power_of_two())
         {
@@ -2082,7 +2153,7 @@ impl Context {
             self.set_error(GL_INVALID_ENUM);
             return false;
         }
-        if !(0..=10).contains(&level)
+        if !(0..=self.driver.max_texture_size().ilog2() as i32).contains(&level)
             || width > 1024
             || height > 1024
             || x > i32::MAX as u32
@@ -2220,12 +2291,12 @@ impl Context {
             self.set_error(GL_INVALID_OPERATION);
             return None;
         }
-        if !(-10..=10).contains(&level)
+        if level.unsigned_abs() > self.driver.max_texture_size().ilog2()
             || (paletted && level > 0)
             || (!paletted && level < 0)
             || border != 0
-            || width > (1024u32 >> level.max(0))
-            || height > (1024u32 >> level.max(0))
+            || width > (self.driver.max_texture_size() >> level.max(0))
+            || height > (self.driver.max_texture_size() >> level.max(0))
             || (width != 0 && !width.is_power_of_two())
             || (height != 0 && !height.is_power_of_two())
             || (level < 0 && level.unsigned_abs() > width.max(height).max(1).ilog2())
@@ -2500,7 +2571,8 @@ impl Context {
             self.set_error(GL_INVALID_VALUE);
             return;
         }
-        self.texture_units[self.active_texture as usize].lod_bias = value.clamp(-4., 4.);
+        self.texture_units[self.active_texture as usize].lod_bias =
+            value.clamp(-self.driver.max_lod_bias(), self.driver.max_lod_bias());
     }
 
     pub fn tex_env(&mut self, pname: u32, value: u32) {
@@ -2573,14 +2645,21 @@ impl Context {
             self.state.line_width = width;
         }
     }
-    /// Software implementation limit, not a hardware RAM/display claim.
+    /// Guest limits must not depend on the host window size.
     pub fn max_viewport_dims(&self) -> [i32; 2] {
-        self.gpu.as_ref().map_or([16384; 2], |g| g.max_viewport)
+        match self.driver {
+            GlesDriver::Companion => [320; 2],
+            GlesDriver::GoForce5500 => [1024; 2],
+            _ => self.gpu.as_ref().map_or([16384; 2], |g| g.max_viewport),
+        }
     }
     pub fn subpixel_bits(&self) -> i32 {
         self.gpu.as_ref().map_or(4, |g| g.subpixel_bits)
     }
     pub fn primitive_size_range(&self, point: bool) -> [f32; 2] {
+        if self.driver.has_measured_limits() {
+            return [1., if point { 63. } else { 10. }];
+        }
         self.gpu.as_ref().map_or([1., 64.], |g| {
             if point {
                 g.logical_point_range()
@@ -2789,7 +2868,11 @@ impl Context {
                 .clear_color_masked(c, self.state.scissor, self.state.color_mask);
         }
         if mask & GL_DEPTH_BUFFER_BIT != 0 && driver_depth_write {
-            let d = self.clear_depth;
+            let d = if self.driver.is_goforce() {
+                raster::depth16(self.clear_depth)
+            } else {
+                self.clear_depth
+            };
             self.target.clear_depth(d, self.state.scissor);
         }
     }
@@ -3294,7 +3377,7 @@ impl Context {
         stream.bytes.clear();
         stream.indices.clear();
         stream.attributes.fill(None);
-        stream.constants = [[0., 0., 0., 1.]; 10];
+        stream.constants.fill([0., 0., 0., 1.]);
         stream.constants[1] = self.current_color;
         stream.constants[6] = [
             self.current_normal[0],
@@ -3410,6 +3493,29 @@ impl Context {
         ready
     }
 
+    fn prepare_fragment_state(&mut self) -> bool {
+        self.state.z16 =
+            self.driver.is_goforce() && self.state.depth_test && !self.target.depth.is_empty();
+        // Dithering precedes RGB565 storage, never alpha tests or logic operations.
+        // Leave blending to the native pipeline, without a framebuffer read per primitive.
+        self.state.dither565 = self.driver.is_goforce()
+            && self.target.rgb565
+            && self.es11.dither
+            && !self.state.blend
+            && !self.state.logic_op;
+        let combiner = self.combiner_programs.active_shared();
+        let mut feedback_writes = self.state.color_mask;
+        if self.target.rgb565 {
+            feedback_writes[3] = false;
+        }
+        let framebuffer_fetch =
+            combiner.is_some_and(|p| p.framebuffer_needs_primitive_order(feedback_writes));
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.set_combiner(combiner, self.combiner_programs.constants());
+        }
+        framebuffer_fetch
+    }
+
     fn draw_indexed(
         &mut self,
         mem: &mut dyn GuestMemory,
@@ -3460,16 +3566,7 @@ impl Context {
             matrix::IDENTITY
         };
         self.state.two_sided_lighting = self.lighting.enabled && self.lighting.two_sided;
-        let combiner = self.combiner_programs.active_shared();
-        let mut feedback_writes = self.state.color_mask;
-        if self.target.rgb565 {
-            feedback_writes[3] = false;
-        }
-        let framebuffer_fetch =
-            combiner.is_some_and(|p| p.framebuffer_needs_primitive_order(feedback_writes));
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.set_combiner(combiner, self.combiner_programs.constants());
-        }
+        let framebuffer_fetch = self.prepare_fragment_state();
         let (stage_storage, stage_count) = self.texture_stages();
         let stages = &stage_storage[..stage_count];
         let coordinate_units = self.texture_coordinate_units(stages);
@@ -4563,7 +4660,7 @@ mod tests {
                 &reference,
                 &[],
                 &c.textures,
-                [0; 6],
+                [0; MAX_TEXTURE_UNITS],
             )
             .unwrap();
         let mut expected = raster::RenderTarget::new(c.target.width, c.target.height);
@@ -4934,6 +5031,178 @@ mod tests {
         c.draw_arrays(&mut mem, GL_TRIANGLE_FAN, 0, 4);
         assert!(covered(&c) > 3000);
         assert_eq!(c.assembled_vertices.as_ptr(), ptr);
+    }
+
+    fn check_goforce_raster(c: &mut Context) {
+        let mut mem = FakeMem {
+            base: BASE,
+            bytes: quad_floats(),
+        };
+        c.set_vertex_pointer(3, GL_FLOAT, 0, BASE);
+        c.set_client_state(GL_VERTEX_ARRAY, true);
+        let mut draw = |c: &mut Context, z, color| {
+            c.set_depth_range(z, z);
+            c.current_color = color;
+            c.draw_arrays(&mut mem, GL_TRIANGLE_FAN, 0, 4);
+        };
+
+        // These two depths collapse in Z16. Check clears and rasterized writes.
+        c.clear_color = [0., 0., 0., 1.];
+        c.set_capability(GL_DEPTH_TEST, true);
+        for clear_only in [true, false] {
+            c.clear_depth = if clear_only { 0.875 } else { 1. };
+            c.clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            if !clear_only {
+                draw(c, 0.875, [1., 0., 0., 1.]);
+            }
+            draw(c, 0.874999, [0., 1., 0., 1.]);
+            c.sync_gpu();
+            let expected = if c.driver == GlesDriver::Generic {
+                [0, 255, 0, 255]
+            } else if clear_only {
+                [0, 0, 0, 255]
+            } else {
+                [255, 0, 0, 255]
+            };
+            assert_eq!(pixel(c, 1, 1), expected);
+        }
+
+        // Exercise both the full and simple shader, including toggling DITHER.
+        c.set_capability(GL_DEPTH_TEST, false);
+        for enabled in [true, false, true] {
+            c.set_capability(GL_DITHER, enabled);
+            for _ in 0..9 {
+                draw(c, 0., [0.5; 4]);
+            }
+            c.sync_gpu();
+            for y in 0..4 {
+                for x in 0..4 {
+                    let p = pixel(c, x, y);
+                    if enabled && c.driver != GlesDriver::Generic && c.target.rgb565 {
+                        let high = u8::from((x + y) % 2 == 0);
+                        assert_eq!(
+                            [p[0] >> 3, p[1] >> 2, p[2] >> 3],
+                            [15 + high, 31 + high, 15 + high]
+                        );
+                    } else {
+                        assert_eq!(p, pixel(c, 0, 0));
+                    }
+                }
+            }
+        }
+        for cap in [GL_BLEND, GL_COLOR_LOGIC_OP] {
+            c.set_capability(cap, true);
+            draw(c, 0., [0.5; 4]);
+            c.sync_gpu();
+            assert_eq!(pixel(c, 0, 0), pixel(c, 1, 0));
+            c.set_capability(cap, false);
+        }
+        // A depthless pbuffer ignores the depth test, even with GL_NEVER.
+        if c.driver == GlesDriver::GoForce5500 {
+            let mut surface = SurfaceBuffers::new(4, 4);
+            surface.target.depth.clear();
+            c.exchange_surface(&mut surface);
+            c.set_capability(GL_DEPTH_TEST, true);
+            c.set_depth_func(GL_NEVER);
+            draw(c, 0., [0., 0., 1., 1.]);
+            c.sync_gpu();
+            assert_eq!(pixel(c, 1, 1), [0, 0, 255, 255]);
+            c.exchange_surface(&mut surface);
+            c.set_depth_func(GL_LESS);
+        }
+        assert_eq!(c.take_error(), GL_NO_ERROR);
+    }
+
+    #[test]
+    fn software_goforce_z16_and_rgb565_dither_are_profile_scoped() {
+        for driver in [
+            GlesDriver::Generic,
+            GlesDriver::Gizmondo,
+            GlesDriver::Companion,
+            GlesDriver::GoForce5500,
+        ] {
+            for rgb565 in [false, true] {
+                let mut c = Context::with_format(4, 4, rgb565);
+                c.driver = driver;
+                check_goforce_raster(&mut c);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires desktop GL and GLES"]
+    fn native_goforce_z16_and_rgb565_dither_survive_scale_and_restore() {
+        use crate::gpu::{ProgrammableHost, Renderer};
+        for driver in [GlesDriver::Gizmondo, GlesDriver::GoForce5500] {
+            let mut c = Context::new_rgb565(4, 4);
+            c.driver = driver;
+            c.enable_gpu().unwrap();
+            check_goforce_raster(&mut c);
+            let mut saved = c
+                .capture_surface()
+                .unwrap()
+                .restore_for_driver(1, driver)
+                .unwrap();
+            c.park_surface(&mut saved);
+            check_goforce_raster(&mut c);
+            let mut gpu =
+                Renderer::with_driver(ProgrammableHost::es_for_test().unwrap(), 4, 4, driver)
+                    .unwrap();
+            gpu.set_surface_rgb565(true).unwrap();
+            c.gpu = Some(gpu);
+            c.set_internal_resolution(2);
+            check_goforce_raster(&mut c);
+        }
+    }
+
+    #[test]
+    fn measured_goforce_limits_are_enforced_independently() {
+        for driver in [GlesDriver::Companion, GlesDriver::GoForce5500] {
+            let mut c = Context::new(4, 4);
+            c.driver = driver;
+            for (mode, depth) in [(GL_MODELVIEW, 32), (GL_PROJECTION, 10), (GL_TEXTURE, 2)] {
+                c.set_matrix_mode(mode);
+                for _ in 1..depth {
+                    c.push_matrix();
+                }
+                assert_eq!(c.take_error(), GL_NO_ERROR);
+                c.push_matrix();
+                assert_eq!(c.take_error(), GL_STACK_OVERFLOW);
+                assert_eq!(c.stack_mut().depth(), depth);
+            }
+            c.set_lod_bias(10.);
+            assert_eq!(c.texture_units[0].lod_bias, 7.9375);
+            c.set_viewport(0, 0, 4096, 4096);
+            let edge = if driver == GlesDriver::Companion {
+                320
+            } else {
+                1024
+            };
+            assert_eq!(c.state.viewport, (0, 0, edge, edge));
+            let sz = driver.max_texture_size();
+            assert!(c
+                .validate_compressed_tex_image_2d(
+                    GL_TEXTURE_2D,
+                    0,
+                    sz,
+                    sz,
+                    GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+                    0
+                )
+                .is_some());
+            assert!(c
+                .validate_compressed_tex_image_2d(
+                    GL_TEXTURE_2D,
+                    0,
+                    sz * 2,
+                    sz,
+                    GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+                    0
+                )
+                .is_none());
+            assert_eq!(c.take_error(), GL_INVALID_VALUE);
+        }
     }
 
     #[test]
@@ -5654,8 +5923,28 @@ mod tests {
         c.set_multi_texcoord4(GL_TEXTURE0 + 5, [0.25, 0.5, 0., 1.]);
         assert_eq!(c.es11.current_texcoords[5], [0.25, 0.5, 0., 1.]);
         c.set_active_texture(5);
-        assert_eq!(c.take_error(), GL_INVALID_ENUM);
+        assert_eq!(c.take_error(), GL_INVALID_OPERATION);
         assert_eq!(c.active_texture, 4);
+        c.set_client_active_texture(7);
+        c.set_multi_texcoord4(GL_TEXTURE0 + 7, [0.75, 0.5, 0., 1.]);
+        assert_eq!(c.take_error(), GL_NO_ERROR);
+        c.set_client_active_texture(8);
+        assert_eq!(c.take_error(), GL_INVALID_OPERATION);
+        assert_eq!(c.client_active_texture, 7);
+        c.set_multi_texcoord4(GL_TEXTURE0 + 8, [0.; 4]);
+        assert_eq!(c.take_error(), GL_INVALID_ENUM);
+        assert_eq!(c.es11.current_texcoords[7], [0.75, 0.5, 0., 1.]);
+        for driver in [GlesDriver::Companion, GlesDriver::GoForce5500] {
+            let mut c = ctx();
+            c.driver = driver;
+            for (unit, error) in [(31, GL_INVALID_OPERATION), (32, GL_INVALID_ENUM)] {
+                c.set_client_active_texture(unit);
+                assert_eq!(c.take_error(), error);
+                c.set_active_texture(unit);
+                assert_eq!(c.take_error(), error);
+                assert_eq!((c.client_active_texture, c.active_texture), (0, 0));
+            }
+        }
         fixed_fifth_texture_stage(false);
     }
     #[test]
@@ -5679,7 +5968,7 @@ mod tests {
         c.driver = GlesDriver::GoForce5500;
         if gpu {
             c.enable_gpu().unwrap();
-            assert_eq!(c.nv_texture_coordinate_capacity(), 6);
+            assert_eq!(c.nv_texture_coordinate_capacity(), 8);
         }
         let mut mem = FakeMem {
             base: BASE,
@@ -5702,7 +5991,7 @@ mod tests {
         );
         c.tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         c.tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        for (s, t) in [(10u32, 1u32), (5, 12)] {
+        for (s, t) in [(10u32, 1u32), (5, 12), (6, 15)] {
             let si = (s & 7) as usize;
             let ti = (t & 7) as usize;
             c.texture_units[si].current_texcoord = [0.25, 0.25, 0., 1.];
@@ -5733,7 +6022,8 @@ mod tests {
             }
             .compile_basic()
             .unwrap();
-            assert!(program.supports_texture_units(6));
+            assert!(program.supports_texture_units(8));
+            assert_eq!(program.supports_texture_units(6), si < 6 && ti < 6);
             if si >= 4 || ti >= 4 {
                 assert!(!program.supports_texture_units(4));
             }
@@ -5769,6 +6059,37 @@ mod tests {
                     assert_eq!(c.take_error(), GL_NO_ERROR);
                 }
             }
+            if si == 6 && ti == 7 {
+                // A swapped route would read blue instead of green. Restore
+                // the software context with its live VBO and bound program.
+                let data: Vec<_> = [0.75f32, 0.75, 0.25, 0.25]
+                    .into_iter()
+                    .cycle()
+                    .take(16)
+                    .flat_map(f32::to_le_bytes)
+                    .collect();
+                c.bind_buffer(GL_ARRAY_BUFFER, 9);
+                c.buffer_data(GL_ARRAY_BUFFER, data.len(), Some(&data), GL_STATIC_DRAW);
+                for (unit, offset) in [(6, 0), (7, 8)] {
+                    c.texture_matrix[unit].load(matrix::IDENTITY);
+                    c.set_client_active_texture(unit as u32);
+                    c.set_texcoord_pointer(2, GL_FLOAT, 16, offset);
+                }
+                c.bind_buffer(GL_ARRAY_BUFFER, 0);
+                if !gpu {
+                    let snapshot = c.capture_state(&mut None).unwrap();
+                    let mut surface = c.capture_surface().unwrap().restore(0).unwrap();
+                    c = snapshot.restore().unwrap();
+                    c.park_surface(&mut surface);
+                    assert_eq!(c.client_active_texture, 7);
+                }
+                c.es11.pretransform = false;
+                c.draw_arrays(&mut mem, GL_TRIANGLE_FAN, 0, 4);
+                c.sync_gpu();
+                assert_eq!(pixel(&c, 32, 32), [0, 255, 0, 255]);
+                assert_eq!(c.take_error(), GL_NO_ERROR);
+                assert_eq!(c.gpu_active(), gpu);
+            }
             // The ordinary four-coordinate shader must still work afterwards.
             c.combiner_programs.set_enabled(false);
             c.current_color = [0., 1., 0., 1.];
@@ -5779,13 +6100,13 @@ mod tests {
     }
 
     #[test]
-    fn software_combiner_swizzles_axes_and_uses_six_coordinate_sets() {
+    fn software_combiner_swizzles_axes_and_uses_eight_coordinate_sets() {
         swizzled_combiner_coordinates(false);
     }
 
     #[test]
     #[ignore = "requires native desktop GL and GLES"]
-    fn gpu_combiner_swizzles_axes_and_uses_six_coordinate_sets() {
+    fn gpu_combiner_swizzles_axes_and_uses_eight_coordinate_sets() {
         for es in [false, true] {
             let root = if es {
                 crate::gpu::Renderer::new_es_for_test(8, 8).unwrap()
@@ -7031,7 +7352,7 @@ mod subimage_and_logic_tests {
                     &tri,
                     &stages,
                     &c.textures,
-                    [0; 6],
+                    [0; MAX_TEXTURE_UNITS],
                 )
                 .unwrap();
             c.sync_gpu();
@@ -8317,7 +8638,7 @@ mod window_depth_discard_tests {
                 &near,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; MAX_TEXTURE_UNITS],
             )
             .unwrap();
         } else {
@@ -8352,7 +8673,7 @@ mod window_depth_discard_tests {
                 &far,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; MAX_TEXTURE_UNITS],
             )
             .unwrap();
         } else {
@@ -8411,7 +8732,7 @@ mod goforce_driver_tests {
                     &v,
                     &[],
                     &HashMap::new(),
-                    [0; 6],
+                    [0; MAX_TEXTURE_UNITS],
                 )
                 .unwrap();
             } else {
@@ -8645,7 +8966,7 @@ mod compressed_validation_tests {
                             &tri,
                             &stages,
                             &c.textures,
-                            [0; 6],
+                            [0; MAX_TEXTURE_UNITS],
                         )
                         .unwrap();
                     c.sync_gpu();
@@ -8868,7 +9189,7 @@ mod retrospective_texture_tests {
                                     (pos[1] + 1.) * footprint,
                                     0.,
                                     1.,
-                                ]; 6],
+                                ]; MAX_TEXTURE_UNITS],
                                 ..Default::default()
                             }
                         });
@@ -8882,7 +9203,7 @@ mod retrospective_texture_tests {
                             &tri,
                             &stage,
                             &c.textures,
-                            [0; 6],
+                            [0; MAX_TEXTURE_UNITS],
                         )
                         .unwrap();
                     c.sync_gpu();
@@ -9014,6 +9335,7 @@ mod array_validation_tests {
     #[test]
     fn deletion_detaches_all_arrays_without_resetting_descriptors() {
         let mut c = Context::new(8, 8);
+        c.driver = GlesDriver::GoForce5500;
         c.bind_buffer(GL_ARRAY_BUFFER, 9);
         c.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 9);
         c.set_vertex_pointer(3, GL_FLOAT, 12, 24);
@@ -9024,6 +9346,7 @@ mod array_validation_tests {
             c.set_client_active_texture(unit);
             c.set_texcoord_pointer(2, GL_FLOAT, 8, 96 + unit * 8);
         }
+        assert_eq!(c.take_error(), GL_NO_ERROR);
         c.delete_buffers(&[0, 99, 9, 9]);
         assert_eq!(c.array_buffer, 0);
         assert_eq!(c.element_array_buffer, 0);

@@ -22,8 +22,9 @@ pub(crate) mod smooth;
 pub(crate) mod topology;
 pub use combine::Combine;
 
-/// How many texture stages a draw can cascade through.
-pub const MAX_TEXTURE_STAGES: usize = 6;
+/// Storage for per-stage attributes. AR11 routes up to eight coordinate
+/// sets independently of its five samplers. Both masks fit in a byte.
+pub const MAX_TEXTURE_STAGES: usize = 8;
 
 /// A vertex after the modelview-projection transform, in clip space.
 #[derive(Debug, Clone, Copy)]
@@ -220,6 +221,11 @@ pub struct PipelineState {
     pub depth_test: bool,
     pub depth_func: CompareFunc,
     pub depth_write: bool,
+    /// Attachment precision and effective dithering, derived at draw time.
+    #[serde(skip)]
+    pub z16: bool,
+    #[serde(skip)]
+    pub dither565: bool,
     pub alpha_test: bool,
     pub alpha_func: CompareFunc,
     pub alpha_ref: f32,
@@ -269,6 +275,8 @@ impl Default for PipelineState {
             depth_test: false,
             depth_func: CompareFunc::Less,
             depth_write: true,
+            z16: false,
+            dither565: false,
             alpha_test: false,
             alpha_func: CompareFunc::Always,
             alpha_ref: 0.0,
@@ -430,6 +438,12 @@ impl StencilTest {
         pass && depth_pass
     }
 }
+/// Quantize before comparison as well as storage, including a depth clear.
+#[inline]
+pub(crate) fn depth16(z: f32) -> f32 {
+    (z.clamp(0., 1.) * 65535.).round() / 65535.
+}
+
 /// Colour and depth attachments.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RenderTarget {
@@ -1121,6 +1135,7 @@ fn raster_clipped(
             // Coplanar UI layers otherwise fail LEQUAL at scattered pixels.
             let z = (sv[2].z + w0 * (sv[0].z - sv[2].z) + w1 * (sv[1].z - sv[2].z) + offset)
                 .clamp(0., 1.);
+            let z = if state.z16 { depth16(z) } else { z };
             if target.stencil.is_none()
                 && !target.depth.is_empty()
                 && state.depth_test
@@ -1224,7 +1239,7 @@ fn raster_clipped(
             }
 
             let depth = p0 * sv[0].fog_depth + p1 * sv[1].fog_depth + p2 * sv[2].fog_depth;
-            if !write_fragment(target, state, idx, z, frag, depth) {
+            if !write_fragment(target, state, [px, py], z, frag, depth) {
                 continue;
             }
             written += 1;
@@ -1238,15 +1253,15 @@ fn raster_clipped(
 fn write_fragment(
     target: &mut RenderTarget,
     state: &PipelineState,
-    idx: usize,
+    [x, row]: [i32; 2],
     z: f32,
     mut frag: [f32; 4],
     depth: f32,
 ) -> bool {
+    let idx = row as usize * target.width as usize + x as usize;
+    let y = target.height as i32 - 1 - row;
     if let Some(shape) = state.coverage {
-        let x = (idx % target.width as usize) as f32 + 0.5;
-        let y = target.height as f32 - (idx / target.width as usize) as f32 - 0.5;
-        let coverage = shape.fraction(x, y);
+        let coverage = shape.fraction(x as f32 + 0.5, y as f32 + 0.5);
         if coverage == 0. {
             return false;
         }
@@ -1303,11 +1318,18 @@ fn write_fragment(
         frag
     };
 
+    // Centered 2×2 Bayer approximation, in logical GL window coordinates.
+    // The chip documentation does not specify the 3D engine's exact matrix.
+    let rounding = if state.dither565 {
+        [[0.125, 0.625], [0.875, 0.375]][y as usize & 1][x as usize & 1]
+    } else {
+        0.5
+    };
     for (c, (&value, &masked)) in out.iter().zip(&state.color_mask).enumerate() {
         if masked && !(target.rgb565 && c == 3) {
             target.color[ci + c] = if target.rgb565 {
                 let max = if c == 1 { 63 } else { 31 };
-                let source = (value.clamp(0., 1.) * max as f32 + 0.5) as u8;
+                let source = (value.clamp(0., 1.) * max as f32 + rounding) as u8;
                 let bits = if state.logic_op {
                     let dest = ((u32::from(target.color[ci + c]) * max + 127) / 255) as u8;
                     logic_byte(state.logic_mode, source, dest) & max as u8
@@ -1377,6 +1399,7 @@ fn primitive_fragment(
     sprite: Option<([f32; 2], f32)>,
 ) -> bool {
     let idx = y as usize * target.width as usize + x as usize;
+    let z = if state.z16 { depth16(z) } else { z };
     if target.stencil.is_none()
         && !target.depth.is_empty()
         && state.depth_test
@@ -1427,7 +1450,7 @@ fn primitive_fragment(
         }
         color
     };
-    write_fragment(target, state, idx, z, color, v.fog_depth)
+    write_fragment(target, state, [x, y], z, color, v.fog_depth)
 }
 
 fn window_position(target: &RenderTarget, state: &PipelineState, v: &Vertex) -> Option<[f64; 3]> {
@@ -1792,15 +1815,15 @@ mod tests {
             }),
         });
         let pixel = |t: &RenderTarget| t.stencil.as_ref().unwrap().pixels[0];
-        assert!(!write_fragment(&mut t, &state, 0, 0.2, [1.; 4], 0.));
+        assert!(!write_fragment(&mut t, &state, [0, 0], 0.2, [1.; 4], 0.));
         assert_eq!(pixel(&t), 0xa1);
         state.alpha_test = false;
-        assert!(!write_fragment(&mut t, &state, 0, 0.2, [1.; 4], 0.));
+        assert!(!write_fragment(&mut t, &state, [0, 0], 0.2, [1.; 4], 0.));
         assert_eq!(pixel(&t), 0xa2);
-        assert!(!write_fragment(&mut t, &state, 0, 0.8, [1.; 4], 0.));
+        assert!(!write_fragment(&mut t, &state, [0, 0], 0.8, [1.; 4], 0.));
         assert_eq!(pixel(&t), 0xa3);
         t.stencil.as_mut().unwrap().pixels[0] = 0xa2;
-        assert!(write_fragment(&mut t, &state, 0, 0.2, [1.; 4], 0.));
+        assert!(write_fragment(&mut t, &state, [0, 0], 0.2, [1.; 4], 0.));
         assert_eq!(pixel(&t), 0xad);
     }
 
@@ -2871,7 +2894,7 @@ mod tests {
         let uv = [[0., 0.], [8., 0.], [0., 8.]];
         let vertices = std::array::from_fn(|i| Vertex {
             pos: positions[i],
-            texcoord: [[uv[i][0], uv[i][1], 0., 1.]; 6],
+            texcoord: [[uv[i][0], uv[i][1], 0., 1.]; MAX_TEXTURE_STAGES],
             ..Default::default()
         });
         let stage = TextureStage {
@@ -2923,7 +2946,7 @@ mod tests {
         let uv = [[0., 0.], [8., 0.], [0., 8.]];
         let vertices = std::array::from_fn(|i| Vertex {
             pos: positions[i],
-            texcoord: [[uv[i][0], uv[i][1], 0., 1.]; 6],
+            texcoord: [[uv[i][0], uv[i][1], 0., 1.]; MAX_TEXTURE_STAGES],
             ..Default::default()
         });
         let stage = TextureStage {
@@ -3085,7 +3108,7 @@ mod projective_coordinate_tests {
             let uv = [[0., 1., 0.2, 1.], [2., 1., 0.4, 3.], [0., -1., 0.6, 1.]];
             let vertices = std::array::from_fn(|i| Vertex {
                 pos: [xy[i][0] * clip_w[i], xy[i][1] * clip_w[i], 0., clip_w[i]],
-                texcoord: [uv[i]; 6],
+                texcoord: [uv[i]; MAX_TEXTURE_STAGES],
                 ..Default::default()
             });
             let mut target = RenderTarget::new(N, N);
@@ -3151,14 +3174,17 @@ mod projective_coordinate_tests {
     #[test]
     fn clipping_interpolates_all_four_coordinates_before_projection() {
         let a = Vertex {
-            texcoord: [[1., 2., 3., 4.]; 6],
+            texcoord: [[1., 2., 3., 4.]; MAX_TEXTURE_STAGES],
             ..Default::default()
         };
         let b = Vertex {
-            texcoord: [[5., 6., 7., 8.]; 6],
+            texcoord: [[5., 6., 7., 8.]; MAX_TEXTURE_STAGES],
             ..Default::default()
         };
-        assert_eq!(lerp_vertex(&a, &b, 0.25).texcoord, [[2., 3., 4., 5.]; 6]);
+        assert_eq!(
+            lerp_vertex(&a, &b, 0.25).texcoord,
+            [[2., 3., 4., 5.]; MAX_TEXTURE_STAGES]
+        );
     }
     #[test]
     fn points_and_lines_preserve_homogeneous_coordinate_equivalence() {
@@ -3185,7 +3211,7 @@ mod projective_coordinate_tests {
                         0.25 * q,
                         0.5 * q,
                         q,
-                    ]; 6],
+                    ]; MAX_TEXTURE_STAGES],
                     ..Default::default()
                 });
                 let written = if line {

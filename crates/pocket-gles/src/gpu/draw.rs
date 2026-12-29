@@ -129,8 +129,7 @@ impl Renderer {
                     .point_coord_replace
                     .map(|enabled| if sprite && enabled { 1. } else { 0. });
             self.uniform_4fv(self.loc("pointReplace"), 1, replacements.as_ptr());
-            let high = [replacements[4], replacements[5], 0., 0.];
-            self.uniform_4fv(self.loc("pointReplaceHigh"), 1, high.as_ptr());
+            self.uniform_4fv(self.loc("pointReplaceHigh"), 1, replacements[4..].as_ptr());
         }
         self.point_drawing = mode == GL_POINTS;
         self.uniform_1f(
@@ -319,7 +318,11 @@ impl Renderer {
         if !self.untextured_active {
             for (i, name) in TEXTURE_MATRICES
                 .iter()
-                .take(if wide_draw { 6 } else { 4 })
+                .take(if wide_draw {
+                    self.coordinate_capacity
+                } else {
+                    4
+                })
                 .enumerate()
             {
                 let matrix = transforms.map(|t| &t.textures[i]).unwrap_or(&IDENTITY);
@@ -400,7 +403,7 @@ impl Renderer {
 
     pub(super) unsafe fn bind_draw_textures(
         &mut self,
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         wide_draw: bool,
         sampled_units: Option<u8>,
         stages: &[TextureStage],
@@ -410,7 +413,7 @@ impl Renderer {
     ) -> Result<(), String> {
         for (i, name) in names
             .into_iter()
-            .take(if wide_draw { 6 } else { 4 })
+            .take(if wide_draw { MAX_SAMPLERS } else { 4 })
             .enumerate()
         {
             // NV coordinate routes and sampled textures are independent.
@@ -583,7 +586,11 @@ impl Renderer {
             for (i, attr) in stream
                 .attributes
                 .iter()
-                .take(if wide_draw { 10 } else { 8 })
+                .take(if wide_draw {
+                    self.coordinate_capacity + 4
+                } else {
+                    8
+                })
                 .enumerate()
             {
                 if attr.is_none() {
@@ -695,17 +702,17 @@ impl Renderer {
             || self
                 .combiner
                 .as_ref()
-                .is_some_and(|(p, _)| (p.texture_units() | p.coordinate_units()) & 0x30 != 0);
-        if wide_draw && !self.wide_textures {
-            return Err("six texture coordinates exceed host shader limits".into());
+                .is_some_and(|(p, _)| !p.supports_texture_units(4));
+        if wide_draw && self.coordinate_capacity == 4 {
+            return Err("texture coordinates exceed host shader limits".into());
         }
         let attribute_limit = if wide_draw || self.last_wide_draw {
-            10
+            self.coordinate_capacity + 4
         } else {
             8
         };
         if wide_draw != self.last_wide_draw {
-            // Clear locations 8/9 once when returning to the compact path.
+            // Clear the extended attributes once when returning to the compact path.
             self.attribute_layout = None;
             self.stream_layout = None;
         }
@@ -807,11 +814,11 @@ impl Renderer {
             self.uniform_4fv(self.loc("logicLevels"), 1, levels.as_ptr());
             self.uniform_1i(
                 self.loc("logicDestination"),
-                if self.wide_textures { 6 } else { 4 },
+                if self.coordinate_capacity > 4 { 5 } else { 4 },
             );
             let loc = self.loc("logicSize");
             (self.gl.Uniform2f)(loc, self.width as f32, self.height as f32);
-            (self.gl.ActiveTexture)(GL_TEXTURE0 + if self.wide_textures { 6 } else { 4 });
+            (self.gl.ActiveTexture)(GL_TEXTURE0 + if self.coordinate_capacity > 4 { 5 } else { 4 });
             if self.logic_destination == 0 {
                 (self.gl.GenTextures)(1, &mut self.logic_destination);
             }

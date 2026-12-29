@@ -15,6 +15,8 @@ mod es11;
 #[cfg(test)]
 mod lifecycle_tests;
 mod nv_combiner;
+mod nv_extensions;
+mod nv_state;
 
 pub(crate) use egl_context::{enter_gl_thread, enter_thread, needs_thread_switch};
 use egl_context::{EglContext, EglThread};
@@ -506,11 +508,21 @@ struct Compression {
 
 fn compression(driver: GlesDriver) -> impl Iterator<Item = &'static Compression> {
     use pocket_gles::*;
-    const BASE: Compression = Compression {
-        names: "GL_EXT_texture_compression_dxt1 GL_OES_compressed_paletted_texture",
+    const DXT1: Compression = Compression {
+        names: "GL_EXT_texture_compression_dxt1",
         formats: &[
             GL_COMPRESSED_RGB_S3TC_DXT1_EXT,
             GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+        ],
+    };
+    // These drivers do not enumerate DXT1 RGBA. Direct uploads still work.
+    const NV_DXT1: Compression = Compression {
+        formats: &[GL_COMPRESSED_RGB_S3TC_DXT1_EXT],
+        ..DXT1
+    };
+    const PALETTES: Compression = Compression {
+        names: "GL_OES_compressed_paletted_texture",
+        formats: &[
             GL_PALETTE4_RGB8_OES,
             GL_PALETTE4_RGBA8_OES,
             GL_PALETTE4_R5_G6_B5_OES,
@@ -537,10 +549,12 @@ fn compression(driver: GlesDriver) -> impl Iterator<Item = &'static Compression>
             GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG, GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG],
     };
     let families: &'static [Compression] = match driver {
-        GlesDriver::Generic => &[BASE, DXT35, OTHER],
-        GlesDriver::Gizmondo | GlesDriver::Companion => &[BASE],
+        GlesDriver::Generic => &[DXT1, PALETTES, DXT35, OTHER],
+        GlesDriver::Gizmondo => &[DXT1, PALETTES],
+        GlesDriver::Companion => &[PALETTES, NV_DXT1],
         GlesDriver::GoForce5500 => &[
-            BASE,
+            PALETTES,
+            NV_DXT1,
             Compression {
                 names: "GL_EXT_texture_compression_s3tc",
                 ..DXT35
@@ -569,7 +583,9 @@ fn extensions() -> String {
     match profile {
         GlesDriver::Generic => names
             .push_str(" GL_ARB_texture_env_combine GL_OES_point_size_array GL_OES_point_sprite"),
-        GlesDriver::GoForce5500 => names.push_str(" GL_OES_vertex_buffer_object"),
+        GlesDriver::GoForce5500 => names.push_str(
+            " GL_OES_vertex_buffer_object GL_NV_attrib_stack GL_NV_residence GL_OES_draw_texture",
+        ),
         GlesDriver::Gizmondo | GlesDriver::Companion => {}
     }
     if nv_combiner::enabled() {
@@ -1822,8 +1838,22 @@ fn gl_get_error(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     Ok(DispatchOutcome::ReturnedR0(e))
 }
 
+fn split_sc15(ctx: &CallCtx<'_>) -> bool {
+    ctx.kernel
+        .gles_local_ordinals
+        .get("libgles_cm.dll")
+        .is_some_and(|table| {
+            table
+                .values()
+                .any(|name| name == "glEGLImageTargetTexture2DOES")
+        })
+}
+
 /// Capabilities shared by integer/float getters, with the correct arity.
-fn gl_capability(pname: u32) -> Option<Vec<f32>> {
+fn gl_capability(ctx: &CallCtx<'_>, pname: u32) -> Option<Vec<f32>> {
+    let profile = driver();
+    let measured = profile.has_measured_limits();
+    let [model, projection, texture] = profile.matrix_limits();
     Some(match pname {
         0x0d3a => with_ctx(|c| c.max_viewport_dims())
             .map(|v| v as f32)
@@ -1831,15 +1861,33 @@ fn gl_capability(pname: u32) -> Option<Vec<f32>> {
         0x0d50 => vec![with_ctx(|c| c.subpixel_bits()) as f32],
         0x846d | 0x0b12 => with_ctx(|c| c.primitive_size_range(true)).to_vec(),
         0x846e | 0x0b22 => with_ctx(|c| c.primitive_size_range(false)).to_vec(),
-        // glReadPixels supports this pair in both rendering backends.
+        0x8b9a | 0x8b9b
+            if profile == GlesDriver::Companion
+                || (profile == GlesDriver::GoForce5500 && with_ctx(|c| c.target.rgb565)) =>
+        {
+            vec![if pname == 0x8b9a {
+                pocket_gles::GL_UNSIGNED_SHORT_5_6_5
+            } else {
+                pocket_gles::GL_RGB
+            } as f32]
+        }
+        0x80e8 | 0x80e9 if measured => vec![4096.],
+        0x8871 if measured => vec![with_ctx(|c| c.nv_texture_coordinate_capacity()) as f32],
+        0x8872 if measured => vec![with_ctx(|c| c.texture_unit_capacity()) as f32],
+        // Fixed-function stages, image units and client coordinates differ.
+        // Only the split SC15 DLL exports the EGL image entry point.
+        pocket_gles::GL_MAX_TEXTURE_UNITS if profile.supports_ar11() => {
+            let split = split_sc15(ctx);
+            vec![if split { 2. } else { 4. }]
+        }
         0x8b9a => vec![pocket_gles::GL_UNSIGNED_BYTE as f32],
         0x8b9b => vec![pocket_gles::GL_RGBA as f32],
-        pocket_gles::GL_MAX_TEXTURE_SIZE => vec![1024.],
+        pocket_gles::GL_MAX_TEXTURE_SIZE => vec![profile.max_texture_size() as f32],
         pocket_gles::GL_MAX_LIGHTS => vec![8.],
         pocket_gles::GL_MAX_TEXTURE_UNITS => vec![with_ctx(|c| c.texture_unit_capacity()) as f32],
-        pocket_gles::GL_MAX_MODELVIEW_STACK_DEPTH
-        | pocket_gles::GL_MAX_PROJECTION_STACK_DEPTH
-        | pocket_gles::GL_MAX_TEXTURE_STACK_DEPTH => vec![16.],
+        pocket_gles::GL_MAX_MODELVIEW_STACK_DEPTH => vec![model as f32],
+        pocket_gles::GL_MAX_PROJECTION_STACK_DEPTH => vec![projection as f32],
+        pocket_gles::GL_MAX_TEXTURE_STACK_DEPTH => vec![texture as f32],
         pocket_gles::GL_DEPTH_BITS => vec![with_ctx(|c| {
             if c.target.depth.is_empty() {
                 0.
@@ -1853,7 +1901,7 @@ fn gl_capability(pname: u32) -> Option<Vec<f32>> {
             vec![with_ctx(|c| if c.target.rgb565 { 5. } else { 8. })]
         }
         pocket_gles::GL_GREEN_BITS => vec![with_ctx(|c| if c.target.rgb565 { 6. } else { 8. })],
-        pocket_gles::GL_MAX_TEXTURE_LOD_BIAS_EXT => vec![4.],
+        pocket_gles::GL_MAX_TEXTURE_LOD_BIAS_EXT => vec![profile.max_lod_bias()],
         pocket_gles::GL_NUM_COMPRESSED_TEXTURE_FORMATS => vec![compressed_formats().count() as f32],
         pocket_gles::GL_COMPRESSED_TEXTURE_FORMATS => {
             compressed_formats().map(|v| v as f32).collect()
@@ -2498,24 +2546,34 @@ fn egl_create_window_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         set_egl_error(pocket_gles::EGL_BAD_MATCH);
         return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
     }
+    let window = ctx.arg_u32(2)?;
+    // WinCE parses the deprecated null-window size hints but its native
+    // window factory cannot allocate a window on the default display.
+    let null_window = window == 0 && driver().has_measured_limits();
     // The 2005-10-13 GoForce driver never reads attrib_list here (including
     // its address). Keep that device behavior: applications can reuse their
     // eglChooseConfig list. Other profiles retain EGL attribute validation.
     if !with_ctx(|c| c.driver.is_gizmondo()) {
         let attribs = ctx.arg_u32(3)?;
         match egl_config::read_pairs(ctx, attribs)? {
-            Some(pairs) if pairs.is_empty() => {}
+            Some(pairs)
+                if pairs.iter().all(|&(key, _)| {
+                    null_window && matches!(key, pocket_gles::EGL_WIDTH | pocket_gles::EGL_HEIGHT)
+                }) => {}
             _ => {
                 set_egl_error(pocket_gles::EGL_BAD_ATTRIBUTE);
                 return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
             }
         }
     }
-    if ctx.arg_u32(2)? == 0 {
-        set_egl_error(pocket_gles::EGL_BAD_NATIVE_WINDOW);
+    if window == 0 {
+        set_egl_error(if null_window {
+            pocket_gles::EGL_BAD_ALLOC
+        } else {
+            pocket_gles::EGL_BAD_NATIVE_WINDOW
+        });
         return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
     }
-    let window = ctx.arg_u32(2)?;
     let config = ctx.arg_u32(1)?;
     if egl_config::Config::from_handle(config)
         .unwrap()
@@ -3010,16 +3068,20 @@ fn egl_get_error(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError>
     ))
 }
 
+const EGL_CLIENT_APIS: u32 = 0x308d;
+
 fn egl_query_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     if !egl_config_display(ctx)? {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let name = ctx.arg_u32(1)?;
     let text = match name {
-        EGL_VENDOR if driver().supports_combiners() => "NVIDIA Corporation",
+        EGL_VENDOR if driver().supports_combiners() => "NVIDIA",
         EGL_VENDOR => "PocketHLE",
         EGL_VERSION => egl_version().1,
-        EGL_EXTENSIONS if has_system_time() => "EGL_NV_system_time",
+        EGL_CLIENT_APIS if driver().supports_ar11() => "OpenGL_ES",
+        EGL_EXTENSIONS if has_system_time() => "EGL_NV_nullwindow EGL_NV_system_time",
+        EGL_EXTENSIONS if driver() == GlesDriver::Companion => "EGL_NV_nullwindow",
         EGL_EXTENSIONS => "",
         _ => {
             set_egl_error(pocket_gles::EGL_BAD_PARAMETER);
@@ -3475,7 +3537,9 @@ fn is_timer_proc(name: &str) -> bool {
 }
 
 pub(crate) fn is_egl_only_proc(name: &str) -> bool {
-    nv_combiner::is_entry_point(name) || is_timer_proc(name)
+    nv_combiner::is_entry_point(name)
+        || is_timer_proc(name)
+        || nv_extensions::lookup(name).is_some()
 }
 
 fn egl_no_surface(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
@@ -3523,7 +3587,7 @@ pub(crate) fn egl_get_proc_address_for(
     {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if GOFORCE_5500_VBO_EXPORTS.contains(&name.as_ref()) && !driver().supports_ar11() {
+    if nv_extensions::lookup(&name).is_some_and(|(_, supported)| !supported(ctx)) {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let address = modules
@@ -3616,10 +3680,10 @@ fn handler_for(name: &str) -> Option<crate::Handler> {
         "glGetBooleanv" => es11::get_boolean,
         "glGetFixedv" => es11::get_fixed,
         "glGetPointerv" => es11::get_pointer,
-        "glGetBufferParameteriv" | "glGetBufferParameterivOES" => es11::get_buffer,
+        "glGetBufferParameteriv" => es11::get_buffer,
         "glIsEnabled" => es11::is_enabled,
         "glIsTexture" => es11::is_texture,
-        "glIsBuffer" | "glIsBufferOES" => es11::is_buffer,
+        "glIsBuffer" => es11::is_buffer,
         "glColor4ub" => es11::color4ub,
         "glClipPlanef" => es11::clip_f,
         "glClipPlanex" => es11::clip_x,
@@ -3734,13 +3798,11 @@ fn handler_for(name: &str) -> Option<crate::Handler> {
         "glReadPixels" => gl_read_pixels,
 
         // buffer objects
-        "glGetBufferSubDataOES" => es11::get_buffer_sub_data,
-        "glGetBufferPointervOES" => es11::get_buffer_pointer,
-        "glGenBuffers" | "glGenBuffersOES" => gl_gen_buffers,
-        "glDeleteBuffers" | "glDeleteBuffersOES" => gl_delete_buffers,
-        "glBindBuffer" | "glBindBufferOES" => gl_bind_buffer,
-        "glBufferData" | "glBufferDataOES" => gl_buffer_data,
-        "glBufferSubData" | "glBufferSubDataOES" => gl_buffer_sub_data,
+        "glGenBuffers" => gl_gen_buffers,
+        "glDeleteBuffers" => gl_delete_buffers,
+        "glBindBuffer" => gl_bind_buffer,
+        "glBufferData" => gl_buffer_data,
+        "glBufferSubData" => gl_buffer_sub_data,
 
         // Matrix-palette skinning (OES_matrix_palette). The rasterizer
         // transforms by the modelview alone, so a skinned mesh renders
@@ -3917,30 +3979,6 @@ const EXTRA_NAMED_EXPORTS: [&str; 43] = [
     "eglSwapIntervalNV",
 ];
 
-// Names used by the early GoForce VBO extension before the core GLES 1.1 spelling.
-const GOFORCE_5500_VBO_EXPORTS: [&str; 9] = [
-    "glGetBufferParameterivOES",
-    "glIsBufferOES",
-    "glGenBuffersOES",
-    "glDeleteBuffersOES",
-    "glBindBufferOES",
-    "glBufferDataOES",
-    "glBufferSubDataOES",
-    "glGetBufferSubDataOES",
-    "glGetBufferPointervOES",
-];
-
-fn goforce_5500_vbo(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if !driver().supports_ar11() {
-        with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_OPERATION));
-        return Ok(VOID);
-    }
-    let pocket_pe::ImportBinding::Name(name) = &ctx.thunk.binding else {
-        return Ok(VOID);
-    };
-    handler_for(name).unwrap()(ctx)
-}
-
 const EGL_NAMED_EXPORTS: &[&str] = &[
     "eglGetDisplay",
     "eglInitialize",
@@ -3981,6 +4019,7 @@ const EGL_NAMED_EXPORTS: &[&str] = &[
 
 pub fn register(d: &mut WinCeDispatcher) {
     nv_combiner::register(d);
+    nv_extensions::register(d);
     for (name, handler) in TIMER_PROCS {
         d.register_handler("libgles_cm.dll", name, handler);
     }
@@ -4003,9 +4042,6 @@ pub fn register(d: &mut WinCeDispatcher) {
                 continue;
             };
             d.register_handler(dll, name, handler);
-        }
-        for name in GOFORCE_5500_VBO_EXPORTS {
-            d.register_handler(dll, name, goforce_5500_vbo);
         }
         // Games import these libraries purely by ordinal, so the
         // ordinal spellings the loader produces need to reach the same
@@ -4583,13 +4619,13 @@ mod tests {
         let mut kernel = fresh_kernel();
         for (profile, textures, coords, formats) in [
             (GlesDriver::Generic, 4, 4, 21),
-            (GlesDriver::Companion, 4, 4, 12),
+            (GlesDriver::Companion, 4, 4, 11),
             (GlesDriver::Gizmondo, 4, 4, 12),
-            (GlesDriver::GoForce5500, 5, 6, 14),
+            (GlesDriver::GoForce5500, 5, 8, 13),
         ] {
             set_driver(profile);
             for (pname, value) in [
-                (GL_MAX_TEXTURE_UNITS, textures),
+                (GL_MAX_TEXTURE_UNITS, 4),
                 (GL_NUM_COMPRESSED_TEXTURE_FORMATS, formats),
             ] {
                 call(&mut cpu, &mut kernel, gl_get_integerv, &[pname, SCRATCH]);
@@ -4602,6 +4638,15 @@ mod tests {
                 call(&mut cpu, &mut kernel, handler, &[GL_TEXTURE0 + limit - 1]);
                 assert_eq!(with_ctx(|c| c.take_error()), GL_NO_ERROR);
                 call(&mut cpu, &mut kernel, handler, &[GL_TEXTURE0 + limit]);
+                assert_eq!(
+                    with_ctx(|c| c.take_error()),
+                    if profile.has_measured_limits() {
+                        GL_INVALID_OPERATION
+                    } else {
+                        GL_INVALID_ENUM
+                    }
+                );
+                call(&mut cpu, &mut kernel, handler, &[GL_TEXTURE0 + 32]);
                 assert_eq!(with_ctx(|c| c.take_error()), GL_INVALID_ENUM);
             }
             assert_eq!(
@@ -4800,6 +4845,13 @@ mod tests {
             let names: std::collections::HashSet<_> = text.split_whitespace().collect();
             assert_eq!(names.len(), text.split_whitespace().count());
             assert_eq!(names.contains("GL_NV_combiner_program"), !generic);
+            for name in [
+                "GL_OES_draw_texture",
+                "GL_NV_attrib_stack",
+                "GL_NV_residence",
+            ] {
+                assert_eq!(names.contains(name), sc15);
+            }
             assert_eq!(names.contains("GL_EXT_bgra"), !generic && !sc15);
             assert_eq!(
                 names.contains("GL_NV_texture_compression_dxt1"),
@@ -4856,10 +4908,40 @@ mod tests {
                     .any(|name| name == "EGL_NV_system_time"),
                 sc15
             );
-            for name in GOFORCE_5500_VBO_EXPORTS
-                .into_iter()
-                .chain(TIMER_PROCS.map(|(name, _)| name))
-            {
+            assert_eq!(
+                egl_names
+                    .split_whitespace()
+                    .any(|name| name == "EGL_NV_nullwindow"),
+                matches!(profile, GlesDriver::Companion | GlesDriver::GoForce5500)
+            );
+            let vendor = call(
+                &mut cpu,
+                &mut kernel,
+                egl_query_string,
+                &[DISPLAY_HANDLE, EGL_VENDOR],
+            );
+            assert_eq!(
+                kernel
+                    .gles_strings
+                    .get(if generic { "PocketHLE" } else { "NVIDIA" }),
+                Some(&vendor)
+            );
+            let apis = call(
+                &mut cpu,
+                &mut kernel,
+                egl_query_string,
+                &[DISPLAY_HANDLE, EGL_CLIENT_APIS],
+            );
+            if sc15 {
+                assert_eq!(kernel.gles_strings.get("OpenGL_ES"), Some(&apis));
+            } else {
+                assert_eq!(apis, 0);
+                assert_eq!(
+                    call(&mut cpu, &mut kernel, egl_get_error, &[]),
+                    EGL_BAD_PARAMETER
+                );
+            }
+            for (name, _) in TIMER_PROCS {
                 kernel
                     .dynamic_exports
                     .entry(pocket_kernel::GLES_CM_MODULE_HANDLE)
@@ -5898,7 +5980,11 @@ mod tests {
         reset_for_session();
         assert!(!with_ctx(|c| c.state.point_sprite));
         assert!(!with_ctx(|c| c.point_size_array.enabled));
-        assert_eq!(with_ctx(|c| c.state.point_coord_replace), [false; 6]);
+        assert!(with_ctx(|c| c
+            .state
+            .point_coord_replace
+            .iter()
+            .all(|v| !*v)));
     }
 
     #[test]

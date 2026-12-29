@@ -91,7 +91,7 @@ fn bind(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     }
     let name = ctx.arg_u32(1)?;
     if !with_ctx(|c| c.combiner_programs.bind(name)) {
-        return Ok(error(GL_INVALID_OPERATION));
+        return Ok(error(pocket_gles::GL_OUT_OF_MEMORY));
     }
     Ok(VOID)
 }
@@ -119,7 +119,7 @@ fn load(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
         Ok(program) => program,
         Err(_) => return Ok(error(GL_INVALID_OPERATION)),
     };
-    if program.requires_sc15() && !super::driver().supports_ar11() {
+    if !program.supports_driver(super::driver()) {
         return Ok(error(GL_INVALID_OPERATION));
     }
     if with_ctx(|c| {
@@ -331,6 +331,22 @@ mod tests {
     }
 
     #[test]
+    fn binding_an_unused_name_reserves_it_without_generation() {
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        for driver in [GlesDriver::Companion, GlesDriver::GoForce5500] {
+            gles::reset_for_session();
+            gles::set_driver(driver);
+            call(&mut cpu, &mut kernel, bind, &[TARGET, 1]);
+            assert_eq!(with_ctx(|c| c.take_error()), 0);
+            call(&mut cpu, &mut kernel, generate, &[1, SCRATCH]);
+            assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), 2);
+            assert_eq!(with_ctx(|c| c.take_error()), 0);
+        }
+        gles::reset_for_session();
+    }
+
+    #[test]
     fn upload_and_failed_replacement_preserve_the_program_and_constants() {
         setup();
         let mut cpu = fresh_cpu();
@@ -383,7 +399,8 @@ mod tests {
         call(&mut cpu, &mut kernel, delete, &[1, SCRATCH]);
         assert!(with_ctx(|c| c.combiner_programs.active().is_none()));
         call(&mut cpu, &mut kernel, bind, &[TARGET, name]);
-        assert_eq!(with_ctx(|c| c.take_error()), GL_INVALID_OPERATION);
+        assert_eq!(with_ctx(|c| c.take_error()), 0);
+        assert!(with_ctx(|c| c.combiner_programs.active().is_none()));
         gles::reset_for_session();
     }
 
@@ -399,7 +416,9 @@ mod tests {
         for (handler, deleting) in [(generate as crate::Handler, false), (delete, true)] {
             if deleting {
                 assert_eq!(with_ctx(|c| c.combiner_programs.generate()), Some(1));
-                cpu.write_mem(end, &1u32.to_le_bytes()).unwrap();
+                // An implicit name can be detected through the next generation.
+                assert!(with_ctx(|c| c.combiner_programs.bind(2)));
+                cpu.write_mem(end, &2u32.to_le_bytes()).unwrap();
             }
             cpu.write_reg(ArmReg::R0, 2).unwrap();
             cpu.write_reg(ArmReg::R1, end).unwrap();
@@ -410,7 +429,7 @@ mod tests {
             })
             .is_err());
         }
-        assert!(with_ctx(|c| c.combiner_programs.bind(1)));
+        assert_eq!(with_ctx(|c| c.combiner_programs.generate()), Some(3));
         gles::reset_for_session();
     }
 
@@ -425,9 +444,10 @@ mod tests {
         }
         call(&mut cpu, &mut kernel, generate, &[1, SCRATCH]);
         assert_eq!(cpu.read_u32_le(SCRATCH).unwrap(), 1);
+        assert!(with_ctx(|c| c.combiner_programs.bind(2)));
         call(&mut cpu, &mut kernel, delete, &[2, u32::MAX - 3]);
         assert_eq!(with_ctx(|c| c.take_error()), GL_INVALID_VALUE);
-        assert!(with_ctx(|c| c.combiner_programs.bind(1)));
+        assert_eq!(with_ctx(|c| c.combiner_programs.generate()), Some(3));
         gles::reset_for_session();
     }
     #[test]

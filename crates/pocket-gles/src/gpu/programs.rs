@@ -8,7 +8,7 @@ pub(super) struct Inputs<'a> {
     pub(super) vertices: &'a [Vertex],
     pub(super) stages: &'a [TextureStage],
     pub(super) textures: &'a HashMap<u32, Texture>,
-    pub(super) names: [u32; 6],
+    pub(super) names: [u32; MAX_TEXTURE_STAGES],
     pub(super) transforms: Option<&'a VertexTransforms>,
     pub(super) stream: Option<&'a VertexStream>,
 }

@@ -269,8 +269,12 @@ impl NativeSurfaceSnapshot {
         logical_width: u32,
         logical_height: u32,
         render_policy: u8,
+        driver: GlesDriver,
     ) -> Result<Renderer, String> {
         self.validate()?;
+        if driver.is_goforce() && self.depth_format != DEPTH16 {
+            return Err("invalid GoForce depth format".into());
+        }
         if logical_width == 0
             || logical_height == 0
             || logical_width > self.width
@@ -280,7 +284,7 @@ impl NativeSurfaceSnapshot {
         }
         let mut previous = platform::SavedCurrent::capture()?;
         let result = (|| {
-            let mut gpu = Renderer::new(logical_width, logical_height)?;
+            let mut gpu = Renderer::for_driver(logical_width, logical_height, driver)?;
             if gpu.depth_format != self.depth_format {
                 gpu.depth_format = self.depth_format;
                 gpu.width = 0;

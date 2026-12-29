@@ -307,7 +307,7 @@ fn gpu_only_texture_snapshot_outlives_the_original_gl_contexts() {
                 &vertices,
                 &stages,
                 &HashMap::from([(1, texture)]),
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
             )
             .unwrap();
         consumer.read(&mut target).unwrap();

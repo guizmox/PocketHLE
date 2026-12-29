@@ -175,7 +175,7 @@ profile’s `name` through `GL_RENDERER` and `vendor` through `GL_VENDOR`.
 Native Direct3D Mobile uses the same name for the adapter description
 and reports the profile’s numeric vendor and device IDs when specified.
 This includes the GoForce 4500 when Gizmondo speed emulation is enabled.
-Without GPU timing, these queries use the following values.
+Without timing, the GoForce drivers still identify NVIDIA and the selected GoForce model. Other drivers use these defaults.
 
 | Query | Reported value |
 | --- | --- |
@@ -523,7 +523,7 @@ reader fences and GPU/CPU pixel authority are separate contracts and unchanged.
 
 Only live surfaces reserve windows. Keep a deleted current surface's backing
 until a successful switch. Recreate with a fresh handle. Ordinary profiles
-reject duplicate live windows. GoForce accepts them.
+reject duplicate live windows. The Gizmondo driver reuses the live handle.
 
 ### Preserve the selected EGL color precision
 
@@ -624,7 +624,7 @@ before upload. Preserve strides, VBO bindings, clipping and indexing.
 
 ### PVRTC texture capability
 
-Both renderers expose `GL_IMG_texture_compression_pvrtc` and all four PVRTC1
+The generic profile exposes `GL_IMG_texture_compression_pvrtc` on both renderers and all four PVRTC1
 RGB/RGBA 2/4 bpp formats. Accept whole levels including small mips. Reject
 partial rectangles. Decode to RGBA when native support is unavailable.
 
@@ -651,35 +651,47 @@ Gizmondo and GoForce 5500 expose `GL_NV_combiner_program` to the whole
 session, including dynamically loaded libraries. Driver selection does
 not depend on strings in the executable or on timing emulation.
 
-| GLES1 profile | Texture units | Coordinate sets | Advertised compression |
-| --- | ---: | ---: | --- |
-| Gizmondo / AR10 companion | 4 | 4 | DXT1, palettes |
-| GoForce 5500 | 5 | 6 | DXT1/3/5, palettes |
-| Generic | 4 | 4 | DXT1/3/5, palettes, ATC, PVRTC |
+| Driver | Fixed units reported | Image units | Coordinate sets | Max texture |
+| --- | ---: | ---: | ---: | ---: |
+| Gizmondo 3200 | 4 | 4 | 4 | 1024 |
+| 4500 companion 3700 | 4 | 4 | 4 | 256 |
+| 5500 combined / split | 4 / 2 | 5 | 8 | 1024 |
 
-The native renderer limits both counts to four on hosts without extended
-coordinate support. `GL_MAX_TEXTURE_UNITS` counts textures only.
-Only the 5500 exposes the OES buffer procedures via `eglGetProcAddress`.
+The 3200 row describes emulator limits. The 3700 and 5500 values come from
+the WinCE drivers. A companion exporting `glEGLImageTargetTexture2DOES`
+identifies the split SC15 driver. Both 5500 versions accept five textures.
+Native rendering uses four, six or eight coordinate sets according to host
+limits. The software renderer supports the full profile.
 
-- **4500 / AR10 companion** accepts BGR and BGRA uploads and readback.
-  The SDK's `GL_NV_texture_compression_dxt1` name shares the EXT decoder.
-  Driver 3700 routes `eglSwapIntervalNV(display, interval)` to the standard
-  EGL call. The advertised interval range is fixed at one.
-- **5500** reports GLES-CM 1.0 and EGL 1.2, matching the combined and split
-  SC15 drivers. It advertises S3TC for DXT1/3/5. Both WinCE drivers
-  report 1 MHz for `EGL_NV_system_time` but return `GetTickCount` in
-  milliseconds. PocketHLE preserves this mismatch and the 32-bit wrap.
+- **4500** supports BGR/BGRA transfers and the SDK's NV alias for EXT DXT1.
+  The 3700 driver routes `eglSwapIntervalNV` to the standard call at interval one.
+- **5500** reports GLES-CM 1.0 and EGL 1.2. It adds DXT3/5, OES buffer
+  objects, texture rectangles with per-texture crops, NV attribute stacks
+  and residency queries. Live objects keep backing storage without simulated
+  eviction. Buffer mapping fails as on WinCE. Both SC15 drivers report 1 MHz
+  for `EGL_NV_system_time` but return 32-bit millisecond ticks.
+- **3700 and 5500** enumerate ten palettes then DXT1 RGB and any additional
+  S3TC formats. Direct DXT1 RGBA uploads still work. Both expose the NV stack
+  procedures. On the default WinCE display a valid null-window request
+  returns `EGL_BAD_ALLOC`. No substitute surface is created.
 
-These version strings identify the drivers. PocketHLE advertises only the
-implemented subset of their extensions.
+PocketHLE does not expose `GL_NV_render_alpha_to_green` (3700),
+`EGL_NV_alpha_mask` (combined 5500) or EGL image sharing (split 5500).
+The image entry point above is used only to identify the driver.
+
+GoForce uses Z16 on surfaces with depth. For opaque RGB565 writes with
+`GL_DITHER` enabled, both backends approximate the hardware pattern with
+a 2×2 ordered matrix at guest resolution. Blending and logic operations
+bypass this approximation. The exact silicon pattern is unknown.
 
 For a generic GLES1 session, opt in to AR10 with
 `POCKETHLE_EXPERIMENTAL_NV_COMBINER=1` before launch. This also requires
 an imported companion `libGLES_CM.dll` exporting `eglSwapIntervalNV`.
 PocketHLE reads its export table without running the DLL. The seven NV
-procedures are resolved through `eglGetProcAddress`.
+combiner procedures are resolved through `eglGetProcAddress`.
 
-Target `0x890A` accepts binary format `0x890B`. After the four-byte magic,
+Binding a new nonzero name creates a program. Target `0x890A` accepts
+binary format `0x890B`. After the four-byte magic,
 one byte selects the result register (high two bits) and stage count (low
 six bits). Each stage occupies 21 bytes. Supported operations include paired
 products and sums of products. Unsupported encodings fail at upload without
@@ -689,8 +701,9 @@ evaluates the same decoded operations.
 | Program | Limits |
 | --- | --- |
 | AR10 (GoForce 4500 driver 3700) | Up to four stages, four coordinates, four constants and two temporaries. RGB arrays, signed quarter units up to ±1.75 and output saturation. |
-| AR11 (GoForce 5500 only) | Up to twelve stages, six coordinates, signed quarter-unit literals, additional registers |
-| Five or six coordinates | Attributes 8/9 require ten attributes, ten varying vectors and seven fragment texture units |
+| AR11 (GoForce 5500 only) | Up to twelve stages, eight coordinates, signed quarter-unit literals, additional registers |
+| Five or six coordinates | Requires ten attributes, ten varying vectors and six fragment texture units |
+| Seven or eight coordinates | Requires twelve attributes, twelve varying vectors and six fragment texture units |
 
 Both drivers truncate uploaded constants to a signed magnitude with eight
 fractional bits. PocketHLE models register writes on the same grid, rounding

@@ -182,7 +182,11 @@ impl MatrixStack {
     /// Push a copy of the current matrix. Returns `false` on overflow,
     /// which the caller reports as `GL_STACK_OVERFLOW`.
     pub fn push(&mut self) -> bool {
-        if self.saved.len() + 1 >= self.depth_limit {
+        self.push_with_limit(self.depth_limit)
+    }
+
+    pub(crate) fn push_with_limit(&mut self, limit: usize) -> bool {
+        if self.saved.len() + 1 >= limit {
             return false;
         }
         self.saved.push(self.current);

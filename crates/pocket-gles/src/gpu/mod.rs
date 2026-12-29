@@ -34,10 +34,11 @@ mod shared_present_tests;
 mod shared_root_tests;
 use crate::{
     consts::*,
+    context::GlesDriver,
     matrix::{Matrix4, IDENTITY},
     raster::{
         BlendFactor, CompareFunc, CullMode, FogMode, FogSource, FrontFace, PipelineState,
-        RenderTarget, TexEnvMode, TextureStage, Vertex,
+        RenderTarget, TexEnvMode, TextureStage, Vertex, MAX_TEXTURE_STAGES,
     },
     texture::{Filter, Texture, Wrap},
 };
@@ -77,12 +78,24 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::{c_char, c_void, CStr, CString},
 };
+// Position, color, normal/fog, provoking vertex/point size, then the
+// texture coordinates, split around the two legacy attributes at 6/7.
+const MAX_ATTRIBUTES: usize = MAX_TEXTURE_STAGES + 4;
+const MAX_SAMPLERS: usize = 5;
+
+#[cfg(test)]
+fn texture_names(names: &[u32]) -> [u32; MAX_TEXTURE_STAGES] {
+    let mut slots = [0; MAX_TEXTURE_STAGES];
+    slots[..names.len()].copy_from_slice(names);
+    slots
+}
+
 pub struct VertexTransforms {
     pub lighting: crate::lighting::LightingState,
     pub normal_matrix: Matrix4,
     pub projection: Matrix4,
     pub modelview: Matrix4,
-    pub textures: [Matrix4; 6],
+    pub textures: [Matrix4; MAX_TEXTURE_STAGES],
 }
 /// Host-owned snapshots only. Guest addresses never reach the native driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,8 +111,8 @@ pub(crate) struct VertexStream {
     pub vertex_store: Option<geometry::Binding>,
     pub index_store: Option<geometry::Binding>,
     pub bytes: Vec<u8>,
-    pub attributes: [Option<StreamAttribute>; 10],
-    pub constants: [[f32; 4]; 10],
+    pub attributes: [Option<StreamAttribute>; MAX_ATTRIBUTES],
+    pub constants: [[f32; 4]; MAX_ATTRIBUTES],
     pub count: usize,
     pub indices: Vec<u16>,
     pub coverage: Vec<u8>,
@@ -159,7 +172,7 @@ impl VertexStream {
         if count == 0 || count > 65536 {
             return false;
         }
-        let mut fields = [None; 8];
+        let mut fields = [None; MAX_ATTRIBUTES];
         let mut stride = 0usize;
         for (slot, attribute) in self.attributes.iter().enumerate() {
             let Some(attribute) = attribute else {
@@ -233,7 +246,7 @@ impl VertexStream {
 /// lighting aliases the position attribute instead of uploading it twice.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct VertexLayout {
-    attributes: [Option<(i32, usize)>; 10],
+    attributes: [Option<(i32, usize)>; MAX_ATTRIBUTES],
     floats: usize,
     prelit: bool,
     point_sizes: bool,
@@ -254,7 +267,7 @@ impl VertexLayout {
     ) -> Self {
         let lighting = transforms.is_some_and(|t| t.lighting.enabled);
         let mut layout = Self {
-            attributes: [None; 10],
+            attributes: [None; MAX_ATTRIBUTES],
             floats: 8,
             prelit: transforms.is_none(),
             point_sizes: false,
@@ -296,7 +309,7 @@ impl VertexLayout {
         } else {
             provoking.color
         });
-        for unit in 0..6 {
+        for unit in 0..MAX_TEXTURE_STAGES {
             if let Some((size, _)) = self.attributes[texture_attribute(unit)] {
                 out.extend_from_slice(&vertex.texcoord[unit][..size as usize]);
             }
@@ -373,45 +386,41 @@ pub(crate) fn texture_attribute(unit: usize) -> usize {
         unit + 4
     }
 }
-const TEXTURE_MATRICES: [&str; 6] = [
+const TEXTURE_MATRICES: [&str; MAX_TEXTURE_STAGES] = [
     "textureMatrix0",
     "textureMatrix1",
     "textureMatrix2",
     "textureMatrix3",
     "textureMatrix4",
     "textureMatrix5",
+    "textureMatrix6",
+    "textureMatrix7",
 ];
-const SAMPLERS: [&str; 6] = [
-    "sampler0", "sampler1", "sampler2", "sampler3", "sampler4", "sampler5",
-];
-const ENVIRONMENTS: [&str; 6] = ["env0", "env1", "env2", "env3", "env4", "env5"];
-const LOD_LIMITS: [&str; 6] = [
+const SAMPLERS: [&str; MAX_SAMPLERS] = ["sampler0", "sampler1", "sampler2", "sampler3", "sampler4"];
+const ENVIRONMENTS: [&str; MAX_SAMPLERS] = ["env0", "env1", "env2", "env3", "env4"];
+const LOD_LIMITS: [&str; MAX_SAMPLERS] = [
     "lodLimit0",
     "lodLimit1",
     "lodLimit2",
     "lodLimit3",
     "lodLimit4",
-    "lodLimit5",
 ];
-const LOD_BIASES: [&str; 6] = [
-    "lodBias0", "lodBias1", "lodBias2", "lodBias3", "lodBias4", "lodBias5",
-];
-const ENV_COLORS: [&str; 6] = [
+const LOD_BIASES: [&str; MAX_SAMPLERS] =
+    ["lodBias0", "lodBias1", "lodBias2", "lodBias3", "lodBias4"];
+const ENV_COLORS: [&str; MAX_SAMPLERS] = [
     "envColor0",
     "envColor1",
     "envColor2",
     "envColor3",
     "envColor4",
-    "envColor5",
 ];
-const COMBINE_UNIFORMS: [[&str; 6]; 5] = [
+const COMBINE_UNIFORMS: [[&str; MAX_SAMPLERS]; 5] = [
     [
         "combineOps0",
         "combineOps1",
         "combineOps2",
         "combineOps3",
         "combineOps4",
-        "combineOps5",
     ],
     [
         "combineRgbSource0",
@@ -419,7 +428,6 @@ const COMBINE_UNIFORMS: [[&str; 6]; 5] = [
         "combineRgbSource2",
         "combineRgbSource3",
         "combineRgbSource4",
-        "combineRgbSource5",
     ],
     [
         "combineAlphaSource0",
@@ -427,7 +435,6 @@ const COMBINE_UNIFORMS: [[&str; 6]; 5] = [
         "combineAlphaSource2",
         "combineAlphaSource3",
         "combineAlphaSource4",
-        "combineAlphaSource5",
     ],
     [
         "combineRgbOperand0",
@@ -435,7 +442,6 @@ const COMBINE_UNIFORMS: [[&str; 6]; 5] = [
         "combineRgbOperand2",
         "combineRgbOperand3",
         "combineRgbOperand4",
-        "combineRgbOperand5",
     ],
     [
         "combineAlphaOperand0",
@@ -443,7 +449,6 @@ const COMBINE_UNIFORMS: [[&str; 6]; 5] = [
         "combineAlphaOperand2",
         "combineAlphaOperand3",
         "combineAlphaOperand4",
-        "combineAlphaOperand5",
     ],
 ];
 mod api;
@@ -615,6 +620,7 @@ pub struct Renderer {
     draw_override: Option<Box<DrawOverride>>,
     material_scan: Option<Box<material::Scan>>,
     goforce_5500: bool,
+    goforce_raster: bool,
     replacements: Option<Box<material::Replacements>>,
     preview: Option<pack::Preview>,
     alternate_program: Option<ProgramState>,
@@ -683,10 +689,10 @@ pub struct Renderer {
     attribute_layout: Option<VertexLayout>,
     geometry: geometry::Geometry,
     stream_buffer: u32,
-    stream_layout: Option<[Option<StreamAttribute>; 10]>,
+    stream_layout: Option<[Option<StreamAttribute>; MAX_ATTRIBUTES]>,
     native_fixed: bool,
     combiner_available: bool,
-    wide_textures: bool,
+    coordinate_capacity: usize,
     last_wide_draw: bool,
     pub point_range: [f32; 2],
     pub line_range: [f32; 2],
@@ -714,6 +720,10 @@ pub fn render_scale_for(policy: u8, width: u32, height: u32) -> u32 {
 
 impl Renderer {
     pub fn new(width: u32, height: u32) -> Result<Self, String> {
+        Self::for_driver(width, height, GlesDriver::Generic)
+    }
+
+    pub(crate) fn for_driver(width: u32, height: u32, driver: GlesDriver) -> Result<Self, String> {
         let source = SHARED_CONTEXT_SOURCE.with(|s| s.borrow().clone());
         let host = if let Some(source) = source {
             match Host::shared(&source) {
@@ -728,7 +738,7 @@ impl Renderer {
         } else {
             Host::new()?
         };
-        Self::with_host(host, width, height)
+        Self::with_driver(host, width, height, driver)
     }
     /// Create an independent renderer in an existing renderer's native share
     /// group. This does not share guest GL state or publish a presentation.
@@ -754,6 +764,15 @@ impl Renderer {
         Self::with_host(Host::es_for_test()?, width, height)
     }
     fn with_host(host: Host, width: u32, height: u32) -> Result<Self, String> {
+        Self::with_driver(host, width, height, GlesDriver::Generic)
+    }
+
+    pub(crate) fn with_driver(
+        host: Host,
+        width: u32,
+        height: u32,
+        driver: GlesDriver,
+    ) -> Result<Self, String> {
         unsafe {
             let gl = Gl::load(&host)?;
             let mut units = 0;
@@ -768,7 +787,13 @@ impl Renderer {
             if !host.es {
                 varying /= 4;
             }
-            let wide_textures = attributes >= 10 && units >= 7 && varying >= 10;
+            // Wide shaders need a fifth sampler and a separate feedback
+            // sampler. Keep the six-coordinate variant on intermediate hosts.
+            let coordinate_capacity = match (units, attributes.min(varying)) {
+                (6.., 12..) => MAX_TEXTURE_STAGES,
+                (6.., 10..) => 6,
+                _ => 4,
+            };
             let mut max_viewport = [0; 2];
             let mut subpixel_bits = 0;
             (gl.GetIntegerv)(0x0d3a, max_viewport.as_mut_ptr());
@@ -821,6 +846,7 @@ impl Renderer {
                 draw_override: None,
                 material_scan: None,
                 goforce_5500: false,
+                goforce_raster: driver.is_goforce(),
                 replacements: None,
                 preview: None,
                 alternate_program: None,
@@ -857,7 +883,11 @@ impl Renderer {
                 rgb565: false,
                 color: 0,
                 depth: 0,
-                depth_format: if depth24 { 0x81a6 } else { 0x81a5 },
+                depth_format: if depth24 && !driver.is_goforce() {
+                    0x81a6
+                } else {
+                    0x81a5
+                },
                 depth_bias_step: None,
                 white: 0,
                 width: 0,
@@ -888,7 +918,7 @@ impl Renderer {
                 stream_layout: None,
                 native_fixed,
                 combiner_available: units >= 5,
-                wide_textures,
+                coordinate_capacity,
                 last_wide_draw: false,
                 point_range,
                 line_range,
@@ -906,7 +936,12 @@ impl Renderer {
         height: u32,
         vendor: &str,
     ) -> Result<(), String> {
-        self.program = self.compile_program(VERTEX, FRAGMENT)?;
+        self.program = self.compile_draw_program(VERTEX, FRAGMENT)?;
+        if self.goforce_raster {
+            // The shader performs RGB565 dithering at guest resolution.
+            (self.gl.Disable)(GL_DITHER);
+            self.cache_uniform("ditherScale");
+        }
         (self.gl.GenBuffers)(1, &mut self.buffer);
         (self.gl.GenBuffers)(1, &mut self.index_buffer);
         (self.gl.GenFramebuffers)(1, &mut self.fbo);
@@ -961,6 +996,8 @@ impl Renderer {
             "textureMatrix3",
             "textureMatrix4",
             "textureMatrix5",
+            "textureMatrix6",
+            "textureMatrix7",
             "depthRange",
             "pointSize",
             "pointArray",
@@ -989,7 +1026,7 @@ impl Renderer {
                 .get(key)
                 .is_some_and(|location| *location >= 0)
         });
-        for i in 0..6 {
+        for i in 0..MAX_SAMPLERS {
             for name in [
                 "sampler",
                 "env",
@@ -1164,10 +1201,12 @@ impl Renderer {
             "lightPosition",
             "tex4",
             "tex5",
+            "tex6",
+            "tex7",
         ]
         .iter()
         .take(if vertex.contains("#define WIDE_TEXTURES") {
-            10
+            self.coordinate_capacity + 4
         } else {
             8
         })
@@ -1193,6 +1232,15 @@ impl Renderer {
         }
         Ok(program)
     }
+    unsafe fn compile_draw_program(&mut self, vertex: &str, fragment: &str) -> Result<u32, String> {
+        let output = if self.goforce_raster {
+            GOFORCE_OUTPUT
+        } else {
+            "#define storeColor(c) (c)\n"
+        };
+        self.compile_program(vertex, &format!("{output}{fragment}"))
+    }
+
     /// A draw variant shares the fixed pipeline's uniform names, never its
     /// locations or last uploaded values. Publish only after a successful link.
     unsafe fn compile_draw_variant(
@@ -1201,7 +1249,7 @@ impl Renderer {
         fragment: &str,
         extra: &[&str],
     ) -> Result<ProgramState, String> {
-        let program = self.compile_program(vertex, fragment)?;
+        let program = self.compile_draw_program(vertex, fragment)?;
         let locations = self
             .uniforms
             .keys()
@@ -1914,7 +1962,7 @@ impl Renderer {
         vertices: &[Vertex],
         stages: &[TextureStage],
         textures: &HashMap<u32, Texture>,
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
     ) -> Result<(), String> {
         self.draw_inner(
             target, state, mode, vertices, stages, textures, names, None, false, None, None,
@@ -1929,7 +1977,7 @@ impl Renderer {
         vertices: &[Vertex],
         stages: &[TextureStage],
         textures: &HashMap<u32, Texture>,
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         transforms: &VertexTransforms,
     ) -> Result<(), String> {
         self.draw_inner(
@@ -1955,7 +2003,7 @@ impl Renderer {
         vertices: &[Vertex],
         stages: &[TextureStage],
         textures: &HashMap<u32, Texture>,
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         transforms: &VertexTransforms,
     ) -> Result<(), String> {
         self.draw_inner(
@@ -1983,7 +2031,7 @@ impl Renderer {
         indices: &[u16],
         stages: &[TextureStage],
         textures: &HashMap<u32, Texture>,
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         transforms: &VertexTransforms,
     ) -> Result<(), String> {
         if indices.iter().any(|i| *i as usize >= vertices.len()) {
@@ -2016,7 +2064,7 @@ impl Renderer {
         stream: &VertexStream,
         stages: &[TextureStage],
         textures: &HashMap<u32, Texture>,
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         transforms: &VertexTransforms,
     ) -> Result<(), String> {
         if (state.smooth_shading && stream.flat_triangles)
@@ -2083,11 +2131,7 @@ impl Renderer {
     }
 
     pub(crate) fn texture_coordinate_capacity(&self) -> usize {
-        if self.wide_textures {
-            6
-        } else {
-            4
-        }
+        self.coordinate_capacity
     }
 
     pub(crate) fn supports_combiner(&self) -> bool {
@@ -2113,11 +2157,17 @@ impl Renderer {
         {
             return Ok(cached);
         }
-        let wide = program.coordinate_units() & 0x30 != 0 || program.texture_units() & 0x30 != 0;
-        if wide && !self.wide_textures {
-            return Err("six texture coordinates exceed host shader limits".into());
+        let wide = !program.supports_texture_units(4);
+        if !program.supports_texture_units(self.coordinate_capacity) {
+            return Err("texture coordinates exceed host shader limits".into());
         }
-        let wide_define = if wide { "#define WIDE_TEXTURES\n" } else { "" };
+        let wide_define = if !program.supports_texture_units(6) {
+            "#define WIDE_TEXTURES\n#define EXTRA_COORDINATES\n"
+        } else if wide {
+            "#define WIDE_TEXTURES\n"
+        } else {
+            ""
+        };
         let vertex = format!("{wide_define}{VERTEX}");
         let fragment = FRAGMENT.replace("/* NV_COMBINER_FUNCTION */", &program.fragment_function());
         let range_define = if range {
@@ -2141,8 +2191,8 @@ impl Renderer {
         {
             return Ok(program);
         }
-        if !self.wide_textures {
-            return Err("six texture coordinates exceed host shader limits".into());
+        if self.coordinate_capacity == 4 {
+            return Err("texture coordinates exceed host shader limits".into());
         }
         let range_define = if range {
             "#define TEXTURE_LOD_RANGE\n"
@@ -2269,7 +2319,7 @@ impl Renderer {
         vertices: &[Vertex],
         stages: &[TextureStage],
         textures: &HashMap<u32, Texture>,
-        names: [u32; 6],
+        names: [u32; MAX_TEXTURE_STAGES],
         transforms: Option<&VertexTransforms>,
         sequential: bool,
         guest_indices: Option<&[u16]>,
@@ -2378,6 +2428,14 @@ impl Renderer {
                 for (name, value) in NV_CONSTANTS.into_iter().zip(constants) {
                     self.uniform_4fv(self.loc(name), 1, value.as_ptr());
                 }
+            }
+            if self.goforce_raster {
+                let scale = if state.dither565 {
+                    self.render_scale as f32
+                } else {
+                    0.
+                };
+                self.uniform_1f(self.loc("ditherScale"), scale);
             }
             self.configure_points(state, mode, point_sizes);
             self.apply_pipeline(target, state, offset_factor, offset_units);
@@ -2856,10 +2914,16 @@ TEX_VARYING UV_TYPE uv0,uv1,uv2,uv3;
 #ifdef WIDE_TEXTURES
 TEX_VARYING UV_TYPE uv4,uv5;
 #endif
+#ifdef EXTRA_COORDINATES
+TEX_VARYING UV_TYPE uv6,uv7;
+#endif
 VARYING float vFog;uniform vec2 depthRange;
 uniform mat4 projectionMatrix,modelviewMatrix,textureMatrix0,textureMatrix1,textureMatrix2,textureMatrix3;
 #ifdef WIDE_TEXTURES
 attribute vec4 tex4,tex5;uniform mat4 textureMatrix4,textureMatrix5;
+#endif
+#ifdef EXTRA_COORDINATES
+attribute vec4 tex6,tex7;uniform mat4 textureMatrix6,textureMatrix7;
 #endif
 uniform int objectSpace,lightingEnabled,normalMode,colorMaterial,twoSided;
 uniform mat4 normalMatrix;
@@ -2926,6 +2990,9 @@ void main(){
 #ifdef WIDE_TEXTURES
  uv4=UV_VALUE(textureMatrix4*tex4);uv5=UV_VALUE(textureMatrix5*tex5);
 #endif
+#ifdef EXTRA_COORDINATES
+ uv6=UV_VALUE(textureMatrix6*tex6);uv7=UV_VALUE(textureMatrix7*tex7);
+#endif
 #endif
  vFog=objectSpace!=0?abs(eye.z):normalAndFog.w;
  if(objectSpace!=0 && vertexFog.x!=0.0) {
@@ -2935,6 +3002,21 @@ void main(){
 }
 "#
 );
+// Match the software 2×2 Bayer approximation. Use logical pixel centers
+// so internal supersampling cannot turn a dither pattern into a flat color.
+const GOFORCE_OUTPUT: &str = r#"
+uniform float ditherScale;
+vec4 storeColor(vec4 c) {
+    if (ditherScale > 0.0) {
+        vec2 p = mod(floor(gl_FragCoord.xy / ditherScale), 2.0);
+        float rounding = (2.0 * abs(p.x - p.y) + p.y + 0.5) * 0.25;
+        vec3 levels = vec3(31.0, 63.0, 31.0);
+        c.rgb = floor(clamp(c.rgb, 0.0, 1.0) * levels + rounding) / levels;
+    }
+    return c;
+}
+"#;
+
 // Only selected under simple_eligible. All transforms, lighting and fixed
 // pipeline blending/depth/scissor stay on their original paths. The real
 // RGB565 attachment still quantizes every write, including blended writes.
@@ -2942,7 +3024,7 @@ const SIMPLE_FRAGMENT: &str = r#"
 VARYING vec4 vColor;VARYING vec2 uv0;
 uniform sampler2D sampler0;uniform int env0;
 void main(){vec4 c=vColor;if(env0>=0)c*=texture2D(sampler0,uv0);
-gl_FragColor=c;}
+gl_FragColor=storeColor(c);}
 "#;
 const NV_CONSTANTS: [&str; 4] = [
     "nvConstants[0]",
@@ -2965,6 +3047,9 @@ VARYING vec4 vColor,vBackColor;
 TEX_VARYING UV_TYPE uv0,uv1,uv2,uv3;
 #ifdef WIDE_TEXTURES
 TEX_VARYING UV_TYPE uv4,uv5;
+#endif
+#ifdef EXTRA_COORDINATES
+TEX_VARYING UV_TYPE uv6,uv7;
 #endif
 VARYING float vFog;
 uniform int logicMode;uniform sampler2D logicDestination;uniform vec2 logicSize;uniform vec4 logicLevels;
@@ -2996,8 +3081,6 @@ uniform vec4 combineOps3,combineRgbSource3,combineAlphaSource3,combineRgbOperand
 #ifdef WIDE_TEXTURES
 uniform sampler2D sampler4;uniform float lodBias4;uniform vec4 lodLimit4;uniform vec2 lodRange4;uniform int env4;uniform vec4 envColor4;
 uniform vec4 combineOps4,combineRgbSource4,combineAlphaSource4,combineRgbOperand4,combineAlphaOperand4;
-uniform sampler2D sampler5;uniform float lodBias5;uniform vec4 lodLimit5;uniform vec2 lodRange5;uniform int env5;uniform vec4 envColor5;
-uniform vec4 combineOps5,combineRgbSource5,combineAlphaSource5,combineRgbOperand5,combineAlphaOperand5;
 #endif
 
 
@@ -3072,7 +3155,6 @@ c=nvCombiner(primary);
 if(env0>=0){vec4 t=sampleRange(sampler0,pointCoordinate(uv0,pointReplace.x),lodBias0,lodLimit0,lodRange0);if(env0==5)c=combineStage(c,t,envColor0,primary,combineOps0,combineRgbSource0,combineAlphaSource0,combineRgbOperand0,combineAlphaOperand0);else c=stage(c,t,env0,envColor0);}if(env1>=0){vec4 t=sampleRange(sampler1,pointCoordinate(uv1,pointReplace.y),lodBias1,lodLimit1,lodRange1);if(env1==5)c=combineStage(c,t,envColor1,primary,combineOps1,combineRgbSource1,combineAlphaSource1,combineRgbOperand1,combineAlphaOperand1);else c=stage(c,t,env1,envColor1);}if(env2>=0){vec4 t=sampleRange(sampler2,pointCoordinate(uv2,pointReplace.z),lodBias2,lodLimit2,lodRange2);if(env2==5)c=combineStage(c,t,envColor2,primary,combineOps2,combineRgbSource2,combineAlphaSource2,combineRgbOperand2,combineAlphaOperand2);else c=stage(c,t,env2,envColor2);}if(env3>=0){vec4 t=sampleRange(sampler3,pointCoordinate(uv3,pointReplace.w),lodBias3,lodLimit3,lodRange3);if(env3==5)c=combineStage(c,t,envColor3,primary,combineOps3,combineRgbSource3,combineAlphaSource3,combineRgbOperand3,combineAlphaOperand3);else c=stage(c,t,env3,envColor3);}
 #ifdef WIDE_TEXTURES
 if(env4>=0){vec4 t=sampleRange(sampler4,pointCoordinate(uv4,pointReplaceHigh.x),lodBias4,lodLimit4,lodRange4);if(env4==5)c=combineStage(c,t,envColor4,primary,combineOps4,combineRgbSource4,combineAlphaSource4,combineRgbOperand4,combineAlphaOperand4);else c=stage(c,t,env4,envColor4);}
-if(env5>=0){vec4 t=sampleRange(sampler5,pointCoordinate(uv5,pointReplaceHigh.y),lodBias5,lodLimit5,lodRange5);if(env5==5)c=combineStage(c,t,envColor5,primary,combineOps5,combineRgbSource5,combineAlphaSource5,combineRgbOperand5,combineAlphaOperand5);else c=stage(c,t,env5,envColor5);}
 #endif
 
 #endif
@@ -3096,7 +3178,7 @@ c.rgb=mix(fogColor.rgb,c.rgb,clamp(f,0.0,1.0));
 #ifndef AFFINE_TEXTURES
 if(logicMode>=0)c=logicalColor(c,texture2D(logicDestination,gl_FragCoord.xy/logicSize));
 #endif
-gl_FragColor=c;}
+gl_FragColor=storeColor(c);}
 "#
 );
 
@@ -3177,7 +3259,7 @@ mod tests {
                                     |pos| Vertex {
                                         pos,
                                         color: [0.61, 0.39, 0.23, alpha],
-                                        texcoord: [[0.37, 0.63, 0., 1.]; 6],
+                                        texcoord: [[0.37, 0.63, 0., 1.]; MAX_TEXTURE_STAGES],
                                         ..Default::default()
                                     },
                                 );
@@ -3205,7 +3287,7 @@ mod tests {
                                     &vertices,
                                     stages,
                                     &textures,
-                                    [1, 0, 0, 0, 0, 0],
+                                    texture_names(&[1]),
                                 )
                                 .unwrap();
                                 reference
@@ -3216,7 +3298,7 @@ mod tests {
                                         &vertices,
                                         stages,
                                         &textures,
-                                        [1, 0, 0, 0, 0, 0],
+                                        texture_names(&[1]),
                                     )
                                     .unwrap();
                             }
@@ -3292,7 +3374,7 @@ mod tests {
                     &vertices,
                     stages,
                     &textures,
-                    [1; 6],
+                    [1; _],
                 )
                 .unwrap();
                 reference
@@ -3303,7 +3385,7 @@ mod tests {
                         &vertices,
                         stages,
                         &textures,
-                        [1; 6],
+                        [1; _],
                     )
                     .unwrap();
                 if i >= 7 {
@@ -3357,10 +3439,10 @@ mod tests {
                         t.min_filter = Filter::LinearMipmapLinear;
                     }
                 }
-                fast.draw(&a, &state, mode, &coordinates, &stages, &textures, [1; 6])
+                fast.draw(&a, &state, mode, &coordinates, &stages, &textures, [1; _])
                     .unwrap();
                 reference
-                    .draw(&b, &state, mode, &coordinates, &stages, &textures, [1; 6])
+                    .draw(&b, &state, mode, &coordinates, &stages, &textures, [1; _])
                     .unwrap();
                 assert!(!fast.simple_active, "feature {feature}");
                 fast.read(&mut a).unwrap();
@@ -3376,7 +3458,7 @@ mod tests {
                         &vertices,
                         &[stage],
                         &textures,
-                        [1; 6],
+                        [1; _],
                     )
                     .unwrap();
                     reference
@@ -3387,7 +3469,7 @@ mod tests {
                             &vertices,
                             &[stage],
                             &textures,
-                            [1; 6],
+                            [1; _],
                         )
                         .unwrap();
                 }
@@ -3399,7 +3481,7 @@ mod tests {
                     fog: i % 2 == 0,
                     ..base.clone()
                 };
-                fast.draw(&a, &state, GL_TRIANGLES, &vertices, &[], &textures, [1; 6])
+                fast.draw(&a, &state, GL_TRIANGLES, &vertices, &[], &textures, [1; _])
                     .unwrap();
                 assert!(!fast.simple_active);
             }
@@ -3439,7 +3521,7 @@ mod tests {
                     &triangle,
                     &[],
                     &textures,
-                    [0; 6],
+                    [0; _],
                 )
                 .unwrap();
                 gpu.read(&mut target).unwrap();
@@ -3452,7 +3534,7 @@ mod tests {
                     &vertices,
                     &[],
                     &textures,
-                    [0; 6],
+                    [0; _],
                 )
                 .unwrap();
                 gpu.read(&mut target).unwrap();
@@ -3486,7 +3568,7 @@ mod tests {
                 [[-1., -1., 0., 1.], [1., -1., 0., 1.], [0., 1., 0., 1.]].map(|pos| Vertex {
                     pos,
                     color: [1., 0., 0., 1.],
-                    texcoord: [[0.125, 0.125, 0., 1.]; 6],
+                    texcoord: [[0.125, 0.125, 0., 1.]; MAX_TEXTURE_STAGES],
                     ..Default::default()
                 });
             let mut vertices = vertices.repeat(64);
@@ -3494,7 +3576,7 @@ mod tests {
                 projection: IDENTITY,
                 modelview: IDENTITY,
                 normal_matrix: IDENTITY,
-                textures: [IDENTITY; 6],
+                textures: [IDENTITY; MAX_TEXTURE_STAGES],
                 lighting: Default::default(),
             };
             let mut tex = Texture::default();
@@ -3525,7 +3607,7 @@ mod tests {
                 &vertices[..3],
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3537,7 +3619,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3566,7 +3648,7 @@ mod tests {
                 &vertices,
                 &stages,
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3580,7 +3662,7 @@ mod tests {
                 &vertices[..3],
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3596,7 +3678,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3610,7 +3692,7 @@ mod tests {
                 &vertices,
                 &stages,
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3629,7 +3711,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3643,7 +3725,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3658,7 +3740,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3673,7 +3755,7 @@ mod tests {
                 &vertices[..1],
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3685,7 +3767,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &transforms,
             )
             .unwrap();
@@ -3726,7 +3808,7 @@ mod tests {
                     [[-1., -1., 0., 1.], [1., -1., 0., 1.], [0., 1., 0., 1.]].map(|pos| Vertex {
                         pos,
                         color: [1.; 4],
-                        texcoord: [[0.125, 0.125, 0., 1.]; 6],
+                        texcoord: [[0.125, 0.125, 0., 1.]; MAX_TEXTURE_STAGES],
                         ..Default::default()
                     });
                 let mut target = RenderTarget::new(8, 8);
@@ -3745,7 +3827,7 @@ mod tests {
                         &vertices,
                         &stages,
                         &textures,
-                        [1, 0, 0, 0, 0, 0],
+                        texture_names(&[1]),
                     )
                     .unwrap();
                     gpu.read(&mut target).unwrap();
@@ -3916,7 +3998,7 @@ mod tests {
             normal_matrix: IDENTITY,
             projection: IDENTITY,
             modelview: IDENTITY,
-            textures: [IDENTITY; 6],
+            textures: [IDENTITY; MAX_TEXTURE_STAGES],
         }
     }
     #[cfg(unix)]
@@ -3990,7 +4072,7 @@ mod tests {
                     &[0, 1, 2, 3],
                     &[stage],
                     &textures,
-                    [1, 0, 0, 0, 0, 0],
+                    texture_names(&[1]),
                     &identity_transforms(),
                 )
                 .unwrap();
@@ -4047,7 +4129,7 @@ mod tests {
                             &[0, 1, 2, 3],
                             &[stage],
                             &textures,
-                            [1, 0, 0, 0, 0, 0],
+                            texture_names(&[1]),
                             &identity_transforms(),
                         )
                         .unwrap();
@@ -4074,7 +4156,7 @@ mod tests {
                 &[0, 1, 2, 3],
                 &[stage],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &identity_transforms(),
             )
             .unwrap();
@@ -4101,7 +4183,7 @@ mod tests {
                 &[0, 1, 2, 3],
                 &[stage],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &identity_transforms(),
             )
             .unwrap();
@@ -4121,7 +4203,7 @@ mod tests {
                 &[0, 1, 2, 3],
                 &[stage],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &identity_transforms(),
             )
             .unwrap();
@@ -4139,7 +4221,7 @@ mod tests {
                 &[0, 1, 2, 3],
                 &[stage],
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
                 &identity_transforms(),
             )
             .unwrap();
@@ -4164,7 +4246,7 @@ mod tests {
                     &[0, 1, 2, 3],
                     &[stage],
                     &textures,
-                    [1, 0, 0, 0, 0, 0],
+                    texture_names(&[1]),
                     &identity_transforms(),
                 )
                 .unwrap();
@@ -4193,7 +4275,7 @@ mod tests {
                     &[9],
                     &[],
                     &textures,
-                    [0; 6],
+                    [0; _],
                     &identity_transforms()
                 )
                 .is_err());
@@ -4312,6 +4394,26 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn flat_stream_preserves_extended_coordinate_arrays() {
+        let mut source = typed_flat_source();
+        for unit in 4..MAX_TEXTURE_STAGES {
+            source.attributes[texture_attribute(unit)] = source.attributes[2];
+        }
+        let mut out = VertexStream::default();
+        assert!(source.expand_flat_triangles(&mut out));
+        for corner in 0..out.count {
+            let uv = |slot: usize| {
+                let a = out.attributes[slot].unwrap();
+                let start = a.offset + corner * a.stride as usize;
+                &out.bytes[start..start + a.size as usize * 2]
+            };
+            for unit in 4..MAX_TEXTURE_STAGES {
+                assert_eq!(uv(texture_attribute(unit)), uv(2));
+            }
+        }
+    }
+
     #[test]
     fn flat_stream_keeps_constant_attributes_and_ignores_incomplete_triangle() {
         let mut source = typed_flat_source();
@@ -4495,7 +4597,7 @@ mod tests {
                             &vertices,
                             &stages,
                             &textures,
-                            [1, 0, 0, 0, 0, 0],
+                            texture_names(&[1]),
                             &transforms,
                         )
                         .unwrap();
@@ -4519,7 +4621,7 @@ mod tests {
                                 &vertices,
                                 &stages,
                                 &textures,
-                                [1, 0, 0, 0, 0, 0],
+                                texture_names(&[1]),
                                 &transforms,
                             )
                             .unwrap();
@@ -4564,7 +4666,7 @@ mod tests {
         assert_eq!(projective.attributes[2], Some((4, 8)));
         assert_eq!(projective.floats, 12);
         let vertex = Vertex {
-            texcoord: [[0.25, 0.5, 2., 3.]; 6],
+            texcoord: [[0.25, 0.5, 2., 3.]; MAX_TEXTURE_STAGES],
             ..Default::default()
         };
         let mut packed = Vec::new();
@@ -4592,7 +4694,7 @@ mod tests {
                 pos: [i as f32, 1., 2., 1.],
                 color: [i as f32 / 6., 0.5, 0.25, 1.],
                 normal: [i as f32, 0., 1.],
-                texcoord: [[i as f32, 0.5, 0., 1.]; 6],
+                texcoord: [[i as f32, 0.5, 0., 1.]; MAX_TEXTURE_STAGES],
                 fog_depth: i as f32 + 0.25,
                 ..Default::default()
             })
@@ -4726,7 +4828,7 @@ mod tests {
                         &vertices,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                         &transforms,
                     )
                     .unwrap();
@@ -4741,7 +4843,7 @@ mod tests {
                         &vertices,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                         &transforms,
                     )
                     .unwrap();
@@ -4777,7 +4879,7 @@ mod tests {
                 &vertices,
                 &[stage],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
                 &transforms,
             )
             .unwrap();
@@ -4790,7 +4892,7 @@ mod tests {
                 &vertices,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
                 &transforms,
             )
             .unwrap();
@@ -4838,7 +4940,7 @@ mod tests {
                 &vertices,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             assert_eq!(gpu.scratch.len(), 3 * 8);
@@ -4865,7 +4967,7 @@ mod tests {
                 &mesh,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             assert_eq!(gpu.scratch.len() * 4 + gpu.indices.len() * 2, 328);
@@ -4878,7 +4980,7 @@ mod tests {
                 &vertices,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             let uniforms = gpu.uniform_values.clone();
@@ -4889,7 +4991,7 @@ mod tests {
                 &vertices,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             assert_eq!(gpu.uniform_values, uniforms);
@@ -4913,7 +5015,7 @@ mod tests {
                 &triangle([0., 1., 0., 1.], 0.),
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             gpu.read(&mut target).unwrap();
@@ -5023,7 +5125,7 @@ mod tests {
                         &draw_vertices,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                     gpu.read(&mut native).unwrap();
@@ -5061,7 +5163,7 @@ mod tests {
                         &draw_vertices,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                     gpu.read(&mut native).unwrap();
@@ -5114,7 +5216,7 @@ mod tests {
                     &vertices,
                     &[],
                     &HashMap::new(),
-                    [0; 6],
+                    [0; _],
                 )
                 .unwrap();
                 gpu.read(&mut native).unwrap();
@@ -5158,7 +5260,7 @@ mod tests {
                 &vertices,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             gpu.read(&mut native).unwrap();
@@ -5209,7 +5311,7 @@ mod tests {
                 &near,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             raster::draw_triangle(&mut cpu, &state, &|_, _, _| None, &[], near);
@@ -5233,7 +5335,7 @@ mod tests {
                 &far,
                 &[],
                 &HashMap::new(),
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             gpu.read(&mut native).unwrap();
@@ -5291,7 +5393,7 @@ mod tests {
                         &foreground,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                     assert_eq!(gpu.depth_bias_step, previous_step);
@@ -5311,7 +5413,7 @@ mod tests {
                         &light,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                     gpu.read(&mut target).unwrap();
@@ -5332,7 +5434,7 @@ mod tests {
                         &light,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                     gpu.read(&mut target).unwrap();
@@ -5366,7 +5468,7 @@ mod tests {
                         &foreground,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                     state.polygon_offset = true;
@@ -5377,7 +5479,7 @@ mod tests {
                         &light,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                     gpu.read(&mut target).unwrap();
@@ -5434,7 +5536,7 @@ mod tests {
                         &vertices,
                         &[],
                         &HashMap::new(),
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                 }
@@ -5568,7 +5670,7 @@ mod tests {
                     &vertices,
                     &stages,
                     &textures,
-                    [1, 2, 0, 0, 0, 0],
+                    texture_names(&[1, 2]),
                 )
                 .unwrap();
                 UNITS.with(|m| assert_eq!(m.get(), if nv { 1 } else { 15 }, "es={es} nv={nv}"));
@@ -5631,7 +5733,7 @@ mod tests {
                     &vertices,
                     &[stage],
                     &textures,
-                    [name, 0, 0, 0, 0, 0],
+                    texture_names(&[name]),
                 )
                 .unwrap();
             }
@@ -5650,7 +5752,7 @@ mod tests {
                 &vertices,
                 &[stage],
                 &textures,
-                [7, 0, 0, 0, 0, 0],
+                texture_names(&[7]),
             )
             .unwrap();
             assert_eq!(gpu.textures[&7], original);
@@ -5665,7 +5767,7 @@ mod tests {
                 &vertices,
                 &[stage],
                 &textures,
-                [7, 0, 0, 0, 0, 0],
+                texture_names(&[7]),
             )
             .unwrap();
             assert_eq!(gpu.textures[&7].0, original.0);
@@ -5691,7 +5793,7 @@ mod tests {
                 &vertices,
                 &[stage],
                 &textures,
-                [7, 0, 0, 0, 0, 0],
+                texture_names(&[7]),
             )
             .unwrap();
             gpu.read(&mut target).unwrap();
@@ -5792,7 +5894,7 @@ mod tests {
                     &triangle([1.; 4], 0.),
                     &[],
                     &HashMap::new(),
-                    [0; 6],
+                    [0; _],
                 )
                 .unwrap();
                 gpu.flush().unwrap();
@@ -5835,7 +5937,7 @@ mod tests {
                     &triangle([1.; 4], 0.),
                     &[stage],
                     &textures,
-                    [1; 6]
+                    [1; _]
                 )
                 .is_err(),
                 "pending draw errors must not be consumed by upload fallback"
@@ -5874,7 +5976,7 @@ mod tests {
                 &triangle([1., 0., 0., 1.], 0.),
                 &[],
                 &textures,
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             let mut logical = vec![0; 16 * 16 * 2];
@@ -5982,7 +6084,7 @@ mod tests {
                     )
                     .unwrap();
                     let tri = triangle(src.map(|v| v as f32 / 255.), 0.);
-                    gpu.draw(&native, &state, GL_TRIANGLES, &tri, &[], &textures, [0; 6])
+                    gpu.draw(&native, &state, GL_TRIANGLES, &tri, &[], &textures, [0; _])
                         .unwrap();
                     gpu.read(&mut native).unwrap();
                     let i = (16 * 32 + 16) * 4;
@@ -6016,7 +6118,7 @@ mod tests {
                         &vertices,
                         &[],
                         &textures,
-                        [0; 6],
+                        [0; _],
                     )
                     .unwrap();
                     for _ in 0..2 {
@@ -6032,7 +6134,7 @@ mod tests {
                     // Switching back must restore blending and normal batched draws.
                     state.logic_op = false;
                     state.color_mask = [true; 4];
-                    gpu.draw(&native, &state, GL_TRIANGLES, &tri, &[], &textures, [0; 6])
+                    gpu.draw(&native, &state, GL_TRIANGLES, &tri, &[], &textures, [0; _])
                         .unwrap();
                     gpu.read(&mut native).unwrap();
                     assert_eq!(&native.color[i..i + 4], &[0; 4]);
@@ -6091,7 +6193,7 @@ mod tests {
                     &vertices,
                     &[],
                     &textures,
-                    [0; 6],
+                    [0; _],
                 )
                 .unwrap();
                 assert_eq!(gpu.destination_valid_channels, 0b1000);
@@ -6109,7 +6211,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             assert_eq!(gpu.destination_valid_channels, 0);
@@ -6123,7 +6225,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             gpu.read(&mut target).unwrap();
@@ -6140,7 +6242,7 @@ mod tests {
                 &vertices,
                 &[],
                 &textures,
-                [0; 6],
+                [0; _],
             )
             .unwrap();
             gpu.read(&mut target).unwrap();
@@ -6167,7 +6269,7 @@ mod tests {
             normal_matrix: IDENTITY,
             projection: IDENTITY,
             modelview: IDENTITY,
-            textures: [IDENTITY; 6],
+            textures: [IDENTITY; MAX_TEXTURE_STAGES],
         };
         let ortho = identity();
         let mut transforms = identity();
@@ -6226,7 +6328,7 @@ mod tests {
                             &vertices,
                             &stages,
                             &textures,
-                            [1, 0, 0, 0, 0, 0],
+                            texture_names(&[1]),
                             transform,
                         )
                     } else {
@@ -6237,7 +6339,7 @@ mod tests {
                             &vertices,
                             &stages,
                             &textures,
-                            [1, 0, 0, 0, 0, 0],
+                            texture_names(&[1]),
                         )
                     }
                     .unwrap();
@@ -6391,7 +6493,7 @@ mod tests {
                         assert!(!m.matches(
                             &state,
                             &stages,
-                            [1, 0, 0, 0, 0, 0],
+                            texture_names(&[1]),
                             &HashMap::from([(1, other)]),
                             &HashSet::new(),
                         ));
@@ -6540,9 +6642,9 @@ mod tests {
                     }),
                 };
                 let mut raw = triangle([0.9, 0.75, 0.5, 1.], 0.);
-                raw[0].texcoord = [[0.1, 0.1, 0., 1.]; 6];
-                raw[1].texcoord = [[0.8, 0.1, 0., 1.]; 6];
-                raw[2].texcoord = [[0.4, 0.9, 0., 1.]; 6];
+                raw[0].texcoord = [[0.1, 0.1, 0., 1.]; MAX_TEXTURE_STAGES];
+                raw[1].texcoord = [[0.8, 0.1, 0., 1.]; MAX_TEXTURE_STAGES];
+                raw[2].texcoord = [[0.4, 0.9, 0., 1.]; MAX_TEXTURE_STAGES];
                 let mut cpu = raw;
                 let mvp = matrix::multiply(&transforms.projection, &transforms.modelview);
                 for vertex in &mut cpu {
@@ -6574,7 +6676,7 @@ mod tests {
                         env_color: [0.; 4],
                         lod_bias: 0.0,
                     }];
-                    let mut names = [0; 6];
+                    let mut names = [0; _];
                     names[unit] = 1;
                     for mode in [GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN] {
                         let state = PipelineState {
@@ -6655,7 +6757,7 @@ mod tests {
             let mut transform = VertexTransforms {
                 projection: IDENTITY,
                 modelview: IDENTITY,
-                textures: [IDENTITY; 6],
+                textures: [IDENTITY; MAX_TEXTURE_STAGES],
                 normal_matrix: IDENTITY,
                 lighting: Default::default(),
             };
@@ -6681,7 +6783,7 @@ mod tests {
                     vertices,
                     &[],
                     &textures,
-                    [0; 6],
+                    [0; _],
                     t,
                 )
                 .unwrap();
@@ -6823,7 +6925,7 @@ mod tests {
             &vertices,
             &[],
             &textures,
-            [0; 6],
+            [0; _],
         )
         .unwrap();
         gpu.read(&mut target).unwrap();
@@ -6838,7 +6940,7 @@ mod tests {
             &triangle([0., 1., 0., 1.], 0.),
             &[],
             &textures,
-            [0; 6],
+            [0; _],
         )
         .unwrap();
         gpu.read(&mut target).unwrap();
@@ -6873,7 +6975,7 @@ mod tests {
             &triangle([1., 0., 0., 1.], 0.),
             &[],
             &textures,
-            [0; 6],
+            [0; _],
         )
         .unwrap();
         gpu.read(&mut target).unwrap();
@@ -6895,7 +6997,7 @@ mod tests {
             &triangle([0., 1., 0., 1.], -0.5),
             &[],
             &textures,
-            [0; 6],
+            [0; _],
         )
         .unwrap();
         gpu.draw(
@@ -6905,7 +7007,7 @@ mod tests {
             &triangle([1., 0., 0., 1.], 0.5),
             &[],
             &textures,
-            [0; 6],
+            [0; _],
         )
         .unwrap();
         gpu.read(&mut target).unwrap();
@@ -6921,7 +7023,7 @@ mod tests {
             &triangle([1., 0., 0., 0.25], 0.),
             &[],
             &textures,
-            [0; 6],
+            [0; _],
         )
         .unwrap();
         gpu.read(&mut target).unwrap();
@@ -6937,7 +7039,7 @@ mod tests {
             &triangle([1., 0., 0., 0.5], 0.),
             &[],
             &textures,
-            [0; 6],
+            [0; _],
         )
         .unwrap();
         gpu.read(&mut target).unwrap();
@@ -6967,7 +7069,7 @@ mod tests {
             &triangle([1.; 4], 0.),
             &stages,
             &textures,
-            [1, 0, 0, 0, 0, 0],
+            texture_names(&[1]),
         )
         .unwrap();
         gpu.read(&mut target).unwrap();
@@ -6981,7 +7083,7 @@ mod tests {
             &triangle([1.; 4], 0.),
             &stages,
             &textures,
-            [1, 0, 0, 0, 0, 0],
+            texture_names(&[1]),
         )
         .unwrap();
         gpu.read(&mut target).unwrap();
@@ -6998,7 +7100,7 @@ mod tests {
                 &triangle([1.; 4], 0.),
                 &stages,
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
             )
             .unwrap();
             gpu.read(&mut target).unwrap();
@@ -7090,7 +7192,7 @@ mod tests {
                                     &vertices,
                                     &[],
                                     &HashMap::new(),
-                                    [0; 6],
+                                    [0; _],
                                 )
                                 .unwrap();
                                 gpu.read(&mut native).unwrap();
@@ -7125,7 +7227,7 @@ mod tests {
                                     &vertices,
                                     &[],
                                     &HashMap::new(),
-                                    [0; 6],
+                                    [0; _],
                                 )
                                 .unwrap();
                             }
@@ -7158,7 +7260,7 @@ mod tests {
                                     &vertices,
                                     &[],
                                     &HashMap::new(),
-                                    [0; 6],
+                                    [0; _],
                                 )
                                 .unwrap();
                             }
@@ -7290,7 +7392,7 @@ mod nonzero_base_es2_tests {
             }];
             let tri = [[-1., -1., 0., 1.], [1., -1., 0., 1.], [0., 1., 0., 1.]].map(|pos| Vertex {
                 pos,
-                texcoord: [[(pos[0] + 1.) * 64., (pos[1] + 1.) * 64., 0., 1.]; 6],
+                texcoord: [[(pos[0] + 1.) * 64., (pos[1] + 1.) * 64., 0., 1.]; MAX_TEXTURE_STAGES],
                 ..Default::default()
             });
             let mut target = RenderTarget::new(16, 16);
@@ -7304,7 +7406,7 @@ mod nonzero_base_es2_tests {
                 &tri,
                 &stages,
                 &textures,
-                [1, 0, 0, 0, 0, 0],
+                texture_names(&[1]),
             )
             .unwrap();
             gpu.read(&mut target).unwrap();

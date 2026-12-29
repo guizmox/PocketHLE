@@ -47,11 +47,11 @@ pub struct SharedObjectsSnapshot {
 }
 
 impl SharedObjectsSnapshot {
-    pub fn restore(self) -> Result<SharedObjects, String> {
+    pub fn restore(self, driver: GlesDriver) -> Result<SharedObjects, String> {
         Ok(SharedObjects {
             programs: self
                 .programs
-                .restore()
+                .restore(driver)
                 .map_err(|_| "invalid saved combiner namespace")?,
             textures: self
                 .textures
@@ -142,6 +142,10 @@ impl Context {
     }
     pub fn object_references(&self) -> ObjectReferences {
         let mut refs = ObjectReferences::default();
+        refs.textures
+            .extend(self.attributes.textures().filter(|n| *n != 0));
+        refs.buffers
+            .extend(self.attributes.buffers().filter(|n| *n != 0));
         refs.textures.extend(
             self.texture_units
                 .iter()
@@ -197,7 +201,9 @@ impl Context {
             .retain(|id, _| *id == 0 || refs.textures.contains(id));
     }
     pub(super) fn release_unlinked_texture(&mut self, id: u32) {
-        if !self.external_references.textures.contains(&id) {
+        if !self.external_references.textures.contains(&id)
+            && !self.attributes.textures().any(|t| t == id)
+        {
             self.textures.remove(&id);
             self.software_mips.remove(&id);
             self.es11.texture_objects.remove(&id);
@@ -205,7 +211,9 @@ impl Context {
         }
     }
     pub(super) fn release_unlinked_buffer(&mut self, id: u32) {
-        if !self.external_references.buffers.contains(&id) {
+        if !self.external_references.buffers.contains(&id)
+            && !self.attributes.buffers().any(|b| b == id)
+        {
             self.buffers.remove(&id);
             self.es11.buffer_objects.remove(&id);
             self.names.buffer_names.remove(&id);

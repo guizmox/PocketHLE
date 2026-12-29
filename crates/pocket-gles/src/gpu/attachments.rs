@@ -665,7 +665,7 @@ mod tests {
         r.enable_packed_depth().unwrap();
         r.clear_stencil(173).unwrap();
         let frame = r.capture_native_surface().unwrap();
-        let mut restored = frame.build_renderer(8, 8, 1).unwrap();
+        let mut restored = frame.build_renderer(8, 8, 1, GlesDriver::Generic).unwrap();
         let frame2 = restored.capture_native_surface().unwrap();
         assert!(frame2.stencil_matches(173));
         let mut t = RenderTarget::new(4, 4);

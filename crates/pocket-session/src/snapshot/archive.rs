@@ -39,7 +39,7 @@ impl Archive {
         let stream = std::io::Cursor::new(magic).chain(input);
         match &magic {
             b"PHSECT01" => SessionSnapshot::read(stream).map(Self::Native),
-            b"PHCFSE03" | b"PHCFSE04" => {
+            b"PHCFSE05" | b"PHCFSE06" => {
                 pocket_netcf::snapshot::ManagedSnapshot::read(stream).map(Self::Managed)
             }
             _ => Err(std::io::Error::new(

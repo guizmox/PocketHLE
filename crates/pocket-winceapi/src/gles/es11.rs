@@ -52,7 +52,7 @@ pub(super) fn query(ctx: &mut CallCtx<'_>, kind: Output) -> Result<DispatchOutco
                 UNPACK_ALIGNMENT.with(Cell::get)
             } as f64,
         ]))
-    } else if let Some(v) = gl_capability(pname) {
+    } else if let Some(v) = gl_capability(ctx, pname) {
         if matches!(
             pname,
             0x8b9a | 0x8b9b | pocket_gles::GL_COMPRESSED_TEXTURE_FORMATS
@@ -100,8 +100,31 @@ pub(super) fn get_buffer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
     let target = ctx.arg_u32(0)?;
     let pname = ctx.arg_u32(1)?;
     let out = ctx.arg_u32(2)?;
-    if let Some(v) = with_ctx(|c| c.get_buffer_parameter(target, pname)) {
+    let nvidia = driver().has_measured_limits();
+    if nvidia {
+        if !nv_extensions::bound_buffer(target) {
+            return Ok(VOID);
+        }
+        if out == 0 {
+            with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_VALUE));
+            return Ok(VOID);
+        }
+    }
+    let value = match pname {
+        // BUFFER_ACCESS differs between the integrated and split drivers.
+        0x88bb if nvidia => Some(if driver().supports_ar11() && split_sc15(ctx) {
+            0x88b9
+        } else {
+            0x88ba
+        }),
+        0x88bc if nvidia => Some(0), // BUFFER_MAPPED
+        _ => with_ctx(|c| c.get_buffer_parameter(target, pname)),
+    };
+    if let Some(v) = value {
         if out != 0 {
+            if nvidia {
+                ctx.cpu.prepare_guest_write(out, 4)?;
+            }
             ctx.cpu.write_mem(out, &v.to_le_bytes())?;
         }
     }
@@ -269,6 +292,25 @@ fn tex_vector(
     let target = ctx.arg_u32(0)?;
     let pname = ctx.arg_u32(1)?;
     let ptr = ctx.arg_u32(2)?;
+    if target == pocket_gles::GL_TEXTURE_2D
+        && pname == pocket_gles::GL_TEXTURE_CROP_RECT_OES
+        && driver().supports_ar11()
+    {
+        let mut bytes = [0u8; 16];
+        ctx.cpu.read_mem_into(ptr, &mut bytes)?;
+        let crop = std::array::from_fn(|i| {
+            let raw = u32::from_le_bytes(bytes.as_chunks::<4>().0[i]);
+            if float {
+                f32::from_bits(raw).round() as i32
+            } else if fixed {
+                word_to_f32(raw).round() as i32
+            } else {
+                raw as i32
+            }
+        });
+        with_ctx(|c| c.set_crop_rect(crop));
+        return Ok(VOID);
+    }
     if target != pocket_gles::GL_TEXTURE_2D
         || !matches!(
             pname,
@@ -613,29 +655,20 @@ pub(super) fn get_buffer_sub_data(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         ctx.arg_u32(2)?,
         ctx.arg_u32(3)?,
     );
+    if !nv_extensions::bound_buffer(target) {
+        return Ok(VOID);
+    }
+    if out == 0 || out.checked_add(size.saturating_sub(1)).is_none() {
+        with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_VALUE));
+        return Ok(VOID);
+    }
     with_ctx(|c| {
         if let Some(data) = c.buffer_sub_data_read(target, offset, size as usize) {
             if !data.is_empty() {
+                ctx.cpu.prepare_guest_write(out, size)?;
                 ctx.cpu.write_mem(out, data)?;
             }
         }
         Ok(VOID)
     })
-}
-
-pub(super) fn get_buffer_pointer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let (target, pname, out) = (ctx.arg_u32(0)?, ctx.arg_u32(1)?, ctx.arg_u32(2)?);
-    // This extension exposes the mapping query even though this driver
-    // provides no buffer mapping entry point.
-    if pname != 0x88bd {
-        with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_ENUM));
-        return Ok(VOID);
-    }
-    if with_ctx(|c| {
-        c.get_buffer_parameter(target, pocket_gles::GL_BUFFER_SIZE)
-            .is_some()
-    }) {
-        ctx.cpu.write_mem(out, &0u32.to_le_bytes())?;
-    }
-    Ok(VOID)
 }
