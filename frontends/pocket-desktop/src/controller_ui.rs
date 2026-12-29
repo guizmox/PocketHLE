@@ -29,6 +29,14 @@ struct Widgets {
     modal_input: bool,
     navigation_focus: bool,
 }
+impl Widgets {
+    fn page_target(&self) -> Option<Id> {
+        self.last_page
+            .filter(|id| self.page_items.contains(id))
+            .or_else(|| self.page_items.first().copied())
+    }
+}
+
 /// Row-major cells followed by the optional action below the grid.
 #[derive(Clone, Copy)]
 struct GridFocus {
@@ -155,11 +163,7 @@ impl Navigation {
         }
         let state = widgets(ctx);
         if toolbar_focused(ctx) {
-            if let Some(target) = state
-                .last_page
-                .filter(|id| state.page_items.contains(id))
-                .or_else(|| state.page_items.first().copied())
-            {
+            if let Some(target) = state.page_target() {
                 request_focus(ctx, target);
             } else if let Some(id) = ctx.memory(|m| m.focused()) {
                 ctx.memory_mut(|m| m.surrender_focus(id));
@@ -535,7 +539,10 @@ pub fn apply_keyboard_edit(ui: &Ui, id: Id, value: &mut String) -> bool {
     changed
 }
 pub fn text_edit(ui: &mut Ui, value: &mut String, hint: &str) -> Response {
-    let id = ui.next_auto_id();
+    text_edit_with_id(ui, ui.next_auto_id(), value, hint)
+}
+
+pub fn text_edit_with_id(ui: &mut Ui, id: Id, value: &mut String, hint: &str) -> Response {
     let changed = apply_keyboard_edit(ui, id, value);
     let mut response = ui.add(egui::TextEdit::singleline(value).id(id).hint_text(hint));
     if changed {
@@ -603,6 +610,24 @@ impl ComboBox {
         response
     }
 }
+/// Seed page navigation from the active tab without moving focus on later frames.
+pub fn page_tab<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    current: &mut T,
+    value: T,
+    text: impl Into<WidgetText>,
+) -> Response {
+    let response = selectable_value(ui, current, value, text);
+    if response.enabled() && *current == value {
+        edit_widgets(ui.ctx(), |w| {
+            if w.page_collecting {
+                w.last_page.get_or_insert(response.id);
+            }
+        });
+    }
+    response
+}
+
 pub fn selectable_value<T: PartialEq>(
     ui: &mut Ui,
     current: &mut T,
@@ -745,8 +770,8 @@ pub fn page_scope<R>(ui: &mut Ui, id: impl Hash, contents: impl FnOnce(&mut Ui) 
                     state.page_items.contains(&id) || state.toolbar_items.contains(&id)
                 })))
     {
-        if let Some(first) = state.page_items.first() {
-            ui.memory_mut(|m| m.request_focus(*first));
+        if let Some(target) = state.page_target() {
+            ui.memory_mut(|m| m.request_focus(target));
         }
     }
     let focused = ui.memory(|m| m.focused());
@@ -851,6 +876,33 @@ mod tests {
         });
         (toolbar, page)
     }
+    #[test]
+    fn page_enters_on_selected_tab_and_allows_navigation_without_switching() {
+        let ctx = egui::Context::default();
+        let mut nav = Navigation::default();
+        let mut selected = true;
+        let mut draw = |control: &str| {
+            if !control.is_empty() {
+                nav.press(control);
+                nav.release(control);
+            }
+            let mut focus = None;
+            frame(&ctx, &mut nav, |ui| {
+                begin_frame(ui.ctx());
+                let tabs = page_scope(ui, "platforms", |ui| {
+                    [false, true].map(|tab| page_tab(ui, &mut selected, tab, "Tab").id)
+                });
+                focus = tabs.iter().position(|id| ui.memory(|m| m.has_focus(*id)));
+            });
+            (selected, focus)
+        };
+        assert_eq!(draw(""), (true, Some(1)));
+        assert_eq!(draw("DPadUp"), (true, Some(0)));
+        assert_eq!(draw("South"), (false, Some(0)));
+        assert_eq!(draw("DPadDown"), (false, Some(1)));
+        assert_eq!(draw("South"), (true, Some(1)));
+    }
+
     #[test]
     fn modal_owner_drops_old_focus_overlay_and_pending_navigation() {
         let ctx = egui::Context::default();

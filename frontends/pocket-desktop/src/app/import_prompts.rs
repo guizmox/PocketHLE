@@ -22,7 +22,7 @@ impl PocketLauncher {
     }
 
     pub(super) fn ui_pocketpc_import_options(&mut self, ctx: &egui::Context) -> bool {
-        if self.screen != Screen::Library || self.rename_draft.is_some() {
+        if self.screen != Screen::Library {
             return false;
         }
         let Some((id, advice)) = self.imports.options() else {
@@ -163,44 +163,12 @@ impl PocketLauncher {
     }
 
     pub(super) fn ui_rename_game(&mut self, ctx: &egui::Context) {
-        self.advance_import_name();
-        let Some((id, mut name, first_frame)) = self.rename_draft.take() else {
+        let Some((id, mut name, mut first_frame)) = self.rename_draft.take() else {
             return;
         };
-        let mut save = false;
-        let mut cancel = false;
-        let mut open = true;
-        egui::Window::new("Application name")
-            .id(egui::Id::new("rename_game"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                crate::controller_ui::page_scope(ui, "rename_game", |ui| {
-                    ui.label("Application name");
-                    let edit = crate::controller_ui::text_edit(ui, &mut name, "");
-                    if first_frame {
-                        edit.request_focus();
-                    }
-                    let valid = !name.trim().is_empty();
-                    ui.horizontal(|ui| {
-                        save =
-                            crate::controller_ui::add_enabled(ui, valid, egui::Button::new("Save"))
-                                .clicked();
-                        cancel = crate::controller_ui::button(ui, "Cancel").clicked();
-                    });
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) && valid {
-                        save = true;
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        cancel = true;
-                    }
-                });
-            });
-        if cancel
-            || !open
-            || (save
+        let action = rename_prompt(ctx, &id, &mut name, &mut first_frame);
+        if action == RenameAction::Cancel
+            || (action == RenameAction::Save
                 && self
                     .library
                     .get(&id)
@@ -210,7 +178,7 @@ impl PocketLauncher {
             ctx.request_repaint();
             return;
         }
-        if save {
+        if action == RenameAction::Save {
             match self.library.rename_game(&id, &name) {
                 Ok(()) => {
                     self.status = format!("Renamed application to {}", name.trim());
@@ -223,6 +191,142 @@ impl PocketLauncher {
                 }
             }
         }
-        self.rename_draft = Some((id, name, false));
+        self.rename_draft = Some((id, name, first_frame));
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RenameAction {
+    Edit,
+    Save,
+    Cancel,
+}
+
+fn rename_prompt(
+    ctx: &egui::Context,
+    game: &str,
+    name: &mut String,
+    initial: &mut bool,
+) -> RenameAction {
+    use crate::controller_ui as pad;
+    use egui::text::{CCursor, CCursorRange};
+
+    let mut action = RenameAction::Edit;
+    let mut open = true;
+    egui::Window::new("Application name")
+        .id(egui::Id::new("rename_game"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            pad::page_scope(ui, "rename_game", |ui| {
+                ui.label("Application name");
+                let field = ui.make_persistent_id(("application_name", game));
+                // Skip egui's disabled sizing pass. Focus before processing the first keystroke.
+                if *initial && ui.is_enabled() {
+                    let mut state = egui::text_edit::TextEditState::default();
+                    state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(0),
+                        CCursor::new(name.chars().count()),
+                    )));
+                    state.store(ctx, field);
+                    ui.memory_mut(|m| m.request_focus(field));
+                    *initial = false;
+                }
+                let edit = pad::text_edit_with_id(ui, field, name, "");
+                let valid = !name.trim().is_empty();
+                let submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    if pad::add_enabled(ui, valid, egui::Button::new("Save")).clicked()
+                        || (valid && submit)
+                    {
+                        action = RenameAction::Save;
+                    }
+                    if pad::button(ui, "Cancel").clicked() {
+                        action = RenameAction::Cancel;
+                    }
+                });
+            });
+        });
+    if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        RenameAction::Cancel
+    } else {
+        action
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+    use crate::controller_ui::{self, Navigation};
+    use egui::{Event, Key, PointerButton, RawInput};
+
+    #[test]
+    fn rename_accepts_keyboard_and_pointer_across_consecutive_games() {
+        let ctx = egui::Context::default();
+        let mut nav = Navigation::default();
+        let mut time = 0.0;
+        for game in ["card", "cab"] {
+            time += 1.0; // Separate clicks in successive dialogs are not a double click.
+            let mut initial = true;
+            let mut name = "Démonstration".to_owned();
+            let mut frame = |events| {
+                time += 0.016;
+                let mut raw = RawInput {
+                    time: Some(time),
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(900., 650.),
+                    )),
+                    ..Default::default()
+                };
+                nav.prepare_input(&ctx, &mut raw, true);
+                let mut action = RenameAction::Edit;
+                let _ = ctx.run(raw, |ctx| {
+                    controller_ui::begin_frame(ctx);
+                    egui::CentralPanel::default().show(ctx, |_| {});
+                    action = rename_prompt(ctx, game, &mut name, &mut initial);
+                    nav.show(ctx);
+                });
+                (action, name.clone())
+            };
+            frame(vec![]);
+            frame(vec![]);
+            let field = ctx.memory(|m| m.focused()).unwrap();
+            let pos = ctx.read_response(field).unwrap().rect.left_center() + Vec2::new(4., 0.);
+            assert_eq!(frame(vec![Event::Text("Test".into())]).1, "Test");
+            ctx.memory_mut(|m| m.surrender_focus(field));
+            for pressed in [true, false] {
+                frame(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+            assert_eq!(frame(vec![Event::Paste("É".into())]).1, "ÉTest");
+            let save = game == "card";
+            let key = if save { Key::Enter } else { Key::Escape };
+            assert_eq!(
+                frame(vec![Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default()
+                }])
+                .0,
+                if save {
+                    RenameAction::Save
+                } else {
+                    RenameAction::Cancel
+                }
+            );
+        }
     }
 }

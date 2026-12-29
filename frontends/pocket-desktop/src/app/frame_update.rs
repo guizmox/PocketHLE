@@ -347,13 +347,8 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     controller_ui::page_scope(ui, "input_settings", |ui| {
                         ui.horizontal(|ui| {
-                            controller_ui::selectable_value(ui, &mut controller, false, "Keyboard");
-                            controller_ui::selectable_value(
-                                ui,
-                                &mut controller,
-                                true,
-                                "Controller",
-                            );
+                            controller_ui::page_tab(ui, &mut controller, false, "Keyboard");
+                            controller_ui::page_tab(ui, &mut controller, true, "Controller");
                         });
                     });
                 });

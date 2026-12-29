@@ -105,7 +105,8 @@ impl PocketLauncher {
             }
             CardAction::Start => self.spawn_run(game),
             CardAction::Rename => {
-                self.rename_draft = Some((game.id.clone(), game.display_name.clone(), true))
+                self.rename_draft = Some((game.id.clone(), game.display_name.clone(), true));
+                ui.ctx().request_repaint();
             }
             CardAction::Settings => {
                 self.game_settings_draft = Some((game.id.clone(), game.settings.clone(), None));

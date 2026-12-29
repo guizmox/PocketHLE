@@ -102,24 +102,24 @@ impl PocketLauncher {
         if !console_only {
             egui::TopBottomPanel::top("top").show(ctx, |ui| {
                 ui.add_enabled_ui(
-                    self.information_game.is_none()
-                        && self.rename_draft.is_none()
-                        && !self.controller_ui.keyboard_open(),
+                    self.information_game.is_none() && !self.controller_ui.keyboard_open(),
                     |ui| crate::controller_ui::toolbar_scope(ui, |ui| self.ui_top_bar(ui)),
                 );
             });
-            egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(self.status.lines().next().unwrap_or("")).small(),
-                    )
-                    .truncate(true),
-                )
-                .on_hover_text(&self.status);
-            });
+            self.ui_status_bar(ctx);
         }
         self.ui_main_panel(ctx, console_only);
-        self.ui_overlays(ctx, console_only);
+        self.ui_overlays(ctx);
+    }
+
+    pub(super) fn ui_status_bar(&self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(self.status.lines().next().unwrap_or("")).small())
+                    .truncate(true),
+            )
+            .on_hover_text(&self.status);
+        });
     }
 
     fn ui_main_panel(&mut self, ctx: &egui::Context, console_only: bool) {
@@ -154,14 +154,9 @@ impl PocketLauncher {
             match self.screen {
                 Screen::About => self.ui_about(ui),
                 Screen::Library => {
-                    ui.add_enabled_ui(
-                        self.information_game.is_none() && self.rename_draft.is_none(),
-                        |ui| {
-                            crate::controller_ui::page_scope(ui, "library", |ui| {
-                                self.ui_library(ui)
-                            })
-                        },
-                    );
+                    ui.add_enabled_ui(self.information_game.is_none(), |ui| {
+                        crate::controller_ui::page_scope(ui, "library", |ui| self.ui_library(ui))
+                    });
                 }
                 Screen::Settings
                 | Screen::GizmondoOptions
@@ -212,7 +207,7 @@ impl PocketLauncher {
         });
     }
 
-    fn ui_overlays(&mut self, ctx: &egui::Context, console_only: bool) {
+    fn ui_overlays(&mut self, ctx: &egui::Context) {
         if self.screen == Screen::Library {
             self.ui_game_information(ctx);
         }
@@ -238,10 +233,6 @@ impl PocketLauncher {
                 Vec2::new(0.0, 16.0),
                 message,
             );
-        }
-        if !console_only && !self.library_busy {
-            self.ui_demo_import(ctx);
-            self.ui_rename_game(ctx);
         }
         if self.game_menu_parent.is_some()
             && self.screen != Screen::GameSettings

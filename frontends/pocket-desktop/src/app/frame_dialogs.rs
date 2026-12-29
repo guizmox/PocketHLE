@@ -70,6 +70,18 @@ impl PocketLauncher {
             self.ui_remove_game(ctx);
             return true;
         }
+        // The name editor owns input until the whole batch has been handled.
+        self.advance_import_name();
+        if self.rename_draft.is_some() {
+            self.ui_status_bar(ctx);
+            egui::CentralPanel::default().show(ctx, |_| {});
+            self.ui_rename_game(ctx);
+            self.controller_ui.show(ctx);
+            if self.rename_draft.is_none() {
+                self.game_menu_parent = None;
+            }
+            return true;
+        }
         if self.ui_first_import_setup(ctx) {
             return true;
         }
