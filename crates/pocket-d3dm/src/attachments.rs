@@ -2,6 +2,7 @@
 use super::*;
 use pocket_gles::{
     context::SurfaceBuffers,
+    multisample,
     raster::{RenderTarget, Stencil, StencilTest},
 };
 
@@ -430,46 +431,27 @@ pub fn stencil_test(
 }
 
 pub fn sample_offsets(n: usize) -> Result<&'static [[f32; 2]], Error> {
-    match n {
-        2 => Ok(&[[-0.25, -0.25], [0.25, 0.25]]),
-        4 => Ok(&[
-            [-0.125, -0.375],
-            [0.375, -0.125],
-            [-0.375, 0.125],
-            [0.125, 0.375],
-        ]),
-        _ => Err(Error::InvalidCall),
-    }
+    multisample::offsets(n).ok_or(Error::InvalidCall)
 }
 
 pub fn resolve_samples(planes: &[RenderTarget]) -> Result<Vec<u8>, Error> {
-    sample_offsets(planes.len())?;
-    let len = planes[0].color.len();
-    if planes.iter().any(|p| p.color.len() != len) {
-        return Err(Error::InvalidCall);
-    }
-    let n = planes.len() as u16;
+    let channels = multisample::resolved_channels(planes).ok_or(Error::InvalidCall)?;
     let mut out = Vec::new();
-    out.try_reserve_exact(len).map_err(|_| Error::OutOfMemory)?;
-    for i in 0..len {
-        let sum = planes.iter().map(|p| u16::from(p.color[i])).sum::<u16>();
-        out.push(((sum + n / 2) / n) as u8);
-    }
+    out.try_reserve_exact(channels.len())
+        .map_err(|_| Error::OutOfMemory)?;
+    out.extend(channels);
     Ok(out)
 }
 
 impl Device {
     pub fn sample_pass<T>(
         &mut self,
-        (w, h): (u32, u32),
-        [dx, dy]: [f32; 2],
+        size: (u32, u32),
+        offset: [f32; 2],
         run: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let saved = self.projection;
-        for column in self.projection.chunks_exact_mut(4) {
-            column[0] -= 2. * dx * column[3] / w as f32;
-            column[1] += 2. * dy * column[3] / h as f32;
-        }
+        multisample::shift_projection(&mut self.projection, size, offset);
         let result = run(self);
         self.projection = saved;
         result

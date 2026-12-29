@@ -10,13 +10,15 @@
 mod attrib;
 mod draw_texture;
 mod es11;
+mod samples;
 mod sharing;
+use samples::SamplePlanes;
 mod snapshot;
 #[cfg(feature = "experimental-gpu-timing")]
 pub mod timing;
 pub use es11::StateValue;
 pub use sharing::{ObjectReferences, SharedObjects, SharedObjectsSnapshot};
-pub use snapshot::{ContextSnapshot, SurfaceSnapshot};
+pub use snapshot::{ContextSnapshot, EglSurfaceSnapshot, SurfaceSnapshot};
 
 use crate::consts::*;
 use crate::fixed;
@@ -442,6 +444,7 @@ impl Default for TextureUnitState {
 /// and guest texture objects remain in Context when switching surfaces.
 pub struct SurfaceBuffers {
     pub target: RenderTarget,
+    samples: SamplePlanes,
     gpu: Option<crate::gpu::Renderer>,
     failed: bool,
 }
@@ -461,6 +464,7 @@ impl SurfaceBuffers {
     fn with_format(width: u32, height: u32, rgb565: bool) -> Self {
         Self {
             target: RenderTarget::with_format(width, height, rgb565),
+            samples: SamplePlanes::default(),
             gpu: None,
             failed: false,
         }
@@ -499,7 +503,11 @@ impl SurfaceBuffers {
     }
     pub fn disable_gpu(&mut self) {
         if let Some(gpu) = self.gpu.as_mut() {
-            if let Err(e) = gpu.read(&mut self.target) {
+            if let Err(e) = self
+                .samples
+                .download(gpu)
+                .and_then(|_| gpu.read(&mut self.target))
+            {
                 log::warn!("GLES offscreen readback: {e}");
             }
         }
@@ -600,6 +608,7 @@ pub struct Context {
 
     // ---- framebuffer ----
     pub target: RenderTarget,
+    samples: SamplePlanes,
 
     /// Sticky error code, returned and reset by `glGetError`.
     error: u32,
@@ -701,6 +710,7 @@ impl Context {
             scissor_box: None,
             cull_mode: CullMode::Back,
             target: RenderTarget::with_format(width, height, rgb565),
+            samples: SamplePlanes::default(),
             error: GL_NO_ERROR,
             prepared_arrays: Vec::new(),
             array_read_pool: Vec::new(),
@@ -769,6 +779,7 @@ impl Context {
 
     pub fn park_surface(&mut self, surface: &mut SurfaceBuffers) {
         std::mem::swap(&mut self.target, &mut surface.target);
+        std::mem::swap(&mut self.samples, &mut surface.samples);
         std::mem::swap(&mut self.gpu, &mut surface.gpu);
         std::mem::swap(&mut self.gpu_failed, &mut surface.failed);
     }
@@ -799,6 +810,7 @@ impl Context {
         fresh.driver = self.driver;
         fresh.state.intel2700g_depth_bias = self.state.intel2700g_depth_bias;
         std::mem::swap(&mut fresh.target, &mut self.target);
+        std::mem::swap(&mut fresh.samples, &mut self.samples);
         std::mem::swap(&mut fresh.gpu, &mut self.gpu);
         fresh.gpu_failed = self.gpu_failed;
         if let Some(gpu) = fresh.gpu.as_ref() {
@@ -809,7 +821,7 @@ impl Context {
     pub fn exchange_surface(&mut self, surface: &mut SurfaceBuffers) {
         self.park_surface(surface);
         if let Some(gpu) = &mut self.gpu {
-            if let Err(e) = gpu.set_render_scale(self.internal_resolution) {
+            if let Err(e) = gpu.set_render_scale(self.samples.scale(self.internal_resolution)) {
                 self.gpu_failure("surface resolution", e);
             } else if !self.es11.point_max_changed {
                 self.es11.point_max = gpu.logical_point_range()[1];
@@ -833,7 +845,7 @@ impl Context {
             _ => 1,
         };
         if let Some(gpu) = self.gpu.as_mut() {
-            if let Err(e) = gpu.set_render_scale(self.internal_resolution) {
+            if let Err(e) = gpu.set_render_scale(self.samples.scale(self.internal_resolution)) {
                 self.gpu_failure("internal resolution", e);
             } else if !self.es11.point_max_changed {
                 self.es11.point_max = gpu.logical_point_range()[1];
@@ -880,7 +892,7 @@ impl Context {
                 self.driver,
             )?;
             gpu.set_surface_rgb565(self.target.rgb565)?;
-            gpu.set_render_scale(self.internal_resolution)?;
+            gpu.set_render_scale(self.samples.scale(self.internal_resolution))?;
             if !self.es11.point_max_changed {
                 self.es11.point_max = gpu.logical_point_range()[1];
             }
@@ -914,6 +926,12 @@ impl Context {
     }
     pub fn disable_gpu(&mut self) {
         self.sync_gpu();
+        if let Some(gpu) = &mut self.gpu {
+            if let Err(e) = self.samples.download(gpu) {
+                self.gpu_failure("sample download", e);
+                return;
+            }
+        }
         for tex in self.textures.values_mut() {
             tex.ensure_rgba();
         }
@@ -996,6 +1014,7 @@ impl Context {
 
     /// Read back only for presentation or glReadPixels, never per draw.
     pub fn sync_gpu(&mut self) {
+        self.resolve_samples();
         if self.gpu_failed {
             return;
         }
@@ -1022,6 +1041,7 @@ impl Context {
     /// Preserve the caller's last published image on failed native readback.
     #[must_use]
     pub fn try_present_rgb565(&mut self, out: &mut [u8]) -> bool {
+        self.resolve_samples();
         if self.gpu_unavailable() {
             return false;
         }
@@ -1037,6 +1057,7 @@ impl Context {
     }
 
     pub fn snapshot_shared_frame(&mut self) -> Option<crate::gpu::SharedFrame> {
+        self.resolve_samples();
         if self.gpu_failed {
             return None;
         }
@@ -1059,6 +1080,12 @@ impl Context {
     /// use this for pbuffers, pixmaps, reads or a retried/failed presentation.
     /// Guest clear values, masks, scissor and all other GL state stay unchanged.
     pub fn discard_window_depth(&mut self) {
+        let dirty = self.samples.dirty;
+        self.sample_passes(|ctx, _| ctx.discard_depth_pass());
+        self.samples.dirty = dirty;
+    }
+
+    fn discard_depth_pass(&mut self) {
         if let Some(gpu) = self.gpu.as_mut() {
             if let Err(error) =
                 gpu.discard_window_depth(self.target.width, self.target.height, &self.state)
@@ -1792,11 +1819,11 @@ impl Context {
         if width == 0 || height == 0 {
             return;
         }
-        if level == 0
-            && format == GL_RGB
-            && !self.gpu_failed
-            && !self.textures[&name].generate_mipmap
-        {
+        self.resolve_samples();
+        if self.gpu_failed {
+            return;
+        }
+        if level == 0 && format == GL_RGB && !self.textures[&name].generate_mipmap {
             if let Some(gpu) = self.gpu.as_mut() {
                 let copied = (|| {
                     let Some(source) =
@@ -2055,10 +2082,11 @@ impl Context {
             self.set_error(GL_INVALID_OPERATION);
             return;
         }
+        let name = self.texture_units[self.active_texture as usize].bound_texture;
+        self.resolve_samples();
         if self.gpu_failed {
             return;
         }
-        let name = self.texture_units[self.active_texture as usize].bound_texture;
         if level == 0
             && format == GL_RGB
             && width > 0
@@ -2917,6 +2945,14 @@ impl Context {
         if self.gpu_failed {
             return;
         }
+        let mut first = true;
+        self.sample_passes(|ctx, _| {
+            ctx.clear_pass(mask, first);
+            first = false;
+        });
+    }
+
+    fn clear_pass(&mut self, mask: u32, _first: bool) {
         // The dated GoForce driver submits a full depth clear even when
         // its guest depth-write state is false. Other drivers keep ES semantics.
         let driver_depth_write = self.state.depth_write || self.driver.is_gizmondo();
@@ -2929,7 +2965,9 @@ impl Context {
             &self.state
         };
         #[cfg(feature = "experimental-gpu-timing")]
-        timing::clear(&self.target, state, mask);
+        if _first {
+            timing::clear(&self.target, state, mask);
+        }
         if let Some(gpu) = self.gpu.as_mut() {
             if let Err(e) = gpu.clear(
                 self.target.width,
@@ -3695,7 +3733,7 @@ impl Context {
         let vertex_store =
             self.prepare_draw_arrays(mem, mode, coordinate_units, can_stream, count, lo, hi);
 
-        let transforms = crate::gpu::VertexTransforms {
+        let mut transforms = crate::gpu::VertexTransforms {
             lighting: self.lighting,
             normal_matrix,
             projection: *self.projection.current(),
@@ -3739,22 +3777,32 @@ impl Context {
                     let index = lo.checked_add(relative)?;
                     ctx.fetch(&mut timing::NoGuest, ctx.vertex_array, index, false)
                 });
-                let result = self.gpu.as_mut().unwrap().draw_stream_object_space(
-                    &self.target,
-                    &self.state,
-                    mode,
-                    prepared,
-                    stages,
-                    &self.textures,
-                    names,
-                    &transforms,
-                );
+                self.sample_passes(|ctx, offset| {
+                    if offset != [0.; 2] {
+                        transforms.projection = *ctx.projection.current();
+                        crate::multisample::shift_projection(
+                            &mut transforms.projection,
+                            ctx.sample_viewport(),
+                            offset,
+                        );
+                    }
+                    let result = ctx.gpu.as_mut().unwrap().draw_stream_object_space(
+                        &ctx.target,
+                        &ctx.state,
+                        mode,
+                        prepared,
+                        stages,
+                        &ctx.textures,
+                        names,
+                        &transforms,
+                    );
+                    if let Err(e) = result {
+                        ctx.gpu_failure("vertex stream", e);
+                    }
+                });
                 self.vertex_stream = stream;
                 self.flat_vertex_stream = flat;
                 self.recycle_prepared_arrays();
-                if let Err(e) = result {
-                    self.gpu_failure("vertex stream", e);
-                }
                 return;
             }
             self.vertex_stream = stream;
@@ -3828,20 +3876,41 @@ impl Context {
                     raster::clip_user_primitives(mode, &verts, &planes, self.state.smooth_shading);
             }
 
-            if self.gpu.is_some() {
-                self.submit_gpu(
-                    mode,
-                    &verts,
-                    stages,
-                    smooth_range,
-                    direct_indexed,
-                    &dense,
-                    sequential,
-                    &transforms,
-                );
-            } else {
-                self.submit_software(mode, &verts, stages, smooth_range, count);
-            }
+            let mut previous = [0.; 2];
+            self.sample_passes(|ctx, offset| {
+                if offset != [0.; 2] {
+                    let viewport = ctx.sample_viewport();
+                    if ctx.gpu.is_some() && !ctx.es11.pretransform {
+                        transforms.projection = *ctx.projection.current();
+                        crate::multisample::shift_projection(
+                            &mut transforms.projection,
+                            viewport,
+                            offset,
+                        );
+                    } else {
+                        // Already in clip space. Reuse the assembled scratch buffer.
+                        let delta = [offset[0] - previous[0], offset[1] - previous[1]];
+                        for vertex in &mut verts {
+                            crate::multisample::shift_position(&mut vertex.pos, viewport, delta);
+                        }
+                        previous = offset;
+                    }
+                }
+                if ctx.gpu.is_some() {
+                    ctx.submit_gpu(
+                        mode,
+                        &verts,
+                        stages,
+                        smooth_range,
+                        direct_indexed,
+                        &dense,
+                        sequential,
+                        &transforms,
+                    );
+                } else {
+                    ctx.submit_software(mode, &verts, stages, smooth_range, count);
+                }
+            });
         })();
         verts.clear();
         dense.clear();

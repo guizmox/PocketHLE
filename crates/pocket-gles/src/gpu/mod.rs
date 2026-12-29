@@ -10,9 +10,11 @@ mod material;
 pub mod pack;
 pub use material::{MaterialKey, TextureKey};
 mod platform;
+mod samples;
 mod surface_snapshot;
 pub use attachments::AttachmentKeys;
 pub use surface_snapshot::NativeSurfaceSnapshot;
+pub(crate) use surface_snapshot::SurfaceImage;
 mod readback;
 mod resolve;
 mod shared;
@@ -650,6 +652,7 @@ pub struct Renderer {
     point_drawing: bool,
     texture_params: HashMap<u32, (Filter, Filter, Wrap, Wrap)>,
     attachments: attachments::Attachments,
+    samples: Vec<samples::Target>,
     fbo: u32,
     upload_source: u32,
     upload_transfer_failed: bool,
@@ -873,6 +876,7 @@ impl Renderer {
                 point_drawing: false,
                 texture_params: HashMap::new(),
                 attachments: Default::default(),
+                samples: Vec::new(),
                 fbo: 0,
                 upload_source: 0,
                 upload_transfer_failed: false,
@@ -1546,6 +1550,31 @@ impl Renderer {
         }
         self.destination_valid_channels = 0;
         self.host.make_current()?;
+        self.delete_samples();
+        // An ES checkpoint can attach the old depth storage to a shared
+        // transfer context. Resize with a fresh object, never redefine it
+        // while the driver can still retain the previous attachment.
+        if self.host.es && self.width != 0 && self.height != 0 {
+            let mut depth = 0;
+            unsafe {
+                (self.gl.GenRenderbuffers)(1, &mut depth);
+                if depth == 0 {
+                    return Err("could not allocate resized GPU depth".into());
+                }
+                (self.gl.DeleteRenderbuffers)(1, &self.depth);
+            }
+            self.depth = depth;
+        }
+        self.allocate_storage(w, h, true)?;
+        self.render_scale = scale;
+        self.width = w;
+        self.height = h;
+        Ok(())
+    }
+
+    /// The caller owns the current context. All sample planes must use
+    /// the same depth format as the resolved surface.
+    fn allocate_storage(&mut self, w: u32, h: u32, allow_fallback: bool) -> Result<(), String> {
         unsafe {
             (self.gl.ActiveTexture)(GL_TEXTURE0);
             (self.gl.BindTexture)(GL_TEXTURE_2D, self.color);
@@ -1593,7 +1622,7 @@ impl Renderer {
                 if error == 0 && complete {
                     break;
                 }
-                if self.depth_format == 0x81a6 {
+                if allow_fallback && self.depth_format == 0x81a6 {
                     // Keep ES2 drivers lacking a usable 24-bit attachment usable.
                     self.depth_format = 0x81a5;
                 } else {
@@ -1606,9 +1635,6 @@ impl Renderer {
             (self.gl.DepthMask)(1);
             (self.gl.ClearColor)(0., 0., 0., 0.);
             (self.gl.Clear)(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            self.render_scale = scale;
-            self.width = w;
-            self.height = h;
             self.dirty = true;
             self.check()
         }
@@ -2759,6 +2785,7 @@ impl Drop for Renderer {
             return;
         }
         self.release_attachments();
+        self.delete_samples();
         self.retire_shared_frames();
         unsafe {
             self.delete_transfers();

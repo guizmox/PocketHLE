@@ -19,6 +19,7 @@ pub mod fixed;
 pub mod gpu;
 pub mod lighting;
 pub mod matrix;
+pub mod multisample;
 pub mod ordinals;
 pub mod raster;
 mod renderer_info;

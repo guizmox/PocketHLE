@@ -37,6 +37,14 @@ fn emit(
 pub(super) fn query(ctx: &mut CallCtx<'_>, kind: Output) -> Result<DispatchOutcome, KernelError> {
     let pname = ctx.arg_u32(0)?;
     let out = ctx.arg_u32(1)?;
+    // The X51v driver exposes the sample counts through EGL only.
+    if matches!(kind, Output::Int)
+        && matches!(pname, 0x809d..=0x80a0 | 0x80a8..=0x80ab)
+        && driver() == GlesDriver::Intel2700G
+    {
+        with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_ENUM));
+        return Ok(VOID);
+    }
     let value = if pname == nv_combiner::TARGET && nv_combiner::enabled() {
         Some(StateValue::Number(vec![f64::from(with_ctx(|c| {
             c.combiner_programs.is_enabled()

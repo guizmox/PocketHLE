@@ -49,7 +49,7 @@ enforces a cumulative 512 MiB budget for section headers and payloads. It can
 skip unknown optional sections and rejects unknown required sections.
 
 Current native versions include session identity 3, WinCE 12, fixed-function
-EGL 5, native D3DM 3, programmable EGL 6, media 2 and device domain 2.
+EGL 6, native D3DM 3, programmable EGL 6, media 2 and device domain 2.
 [Native sections](../crates/pocket-core/src/snapshot.rs) ·
 [Shared format/compression](../crates/pocket-snapshot/src/lib.rs) ·
 [Managed state](../crates/pocket-netcf/src/runtime_snapshot.rs)
@@ -362,7 +362,9 @@ Fixed-function EGL restores its context and resources through the fixed-function
 snapshot path. Older snapshots may include a host renderer even if the guest
 never initialized EGL. When only the unused bootstrap surface exists, restore
 keeps the rendering policy and defers host allocation until eglInitialize.
-Initialized sessions retain their native attachments.
+Initialized sessions retain their native attachments. On [Intel 2700G](GPU.md#intel-2700g-driver),
+multisampled windows and pbuffers preserve each sample's color and depth,
+including on surfaces that were not current at capture.
 
 On both desktop OpenGL and host OpenGL ES 3 contexts, GLES 2.0 captures live resources
 and context state at the checkpoint boundary: shader sources and linked executable

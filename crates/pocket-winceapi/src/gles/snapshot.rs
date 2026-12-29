@@ -2,7 +2,9 @@
 //! internal object names. All native objects are rebuilt on the destination.
 
 use super::*;
-use pocket_gles::context::{ContextSnapshot, SharedObjectsSnapshot, SurfaceSnapshot};
+use pocket_gles::context::{
+    ContextSnapshot, EglSurfaceSnapshot as SurfaceSnapshot, SharedObjectsSnapshot,
+};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct EglSessionSnapshot {
@@ -114,7 +116,7 @@ pub fn capture_egl_session() -> Result<EglSessionSnapshot, String> {
                             buffers: image
                                 .buffers
                                 .as_ref()
-                                .map(SurfaceBuffers::capture_snapshot)
+                                .map(SurfaceBuffers::capture_egl_snapshot)
                                 .transpose()?,
                         },
                     ))
@@ -122,7 +124,7 @@ pub fn capture_egl_session() -> Result<EglSessionSnapshot, String> {
                 .collect::<Result<_, String>>()?;
             Ok(EglSessionSnapshot {
                 loaded_context: active.capture_state(&mut reader)?,
-                loaded_surface: active.capture_surface()?,
+                loaded_surface: active.capture_egl_surface()?,
                 contexts,
                 groups,
                 images,
@@ -274,10 +276,19 @@ impl EglSessionSnapshot {
                     || !valid_alignment(context.unpack)
                     || (id == self.loaded) != context.state.is_none()
             })
-            || self
-                .images
-                .get(&self.active)
-                .is_some_and(|image| image.buffers.is_some())
+            || self.images.len() > MAX_SURFACES
+            || !within_surface_budget(self.images.values().map(|i| (i.width, i.height, i.config)))
+            || (self.active == 0 && self.loaded_surface.sample_count() != 0)
+            || self.images.iter().any(|(&id, image)| {
+                let surface = match (&image.buffers, id == self.active) {
+                    (None, true) => &self.loaded_surface,
+                    (Some(parked), false) => parked,
+                    _ => return true,
+                };
+                surface.dimensions() != (image.width, image.height)
+                    || surface.sample_count() != egl_config::samples(image.config)
+                    || (surface.sample_count() != 0 && image.pixmap.is_some())
+            })
             || self.threads.values().any(|thread| {
                 !valid_context(thread.context)
                     || !valid_surface(thread.draw)
@@ -287,5 +298,40 @@ impl EglSessionSnapshot {
             return Err("invalid saved EGL object graph".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_mismatched_active_and_parked_multisample_metadata() {
+        let _guard = super::super::tests::guard();
+        reset_for_test(8, 8);
+        set_driver(GlesDriver::Intel2700G);
+        let parked = allocate_surface(4, 4, None, egl_config::CONFIG_MSAA_2X);
+        assert_ne!(parked, EGL_NO_SURFACE);
+        let mut state = capture_egl_session().unwrap();
+        state.validate().unwrap();
+        state.images.get_mut(&parked).unwrap().config = egl_config::CONFIG_MSAA_4X;
+        assert!(state.validate().is_err());
+        state.images.get_mut(&parked).unwrap().config = egl_config::CONFIG_MSAA_2X;
+        state.images.get_mut(&SURFACE_HANDLE).unwrap().config = egl_config::CONFIG_MSAA_2X;
+        assert!(state.validate().is_err());
+        reset_for_session();
+    }
+
+    #[test]
+    fn budget_counts_resolved_color_and_each_sample_plane() {
+        let msaa = (1024, 1024, egl_config::CONFIG_MSAA_2X);
+        let single = (1024, 1024, CONFIG_HANDLE);
+        assert!(within_surface_budget([msaa, single].into_iter()));
+        assert!(!within_surface_budget(
+            [msaa, single, (1, 1, CONFIG_HANDLE)].into_iter()
+        ));
+        assert!(!within_surface_budget(
+            [(u32::MAX, 1, egl_config::CONFIG_MSAA_4X)].into_iter()
+        ));
     }
 }

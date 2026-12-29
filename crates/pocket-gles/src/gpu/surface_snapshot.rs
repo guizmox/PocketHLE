@@ -15,6 +15,12 @@ const DEPTH24: u32 = 0x81a6;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct NativeSurfaceSnapshot {
+    pub(crate) primary: SurfaceImage,
+    pub(crate) samples: Vec<SurfaceImage>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SurfaceImage {
     width: u32,
     height: u32,
     rgb565: bool,
@@ -31,10 +37,20 @@ impl Renderer {
     /// Readback runs in the surface's own context and preserves the context
     /// previously current on this thread.
     pub fn capture_native_surface(&self) -> Result<NativeSurfaceSnapshot, String> {
+        let primary = self.capture_image(self.fbo, self.depth)?;
+        let samples = self
+            .samples
+            .iter()
+            .map(|t| self.capture_image(t.fbo, t.depth))
+            .collect::<Result<_, _>>()?;
+        Ok(NativeSurfaceSnapshot { primary, samples })
+    }
+
+    fn capture_image(&self, fbo: u32, depth: u32) -> Result<SurfaceImage, String> {
         let mut previous = platform::SavedCurrent::capture()?;
         let captured = (|| {
             self.host.make_current()?;
-            let mut frame = NativeSurfaceSnapshot {
+            let mut frame = SurfaceImage {
                 width: self.width,
                 height: self.height,
                 rgb565: self.rgb565,
@@ -44,7 +60,7 @@ impl Renderer {
                 es_depth: Vec::new(),
             };
             unsafe {
-                (self.gl.BindFramebuffer)(FRAMEBUFFER, self.fbo);
+                (self.gl.BindFramebuffer)(FRAMEBUFFER, fbo);
                 (self.gl.PixelStorei)(0x0d05, 1);
                 (self.gl.ReadPixels)(
                     0,
@@ -78,7 +94,7 @@ impl Renderer {
             if self.host.es {
                 let plane = checkpoint_transfer::capture_renderbuffer(
                     &self.host,
-                    self.depth,
+                    depth,
                     self.width as i32,
                     self.height as i32,
                     self.depth_format,
@@ -98,10 +114,71 @@ impl Renderer {
         captured
     }
 
+    /// Backend changes are rare. Preserve populated CPU depth with the same
+    /// transfer used for checkpoints. Native planes start at the bottom row.
+    pub(super) fn upload_sample(&mut self, target: &RenderTarget) -> Result<(), String> {
+        let width = self.width as usize;
+        let mut frame = SurfaceImage {
+            width: self.width,
+            height: self.height,
+            rgb565: true,
+            depth_format: self.depth_format,
+            color: Vec::with_capacity(target.color.len()),
+            depth: Vec::with_capacity(target.depth.len()),
+            es_depth: Vec::new(),
+        };
+        for row in target.color.chunks_exact(width * 4).rev() {
+            frame.color.extend_from_slice(row);
+        }
+        for &d in target.depth.chunks_exact(width).rev().flatten() {
+            if !(0.0..=1.0).contains(&d) {
+                return Err("invalid CPU sample depth".into());
+            }
+            frame
+                .depth
+                .push((f64::from(d) * f64::from(u32::MAX)).round() as u32);
+            if self.host.es {
+                frame.es_depth.extend_from_slice(&d.to_le_bytes());
+            }
+        }
+        self.restore_image(&frame)
+    }
+
+    pub(crate) fn read_sample_depths(&self, planes: &mut [RenderTarget]) -> Result<(), String> {
+        self.validate_samples(planes)?;
+        for (sample, target) in self.samples.iter().zip(planes) {
+            let frame = self.capture_image(sample.fbo, sample.depth)?;
+            for (i, dst) in target
+                .depth
+                .chunks_exact_mut(self.width as usize)
+                .rev()
+                .flatten()
+                .enumerate()
+            {
+                *dst = if frame.es_depth.is_empty() {
+                    frame.depth[i] as f32 / u32::MAX as f32
+                } else {
+                    f32::from_le_bytes(frame.es_depth[4 * i..4 * i + 4].try_into().unwrap())
+                };
+            }
+        }
+        Ok(())
+    }
+
     /// Upload color and depth to a fresh renderer at its saved physical size.
     /// Return an error if the receiving context cannot provide that depth format.
     pub fn restore_native_surface(&mut self, frame: &NativeSurfaceSnapshot) -> Result<(), String> {
         frame.validate()?;
+        self.restore_image(&frame.primary)?;
+        let mut previous = platform::SavedCurrent::capture()?;
+        let uploaded = self.init_samples(frame.samples.len(), |renderer, i| {
+            renderer.restore_image(&frame.samples[i])
+        });
+        previous.restore()?;
+        uploaded
+    }
+
+    fn restore_image(&mut self, frame: &SurfaceImage) -> Result<(), String> {
         self.destination_valid_channels = 0;
         let source_uses_es = !frame.es_depth.is_empty();
         if self.host.es != source_uses_es
@@ -272,26 +349,33 @@ impl NativeSurfaceSnapshot {
         driver: GlesDriver,
     ) -> Result<Renderer, String> {
         self.validate()?;
-        if driver.is_goforce() && self.depth_format != DEPTH16 {
+        if driver.is_goforce() && self.primary.depth_format != DEPTH16 {
             return Err("invalid GoForce depth format".into());
+        }
+        if !self.samples.is_empty()
+            && (driver != GlesDriver::Intel2700G
+                || logical_width != self.primary.width
+                || logical_height != self.primary.height)
+        {
+            return Err("unsupported saved native sample layout".into());
         }
         if logical_width == 0
             || logical_height == 0
-            || logical_width > self.width
-            || logical_height > self.height
+            || logical_width > self.primary.width
+            || logical_height > self.primary.height
         {
             return Err("invalid native snapshot logical size".into());
         }
         let mut previous = platform::SavedCurrent::capture()?;
         let result = (|| {
             let mut gpu = Renderer::for_driver(logical_width, logical_height, driver)?;
-            if gpu.depth_format != self.depth_format {
-                gpu.depth_format = self.depth_format;
+            if gpu.depth_format != self.primary.depth_format {
+                gpu.depth_format = self.primary.depth_format;
                 gpu.width = 0;
                 gpu.height = 0;
                 gpu.resize(logical_width, logical_height)?;
             }
-            gpu.set_surface_rgb565(self.rgb565)?;
+            gpu.set_surface_rgb565(self.primary.rgb565)?;
             gpu.set_render_scale(render_policy)?;
             gpu.restore_native_surface(self)?;
             Ok(gpu)
@@ -301,6 +385,33 @@ impl NativeSurfaceSnapshot {
         result
     }
 
+    pub fn sample_count(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        self.primary.validate()?;
+        if !matches!(self.samples.len(), 0 | 2 | 4) {
+            return Err("invalid native snapshot sample count".into());
+        }
+        for sample in &self.samples {
+            sample.validate()?;
+            if !self.primary.rgb565
+                || !sample.rgb565
+                || sample.depth_format == PACKED
+                || sample.width != self.primary.width
+                || sample.height != self.primary.height
+                || sample.depth_format != self.primary.depth_format
+                || sample.es_depth.is_empty() != self.primary.es_depth.is_empty()
+            {
+                return Err("invalid native snapshot sample attachments".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SurfaceImage {
     fn validate(&self) -> Result<(), String> {
         let pixels = (self.width as usize)
             .checked_mul(self.height as usize)
@@ -325,6 +436,62 @@ impl NativeSurfaceSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_planes_validate_count_and_geometry() {
+        let image = || SurfaceImage {
+            width: 1,
+            height: 2,
+            rgb565: true,
+            depth_format: DEPTH24,
+            color: vec![0; 8],
+            depth: vec![0; 2],
+            es_depth: Vec::new(),
+        };
+        let mut frame = NativeSurfaceSnapshot {
+            primary: image(),
+            samples: vec![image()],
+        };
+        assert!(frame.validate().is_err());
+        frame.samples.push(image());
+        frame.validate().unwrap();
+        frame.samples[0].width = 2;
+        frame.samples[0].height = 1;
+        assert!(frame.validate().is_err());
+    }
+
+    #[test]
+    #[ignore = "requires native desktop OpenGL"]
+    pub(super) fn native_sample_planes_preserve_color_and_depth() {
+        let mut gpu = Renderer::for_driver(4, 4, GlesDriver::Intel2700G).unwrap();
+        gpu.set_surface_rgb565(true).unwrap();
+        let plane = || RenderTarget::with_format(4, 4, true);
+        let mut source = [plane(), plane()];
+        source[0].clear_color([255, 0, 0, 255], Some((0, 0, 4, 2)));
+        source[0].clear_depth(0.25, Some((0, 0, 4, 2)));
+        source[1].clear_color([0, 255, 0, 255], Some((0, 2, 4, 2)));
+        source[1].clear_depth(0.75, None);
+        gpu.prepare_samples(&source).unwrap();
+        let frame = gpu.capture_native_surface().unwrap();
+        assert_eq!(frame.sample_count(), 2);
+        drop(gpu);
+        let mut gpu = frame
+            .build_renderer(4, 4, 1, GlesDriver::Intel2700G)
+            .unwrap();
+        let mut restored = [plane(), plane()];
+        gpu.read_samples(&mut restored).unwrap();
+        gpu.read_sample_depths(&mut restored).unwrap();
+        for (src, dst) in source.iter().zip(restored) {
+            assert_eq!(src.color, dst.color);
+            assert!(src
+                .depth
+                .iter()
+                .zip(dst.depth)
+                .all(|(&x, y)| (x - y).abs() <= 1. / 65535.));
+        }
+        gpu.resize(2, 2).unwrap();
+        assert!(gpu.samples.is_empty());
+    }
 
     #[test]
     #[ignore = "requires native desktop OpenGL"]
@@ -357,22 +524,32 @@ mod tests {
             )
             .unwrap();
         let original = producer.capture_native_surface().unwrap();
-        assert_ne!(original.depth[0], original.depth[15]);
+        assert_ne!(original.primary.depth[0], original.primary.depth[15]);
         drop(producer);
 
         let mut restored = Renderer::new(4, 4).unwrap();
         restored.set_surface_rgb565(true).unwrap();
         restored.restore_native_surface(&original).unwrap();
         let new = restored.capture_native_surface().unwrap();
-        assert_eq!(new.color, original.color);
-        assert_eq!(new.depth, original.depth);
-        assert_eq!(new.es_depth, original.es_depth);
+        assert_eq!(new.primary.color, original.primary.color);
+        assert_eq!(new.primary.depth, original.primary.depth);
+        assert_eq!(new.primary.es_depth, original.primary.es_depth);
     }
 }
 
 #[cfg(all(test, unix))]
 mod es_tests {
     use super::*;
+    #[test]
+    #[ignore = "requires native host OpenGL ES 3"]
+    fn native_es_sample_planes_preserve_color_and_depth() {
+        let host = Host::new_programmable().unwrap();
+        with_shared_context_source(
+            Some(host.shared_source()),
+            super::tests::native_sample_planes_preserve_color_and_depth,
+        );
+    }
+
     #[test]
     #[ignore = "requires native host OpenGL ES 3"]
     fn native_es_surface_snapshot_preserves_rgb565_and_depth() {
@@ -387,6 +564,6 @@ mod es_tests {
 #[cfg(test)]
 impl NativeSurfaceSnapshot {
     pub(super) fn stencil_matches(&self, value: u8) -> bool {
-        self.depth_format == PACKED && self.depth.iter().all(|&p| p as u8 == value)
+        self.primary.depth_format == PACKED && self.primary.depth.iter().all(|&p| p as u8 == value)
     }
 }

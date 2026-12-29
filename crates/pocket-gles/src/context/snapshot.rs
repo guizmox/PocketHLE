@@ -58,38 +58,159 @@ pub struct SurfaceSnapshot {
     rgb565: bool,
     color: Vec<u8>,
     depth: Vec<f32>,
-    native: Option<crate::gpu::NativeSurfaceSnapshot>,
+    native: Option<crate::gpu::SurfaceImage>,
     failed: bool,
 }
 
-impl SurfaceSnapshot {
-    /// The archive, rather than the requested host policy, identifies the live backend.
+/// Keep the extra attachments in the EGL section only. Managed GLES
+/// and D3DM serialize the original single-target payload independently.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct EglSurfaceSnapshot {
+    surface: SurfaceSnapshot,
+    samples: SavedSamples,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum SavedSamples {
+    Software(SamplePlanes),
+    Native(Vec<crate::gpu::SurfaceImage>),
+}
+
+impl EglSurfaceSnapshot {
     pub fn requires_native_renderer(&self) -> bool {
-        self.native.is_some()
+        self.surface.requires_native_renderer()
     }
 
-    /// Discard the host attachment of an unused EGL bootstrap surface.
-    /// Restore still validates the software buffers and their geometry.
     pub fn discard_native_attachment(&mut self) {
-        self.native = None;
+        self.surface.native = None;
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.surface.width, self.surface.height)
+    }
+
+    pub fn sample_count(&self) -> u32 {
+        match &self.samples {
+            SavedSamples::Software(s) => s.planes.len() as u32,
+            SavedSamples::Native(s) => s.len() as u32,
+        }
     }
 
     fn capture(
         target: &RenderTarget,
+        samples: &SamplePlanes,
         renderer: Option<&crate::gpu::Renderer>,
         failed: bool,
     ) -> Result<Self, String> {
+        let frame = renderer
+            .map(|gpu| gpu.capture_native_surface())
+            .transpose()?;
+        let (native, samples) = match frame {
+            Some(f) if f.sample_count() != 0 => (Some(f.primary), SavedSamples::Native(f.samples)),
+            other => (
+                other.map(|f| f.primary),
+                SavedSamples::Software(samples.clone()),
+            ),
+        };
         Ok(Self {
-            width: target.width,
-            height: target.height,
-            rgb565: target.rgb565,
-            color: target.color.clone(),
-            depth: target.depth.clone(),
-            native: renderer
-                .map(|gpu| gpu.capture_native_surface())
-                .transpose()?,
-            failed,
+            surface: SurfaceSnapshot {
+                width: target.width,
+                height: target.height,
+                rgb565: target.rgb565,
+                color: target.color.clone(),
+                depth: target.depth.clone(),
+                native,
+                failed,
+            },
+            samples,
         })
+    }
+
+    pub fn restore_for_driver(
+        self,
+        render_policy: u8,
+        driver: GlesDriver,
+    ) -> Result<SurfaceBuffers, String> {
+        let count = self.sample_count() as usize;
+        let s = self.surface;
+        let pixels = (s.width as usize)
+            .checked_mul(s.height as usize)
+            .ok_or("saved surface dimensions overflow")?;
+        if pixels.checked_mul(4) != Some(s.color.len())
+            || (!s.depth.is_empty() && s.depth.len() != pixels)
+            || (count != 0
+                && (driver != GlesDriver::Intel2700G
+                    || !s.rgb565
+                    || s.depth.len() != pixels
+                    || !SamplePlanes::valid_size(s.width, s.height, count)))
+        {
+            return Err("invalid saved EGL surface geometry".into());
+        }
+        let (samples, native_samples) = match self.samples {
+            SavedSamples::Software(samples) => {
+                if (count == 0 && samples.dirty)
+                    || samples.planes.iter().any(|p| {
+                        p.width != s.width
+                            || p.height != s.height
+                            || !p.rgb565
+                            || p.stencil.is_some()
+                            || p.color.len() != s.color.len()
+                            || p.depth.len() != pixels
+                            || p.depth.iter().any(|z| !(0.0..=1.0).contains(z))
+                    })
+                {
+                    return Err("invalid saved EGL sample planes".into());
+                }
+                (samples, Vec::new())
+            }
+            SavedSamples::Native(planes) => {
+                if count == 0 || s.native.is_none() {
+                    return Err("missing native sample attachments".into());
+                }
+                // Native images are authoritative. Rebuild the CPU cache on first read.
+                (
+                    SamplePlanes {
+                        planes: vec![RenderTarget::with_format(s.width, s.height, true); count],
+                        dirty: true,
+                    },
+                    planes,
+                )
+            }
+        };
+        let gpu = s
+            .native
+            .map(|primary| {
+                crate::gpu::NativeSurfaceSnapshot {
+                    primary,
+                    samples: native_samples,
+                }
+                .build_renderer(
+                    s.width,
+                    s.height,
+                    samples.scale(render_policy),
+                    driver,
+                )
+            })
+            .transpose()?;
+        Ok(SurfaceBuffers {
+            target: RenderTarget {
+                width: s.width,
+                height: s.height,
+                rgb565: s.rgb565,
+                color: s.color,
+                depth: s.depth,
+                stencil: None,
+            },
+            samples,
+            gpu,
+            failed: s.failed,
+        })
+    }
+}
+
+impl SurfaceSnapshot {
+    pub fn requires_native_renderer(&self) -> bool {
+        self.native.is_some()
     }
 
     pub fn restore(self, render_policy: u8) -> Result<SurfaceBuffers, String> {
@@ -101,42 +222,35 @@ impl SurfaceSnapshot {
         render_policy: u8,
         driver: GlesDriver,
     ) -> Result<SurfaceBuffers, String> {
-        let pixels = (self.width as usize)
-            .checked_mul(self.height as usize)
-            .ok_or("saved surface dimensions overflow")?;
-        if pixels.checked_mul(4) != Some(self.color.len())
-            || (!self.depth.is_empty() && self.depth.len() != pixels)
-        {
-            return Err("invalid saved EGL surface geometry".into());
+        EglSurfaceSnapshot {
+            surface: self,
+            samples: SavedSamples::Software(SamplePlanes::default()),
         }
-        let gpu = self
-            .native
-            .map(|frame| frame.build_renderer(self.width, self.height, render_policy, driver))
-            .transpose()?;
-        Ok(SurfaceBuffers {
-            target: RenderTarget {
-                width: self.width,
-                height: self.height,
-                rgb565: self.rgb565,
-                color: self.color,
-                depth: self.depth,
-                stencil: None,
-            },
-            gpu,
-            failed: self.failed,
-        })
+        .restore_for_driver(render_policy, driver)
     }
 }
 
 impl SurfaceBuffers {
-    pub fn capture_snapshot(&self) -> Result<SurfaceSnapshot, String> {
-        SurfaceSnapshot::capture(&self.target, self.gpu.as_ref(), self.failed)
+    pub fn capture_egl_snapshot(&self) -> Result<EglSurfaceSnapshot, String> {
+        EglSurfaceSnapshot::capture(&self.target, &self.samples, self.gpu.as_ref(), self.failed)
     }
 }
 
 impl Context {
+    pub fn capture_egl_surface(&self) -> Result<EglSurfaceSnapshot, String> {
+        EglSurfaceSnapshot::capture(
+            &self.target,
+            &self.samples,
+            self.gpu.as_ref(),
+            self.gpu_failed,
+        )
+    }
+
     pub fn capture_surface(&self) -> Result<SurfaceSnapshot, String> {
-        SurfaceSnapshot::capture(&self.target, self.gpu.as_ref(), self.gpu_failed)
+        if self.sample_count() != 0 {
+            return Err("multisample surfaces require an EGL snapshot".into());
+        }
+        Ok(self.capture_egl_surface()?.surface)
     }
 
     /// Capture state independently of the draw surface. EGL owns that surface

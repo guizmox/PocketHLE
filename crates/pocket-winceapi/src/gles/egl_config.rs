@@ -23,15 +23,34 @@ pub(super) fn pbuffer_limit() -> u32 {
     }
 }
 
+pub(super) const CONFIG_MSAA_2X: u32 = 0x4547_0007;
+pub(super) const CONFIG_MSAA_4X: u32 = 0x4547_0008;
+const INTEL_CONFIGS: &[u32] = &[CONFIG_HANDLE, CONFIG_MSAA_2X, CONFIG_MSAA_4X];
+
+pub(super) fn samples(config: u32) -> u32 {
+    match config {
+        CONFIG_MSAA_2X => 2,
+        CONFIG_MSAA_4X => 4,
+        _ => 0,
+    }
+}
+
+pub(super) fn rgb565(config: u32) -> bool {
+    matches!(config, CONFIG_HANDLE | CONFIG_MSAA_2X | CONFIG_MSAA_4X)
+}
+
 pub(super) struct Config {
+    handle: u32,
     depth: i32,
-    rgba: bool,
-    pbuffer_only: bool,
 }
 impl Config {
     pub(super) fn handles() -> &'static [u32] {
         let format = SURFACES.with(|s| s.borrow().effective_surface_format());
-        match (format, driver().supports_ar11()) {
+        let profile = driver();
+        if profile == GlesDriver::Intel2700G && format == EglSurfaceFormat::Rgb565Only {
+            return INTEL_CONFIGS;
+        }
+        match (format, profile.supports_ar11()) {
             (EglSurfaceFormat::Rgb565Only, _) => &[CONFIG_HANDLE],
             (EglSurfaceFormat::Rgba8888Only, true) => {
                 &[CONFIG_RGBA_HANDLE, CONFIG_RGBA_COLOR_PBUFFER]
@@ -44,80 +63,60 @@ impl Config {
         }
     }
 
-    pub(super) fn current() -> Self {
-        Self {
-            depth: with_ctx(|c| c.state.depth_bits() as i32),
-            rgba: false,
-            pbuffer_only: false,
-        }
-    }
-
     pub(super) fn from_handle(handle: u32) -> Option<Self> {
-        if !Self::handles().contains(&handle) {
-            return None;
-        }
-        let rgba = match handle {
-            CONFIG_HANDLE => false,
-            CONFIG_RGBA_HANDLE | CONFIG_RGBA_COLOR_PBUFFER => true,
-            _ => return None,
-        };
-        Some(Self {
-            rgba,
-            pbuffer_only: handle == CONFIG_RGBA_COLOR_PBUFFER,
-            ..Self::current()
+        Self::handles().contains(&handle).then(|| Self {
+            handle,
+            depth: with_ctx(|c| c.state.depth_bits() as i32),
         })
     }
+
+    // IDs are display-local. The RGB565 and RGBA variants sharing the
+    // same ID are never exposed together.
     pub(super) fn id(handle: u32) -> i32 {
         match handle {
-            CONFIG_RGBA_COLOR_PBUFFER => 3,
-            CONFIG_RGBA_HANDLE => 2,
+            CONFIG_RGBA_COLOR_PBUFFER | CONFIG_MSAA_4X => 3,
+            CONFIG_RGBA_HANDLE | CONFIG_MSAA_2X => 2,
             _ => 1,
         }
     }
 
-    fn config_id(&self) -> i32 {
-        if self.pbuffer_only {
-            Self::id(CONFIG_RGBA_COLOR_PBUFFER)
-        } else if self.rgba {
-            Self::id(CONFIG_RGBA_HANDLE)
-        } else {
-            Self::id(CONFIG_HANDLE)
-        }
-    }
-
     pub(super) fn attribute(&self, key: u32) -> Option<i32> {
+        let rgba = !rgb565(self.handle);
+        let pbuffer_only = self.handle == CONFIG_RGBA_COLOR_PBUFFER;
         Some(match key {
             EGL_BUFFER_SIZE => {
-                if self.rgba {
+                if rgba {
                     32
                 } else {
                     16
                 }
             }
             EGL_RED_SIZE | EGL_BLUE_SIZE => {
-                if self.rgba {
+                if rgba {
                     8
                 } else {
                     5
                 }
             }
             EGL_GREEN_SIZE => {
-                if self.rgba {
+                if rgba {
                     8
                 } else {
                     6
                 }
             }
             EGL_ALPHA_SIZE => {
-                if self.rgba {
+                if rgba {
                     8
                 } else {
                     0
                 }
             }
-            EGL_STENCIL_SIZE | EGL_SAMPLES | EGL_SAMPLE_BUFFERS => 0,
+            EGL_STENCIL_SIZE => 0,
+            EGL_SAMPLES => samples(self.handle) as i32,
+            EGL_SAMPLE_BUFFERS => i32::from(samples(self.handle) > 0),
             EGL_DEPTH_SIZE => {
-                if self.pbuffer_only {
+                if pbuffer_only {
                     0
                 } else {
                     self.depth
@@ -126,12 +125,11 @@ impl Config {
             EGL_SURFACE_TYPE if driver() == GlesDriver::Intel2700G => {
                 (EGL_WINDOW_BIT | EGL_PBUFFER_BIT) as i32
             }
-            EGL_SURFACE_TYPE if self.pbuffer_only => EGL_PBUFFER_BIT as i32,
+            EGL_SURFACE_TYPE if pbuffer_only => EGL_PBUFFER_BIT as i32,
             EGL_SURFACE_TYPE => {
-                (EGL_WINDOW_BIT | EGL_PBUFFER_BIT | if self.rgba { 0 } else { EGL_PIXMAP_BIT })
-                    as i32
+                (EGL_WINDOW_BIT | EGL_PBUFFER_BIT | if rgba { 0 } else { EGL_PIXMAP_BIT }) as i32
             }
-            EGL_CONFIG_ID => self.config_id(),
+            EGL_CONFIG_ID => Self::id(self.handle),
             EGL_RENDERABLE_TYPE => 1,
             EGL_CONFIG_CAVEAT | EGL_TRANSPARENT_TYPE => EGL_NONE as i32,
             EGL_NATIVE_RENDERABLE | BIND_TO_TEXTURE_RGB | BIND_TO_TEXTURE_RGBA => EGL_FALSE as i32,
@@ -147,8 +145,8 @@ impl Config {
 
     /// EGL 1.1 section 3.4.1: prefer more bits in explicitly requested
     /// nonzero color components, then the smaller overall color buffer.
-    /// All other sort criteria are identical for our two configurations.
-    pub(super) fn sort_key(&self, pairs: &[(u32, i32)]) -> (std::cmp::Reverse<i32>, i32, i32) {
+    /// Prefer the fewest samples meeting the request before comparing IDs.
+    pub(super) fn sort_key(&self, pairs: &[(u32, i32)]) -> (std::cmp::Reverse<i32>, i32, u32, i32) {
         let attrs: HashMap<_, _> = pairs.iter().copied().collect();
         let color_bits = [EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE]
             .into_iter()
@@ -158,7 +156,8 @@ impl Config {
         (
             std::cmp::Reverse(color_bits),
             self.attribute(EGL_BUFFER_SIZE).unwrap(),
-            self.config_id(),
+            samples(self.handle),
+            Self::id(self.handle),
         )
     }
 
@@ -196,9 +195,12 @@ impl Config {
             }
             attrs.insert(key, value);
         }
-        // Validate the whole list even when CONFIG_ID overrides selection.
+        // The X51v EGL 1.0 driver tests CONFIG_ID alongside all requested
+        // attributes. Later EGL implementations let an explicit ID override them.
         if let Some(&id) = attrs.get(&EGL_CONFIG_ID).filter(|&&v| v != DONT_CARE) {
-            return Ok(id == self.config_id());
+            if driver() != GlesDriver::Intel2700G {
+                return Ok(id == Self::id(self.handle));
+            }
         }
         attrs.entry(EGL_LEVEL).or_insert(0);
         attrs
@@ -301,7 +303,7 @@ mod tests {
         let _g = super::super::tests::guard();
         reset_for_session();
         set_driver(GlesDriver::Intel2700G);
-        assert_eq!(Config::handles(), &[CONFIG_HANDLE]);
+        assert_eq!(Config::handles(), INTEL_CONFIGS);
         assert_eq!(
             Config::from_handle(CONFIG_HANDLE)
                 .unwrap()
@@ -310,13 +312,65 @@ mod tests {
         );
         set_egl_surface_format(EglSurfaceFormat::Rgba8888Only);
         assert_eq!(Config::handles(), &[CONFIG_RGBA_HANDLE]);
+        assert!(Config::from_handle(CONFIG_MSAA_2X).is_none());
+        assert_eq!(samples(CONFIG_RGBA_HANDLE), 0);
 
         let parent = suspend();
         reset_for_session();
         assert_eq!(Config::handles(), &[CONFIG_HANDLE, CONFIG_RGBA_HANDLE]);
         resume(parent);
         set_egl_surface_format(EglSurfaceFormat::Auto);
-        assert_eq!(Config::handles(), &[CONFIG_HANDLE]);
+        assert_eq!(Config::handles(), INTEL_CONFIGS);
+        reset_for_session();
+    }
+
+    #[test]
+    fn intel2700g_filters_and_orders_native_sample_counts() {
+        let _g = super::super::tests::guard();
+        reset_for_session();
+        set_driver(GlesDriver::Intel2700G);
+        let mut configs: Vec<_> = Config::handles()
+            .iter()
+            .rev()
+            .map(|&h| Config::from_handle(h).unwrap())
+            .collect();
+        configs.sort_by_key(|config| config.sort_key(&[]));
+        for (config, (id, count)) in configs.iter().zip([(1, 0), (2, 2), (3, 4)]) {
+            assert_eq!(config.attribute(EGL_CONFIG_ID), Some(id));
+            assert_eq!(config.attribute(EGL_SAMPLES), Some(count));
+            assert_eq!(
+                config.attribute(EGL_SAMPLE_BUFFERS),
+                Some(i32::from(count > 0))
+            );
+            assert_eq!(config.attribute(EGL_BUFFER_SIZE), Some(16));
+            assert_eq!(config.attribute(EGL_DEPTH_SIZE), Some(24));
+            assert_eq!(config.attribute(EGL_STENCIL_SIZE), Some(0));
+            assert_eq!(config.attribute(EGL_SURFACE_TYPE), Some(5));
+        }
+        let matches = |key, min| {
+            configs
+                .iter()
+                .filter(|c| c.matches(&[(key, min)]).unwrap())
+                .map(|c| c.handle)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matches(EGL_SAMPLES, 0), INTEL_CONFIGS);
+        assert_eq!(
+            matches(EGL_SAMPLE_BUFFERS, 1),
+            [CONFIG_MSAA_2X, CONFIG_MSAA_4X]
+        );
+        assert_eq!(matches(EGL_SAMPLES, 3), [CONFIG_MSAA_4X]);
+        assert!(matches(EGL_SAMPLES, 5).is_empty());
+        assert_eq!(matches(EGL_CONFIG_ID, 2), [CONFIG_MSAA_2X]);
+        for attrs in [
+            [(EGL_CONFIG_ID, 2), (EGL_SAMPLES, 4)],
+            [(EGL_SAMPLES, 4), (EGL_CONFIG_ID, 2)],
+            [(EGL_CONFIG_ID, 1), (EGL_SAMPLE_BUFFERS, 1)],
+        ] {
+            assert!(configs.iter().all(|c| !c.matches(&attrs).unwrap()));
+        }
+        set_driver(GlesDriver::Generic);
+        assert!(Config::from_handle(CONFIG_MSAA_4X).is_none());
         reset_for_session();
     }
 
@@ -341,8 +395,7 @@ mod tests {
     fn matching_uses_minimum_exact_mask_and_dont_care_rules() {
         let c = Config {
             depth: 16,
-            rgba: false,
-            pbuffer_only: false,
+            handle: CONFIG_HANDLE,
         };
         for (pairs, want) in [
             (vec![], true),
@@ -377,8 +430,7 @@ mod tests {
         assert_eq!(
             Config {
                 depth: 24,
-                rgba: false,
-                pbuffer_only: false,
+                handle: CONFIG_HANDLE,
             }
             .matches(&[(EGL_DEPTH_SIZE, 24)]),
             Ok(true)
@@ -389,8 +441,7 @@ mod tests {
     fn id_override_and_query_only_attributes_follow_selection_rules() {
         let c = Config {
             depth: 16,
-            rgba: false,
-            pbuffer_only: false,
+            handle: CONFIG_HANDLE,
         };
         assert_eq!(
             c.matches(&[(EGL_CONFIG_ID, 1), (EGL_STENCIL_SIZE, 8)]),
@@ -412,8 +463,7 @@ mod tests {
     fn invalid_names_values_and_level_dont_care_are_errors() {
         let c = Config {
             depth: 16,
-            rgba: false,
-            pbuffer_only: false,
+            handle: CONFIG_HANDLE,
         };
         for pair in [
             (0xdead, 0),

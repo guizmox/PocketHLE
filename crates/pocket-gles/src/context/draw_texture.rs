@@ -73,22 +73,30 @@ impl Context {
             });
             self.es11.pretransform = prev;
         }
-        if let Some(gpu) = self.gpu.as_mut() {
-            let names = std::array::from_fn(|i| self.texture_units[i].bound_texture);
-            if let Err(e) = gpu.draw(
-                &self.target,
-                &self.state,
-                GL_TRIANGLE_STRIP,
-                &quad,
-                stages,
-                &self.textures,
-                names,
-            ) {
-                self.gpu_failure("texture rectangle", e);
+        self.sample_passes(|ctx, offset| {
+            let mut quad = quad;
+            if offset != [0.; 2] {
+                for vertex in &mut quad {
+                    crate::multisample::shift_position(&mut vertex.pos, (width, height), offset);
+                }
             }
-        } else {
-            self.submit_software(GL_TRIANGLE_STRIP, &quad, stages, None, 4);
-        }
+            if let Some(gpu) = ctx.gpu.as_mut() {
+                let names = std::array::from_fn(|i| ctx.texture_units[i].bound_texture);
+                if let Err(e) = gpu.draw(
+                    &ctx.target,
+                    &ctx.state,
+                    GL_TRIANGLE_STRIP,
+                    &quad,
+                    stages,
+                    &ctx.textures,
+                    names,
+                ) {
+                    ctx.gpu_failure("texture rectangle", e);
+                }
+            } else {
+                ctx.submit_software(GL_TRIANGLE_STRIP, &quad, stages, None, 4);
+            }
+        });
         self.state = saved;
     }
 }

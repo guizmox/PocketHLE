@@ -452,7 +452,7 @@ pub(crate) fn depth16(z: f32) -> f32 {
 }
 
 /// Colour and depth attachments.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct RenderTarget {
     /// RGB565 virtual surface; RGBA bytes are only its expanded CPU cache.
     pub rgb565: bool,

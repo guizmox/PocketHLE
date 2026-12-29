@@ -8,7 +8,7 @@ On Desktop and Android, open **Emulator Options → Graphics**.
 
 | Game API | GPU rendering switch | [Internal resolution](#internal-resolution) | Presentation |
 | --- | --- | --- | --- |
-| Native GLES 1.x | On for host GL, off for software | With host GL | Shared texture or CPU upload |
+| Native GLES 1.x | On for host GL, off for software | With host GL, except [multisampled surfaces](#intel-2700g-driver) | Shared texture or CPU upload |
 | [Native Direct3D Mobile](#direct3d-mobile) | Same as GLES 1.x | With host GL | RGB565 at guest resolution |
 | .NET CF GLES 1.x and [Direct3D Mobile](#managed-direct3d-mobile) | Same as GLES 1.x | With host GL | RGB565 for Windows Forms |
 | [GLES 2.0](#generic-opengl-es-20-programmable-rendering) | Always uses host GL | Window only, if supported | Shared texture or CPU upload |
@@ -494,14 +494,14 @@ integer conversion use CPU expansion. Higher-density images retain RGBA.
 | GLES 1.x catalog | Available formats |
 | --- | --- |
 | Generic Auto | RGB565 and RGBA8888 windows and pbuffers. Only RGB565 supports native GDI pixmaps. |
-| Intel Auto | RGB565 without multisampling |
+| Intel Auto | RGB565 windows and pbuffers, single-sample by default or 2× or 4× MSAA on request |
 | Gizmondo GoForce 4500 | RGB565 only, readback alpha 255 |
 | PocketPC/WinMobile forced format | Only compatible configurations of the requested format, possibly none |
 
 Fix the catalog before the first `eglInitialize`. Preserve it across
 reinitialization and parent suspension. Filter requests before sorting
 and truncating. Prefer more bits in requested nonzero color components,
-then smaller total storage and lower configuration ID. Reject incompatible
+then smaller color buffers, fewer samples and lower configuration IDs. Reject incompatible
 pairs with `EGL_BAD_MATCH`.
 
 EGL share groups own named textures, buffers and NV program bodies. Bindings,
@@ -637,10 +637,19 @@ the six IMG texture environment modes and direct DOT3 RGBA. The driver
 rejects ARB COMBINE and vertex program matrices. Use the 102 direct
 Common-Lite exports. `eglGetProcAddress` returns null.
 
-EGL 1.0 defaults to RGB565. The emulator exposes single-sample window and
-pbuffer surfaces. The X51v's 2× and 4× multisample configurations remain
-unavailable. The IMG power extension reports lost renderers without
-invalidating intact contexts on pause.
+The IMG power extension reports lost renderers without invalidating intact
+contexts on pause.
+
+For 2× or 4× antialiasing, request an RGB565 window or pbuffer with
+`EGL_SAMPLE_BUFFERS=1` and `EGL_SAMPLES=2` or `4`. Query the counts through
+EGL. The X51v driver rejects the corresponding `glGetIntegerv` queries.
+`GL_MULTISAMPLE` toggles sampling. `glSampleCoveragex` retains its parameters
+without applying an unverified coverage mask.
+
+Both renderers use a 2×1 or 2×2 grid at guest resolution, with independent
+color and depth per sample. [Direct3D Mobile](#direct3d-mobile) shares the
+projection shift and color averaging but uses its own sample positions.
+All planes and the resolved image count toward the EGL limit of 4,194,304 pixels.
 
 ### Intel 2700G depth-bias model
 

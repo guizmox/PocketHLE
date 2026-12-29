@@ -14,6 +14,8 @@ mod egl_context;
 mod es11;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod multisample_tests;
 mod nv_combiner;
 mod nv_extensions;
 mod nv_state;
@@ -193,6 +195,19 @@ struct EglSurfaces {
     window_issued: bool,
 }
 const EGL_CONTEXT_LOST_IMG: u32 = 0x300e;
+const MAX_SURFACES: usize = 32;
+
+// Include both the resolved image and all independently stored sample planes.
+fn within_surface_budget(mut images: impl Iterator<Item = (u32, u32, u32)>) -> bool {
+    images
+        .try_fold(4 * 1024 * 1024u32, |remaining, (w, h, config)| {
+            remaining.checked_sub(
+                w.checked_mul(h)?
+                    .checked_mul(1 + egl_config::samples(config))?,
+            )
+        })
+        .is_some()
+}
 
 impl EglSurfaces {
     // Surface ownership moves between the active context and parked buffers.
@@ -261,6 +276,60 @@ impl EglSurfaces {
             window_issued: false,
         }
     }
+    // Build the replacement before changing handles or bindings. Reuse an
+    // active single-sample renderer when only its dimensions need changing.
+    fn prepare_image(&self, handle: u32, width: u32, height: u32, config: u32) -> Option<EglImage> {
+        let retained = self.images.iter().filter_map(|(&id, image)| {
+            (id != handle).then_some((image.width, image.height, image.config))
+        });
+        if (self.images.len() >= MAX_SURFACES && !self.images.contains_key(&handle))
+            || !within_surface_budget(retained.chain([(width, height, config)]))
+        {
+            return None;
+        }
+        let count = egl_config::samples(config);
+        let create = || {
+            if count != 0 {
+                return SurfaceBuffers::new_multisample(width, height, count);
+            }
+            if egl_config::rgb565(config) {
+                return Some(SurfaceBuffers::new_rgb565(width, height));
+            }
+            let mut buffers = SurfaceBuffers::new(width, height);
+            if config == CONFIG_RGBA_COLOR_PBUFFER {
+                buffers.target.depth.clear();
+            }
+            Some(buffers)
+        };
+        let buffers = if self.active == handle {
+            with_ctx(|c| {
+                if count == 0
+                    && c.sample_count() == 0
+                    && c.target.rgb565 == egl_config::rgb565(config)
+                {
+                    c.target.resize(width, height);
+                } else {
+                    c.exchange_surface(&mut create()?);
+                }
+                Some(())
+            })?;
+            None
+        } else {
+            Some(create()?)
+        };
+        Some(EglImage {
+            config,
+            width,
+            height,
+            buffers,
+            window: None,
+            pixmap: None,
+            largest: false,
+            mipmap: false,
+            deleted: false,
+        })
+    }
+
     fn select(&mut self, c: &mut Context, handle: u32) {
         if self.active == handle {
             return;
@@ -2639,66 +2708,30 @@ fn egl_create_window_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
             set_egl_error(pocket_gles::EGL_BAD_ALLOC);
             return 0;
         }
-        if s.images.len() >= 32 {
-            set_egl_error(pocket_gles::EGL_BAD_ALLOC);
-            return 0;
-        }
-        let first_window = !std::mem::replace(&mut s.window_issued, true);
-        // A probe can terminate EGL before the first window is created.
-        // The backing image may still be active while pending deletion.
-        let handle = if first_window && s.images.get(&SURFACE_HANDLE).is_none_or(|i| !i.deleted) {
+        // A probe can terminate EGL before the first window. Do not reuse
+        // an image that is still active pending deletion.
+        let handle = if !s.window_issued && s.images.get(&SURFACE_HANDLE).is_none_or(|i| !i.deleted)
+        {
             SURFACE_HANDLE
         } else {
-            let h = s.next;
-            s.next += 1;
-            h
+            s.next
         };
-        let active = s.active;
-        let image = s.images.entry(handle).or_insert(EglImage {
-            config,
-            width: w,
-            height: h,
-            pixmap: None,
-            window: Some(window),
-            largest: false,
-            mipmap: false,
-            deleted: false,
-            buffers: Some(SurfaceBuffers::new_rgb565(w, h)),
-        });
-        image.config = config;
-        image.width = w;
-        image.height = h;
+        let Some(mut image) = s.prepare_image(handle, w, h, config) else {
+            set_egl_error(pocket_gles::EGL_BAD_ALLOC);
+            return EGL_NO_SURFACE;
+        };
         image.window = Some(window);
-        if active == handle {
-            with_ctx(|c| {
-                if c.target.rgb565 != (config == CONFIG_HANDLE) {
-                    let mut replacement = if config == CONFIG_HANDLE {
-                        SurfaceBuffers::new_rgb565(w, h)
-                    } else {
-                        SurfaceBuffers::new(w, h)
-                    };
-                    c.exchange_surface(&mut replacement);
-                } else {
-                    c.target.resize(w, h);
-                }
-            });
-        } else if let Some(b) = image.buffers.as_mut() {
-            if b.target.rgb565 != (config == CONFIG_HANDLE) {
-                *b = if config == CONFIG_HANDLE {
-                    SurfaceBuffers::new_rgb565(w, h)
-                } else {
-                    SurfaceBuffers::new(w, h)
-                };
-            } else {
-                b.target.resize(w, h);
-            }
+        s.images.insert(handle, image);
+        s.window_issued = true;
+        if handle == s.next {
+            s.next += 1;
         }
         handle
     });
     if handle != 0 {
         log::info!(
             "eglCreateWindowSurface() -> {w}×{h} {}",
-            if config == CONFIG_HANDLE {
+            if egl_config::rgb565(config) {
                 "RGB565"
             } else {
                 "RGBA8888"
@@ -2774,39 +2807,14 @@ fn allocate_surface(width: u32, height: u32, pixmap: Option<u32>, config: u32) -
     }
     SURFACES.with(|s| {
         let mut s = s.borrow_mut();
-        let total: u64 = s
-            .images
-            .values()
-            .map(|i| i.width as u64 * i.height as u64)
-            .sum();
-        if s.images.len() >= 32 || total + width as u64 * height as u64 > 4 * 1024 * 1024 {
+        let handle = s.next;
+        let Some(mut image) = s.prepare_image(handle, width, height, config) else {
             set_egl_error(pocket_gles::EGL_BAD_ALLOC);
             return EGL_NO_SURFACE;
-        }
-        let handle = s.next;
+        };
+        image.pixmap = pixmap;
+        s.images.insert(handle, image);
         s.next += 1;
-        s.images.insert(
-            handle,
-            EglImage {
-                config,
-                width,
-                height,
-                pixmap,
-                window: None,
-                largest: false,
-                mipmap: false,
-                deleted: false,
-                buffers: Some(if config == CONFIG_HANDLE {
-                    SurfaceBuffers::new_rgb565(width, height)
-                } else if config == CONFIG_RGBA_COLOR_PBUFFER {
-                    let mut buffers = SurfaceBuffers::new(width, height);
-                    buffers.target.depth.clear();
-                    buffers
-                } else {
-                    SurfaceBuffers::new(width, height)
-                }),
-            },
-        );
         handle
     })
 }
@@ -3315,7 +3323,15 @@ pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     let draw = surface;
     if !SURFACES.with(|s| s.borrow().images[&draw].window.is_some()) {
         flush_pixmap(ctx, draw)?;
-        with_ctx(|c| c.sync_gpu());
+        SURFACES.with(|s| {
+            let mut s = s.borrow_mut();
+            let active = s.active;
+            with_ctx(|c| {
+                s.select(c, surface);
+                c.sync_gpu();
+                s.select(c, active);
+            });
+        });
         return Ok(DispatchOutcome::ReturnedR0(EGL_TRUE));
     }
     // Frontend snapshot throttling does not pace guest execution. Battlestations
@@ -3328,24 +3344,23 @@ pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     })? {
         return Ok(outcome);
     }
-    let active = SURFACES.with(|s| {
+    let (w, h) = (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height);
+    let Some(active) = SURFACES.with(|s| {
         let mut s = s.borrow_mut();
+        let image = &s.images[&surface];
+        if (image.width, image.height) != (w, h) {
+            let mut resized = s.prepare_image(surface, w, h, image.config)?;
+            resized.window = image.window;
+            resized.deleted = image.deleted;
+            s.images.insert(surface, resized);
+        }
         let active = s.active;
         with_ctx(|c| s.select(c, surface));
-        active
-    });
-    let (w, h) = (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height);
-    SURFACES.with(|s| {
-        if let Some(image) = s.borrow_mut().images.get_mut(&surface) {
-            image.width = w;
-            image.height = h;
-        }
-    });
-    with_ctx(|c| {
-        if (c.target.width, c.target.height) != (w, h) {
-            c.target.resize(w, h);
-        }
-    });
+        Some(active)
+    }) else {
+        set_egl_error(pocket_gles::EGL_BAD_ALLOC);
+        return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
+    };
     let color_capture = color_capture::begin();
     let shared = publish_shared_window(ctx, |_| with_ctx(|c| c.snapshot_shared_frame()))?;
     if !shared {
@@ -3889,8 +3904,7 @@ fn handler_for(name: &str) -> Option<crate::Handler> {
         "glFinish" => gl_finish,
         "glFlush" => gl_flush,
 
-        // No stencil/multisample attachments, but their API parameter state
-        // and implementation hints must remain queryable.
+        // Keep per-context operations separate from EGL attachment selection.
         "glStencilFunc" => es11::stencil_func,
         "glStencilMask" => es11::stencil_mask,
         "glStencilOp" => es11::stencil_op,
@@ -8593,6 +8607,69 @@ mod tests {
     fn window_swaps_pace_native_gpu_and_preserve_retry_arguments() {
         let _g = guard();
         window_swap_timing(true);
+    }
+
+    #[test]
+    fn multisample_window_resize_preserves_the_other_binding() {
+        let _g = guard();
+        let (mut cpu, mut kernel) = (fresh_cpu(), fresh_kernel());
+        reset_for_session();
+        set_driver(GlesDriver::Intel2700G);
+        kernel.framebuffer.resize(8, 8);
+        call(
+            &mut cpu,
+            &mut kernel,
+            egl_initialize,
+            &[DISPLAY_HANDLE, 0, 0],
+        );
+        let config = egl_config::CONFIG_MSAA_4X;
+        let [draw, read] = [1, 2].map(|window| {
+            call(
+                &mut cpu,
+                &mut kernel,
+                egl_create_window_surface,
+                &[DISPLAY_HANDLE, config, window, 0],
+            )
+        });
+        let context = call(
+            &mut cpu,
+            &mut kernel,
+            egl_create_context,
+            &[DISPLAY_HANDLE, config, 0, 0],
+        );
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                egl_make_current,
+                &[DISPLAY_HANDLE, draw, read, context]
+            ),
+            EGL_TRUE
+        );
+        kernel.framebuffer.resize(12, 16);
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                egl_swap_buffers,
+                &[DISPLAY_HANDLE, read]
+            ),
+            EGL_TRUE
+        );
+        let dimensions = |c: &mut Context| (c.target.width, c.target.height, c.sample_count());
+        assert_eq!(with_ctx(dimensions), (8, 8, 4));
+        assert_eq!(with_read_ctx(dimensions), (12, 16, 4));
+        assert_eq!(
+            call(
+                &mut cpu,
+                &mut kernel,
+                egl_swap_buffers,
+                &[DISPLAY_HANDLE, draw]
+            ),
+            EGL_TRUE
+        );
+        assert_eq!(with_ctx(dimensions), (12, 16, 4));
+        reset_for_session();
     }
 
     #[test]
