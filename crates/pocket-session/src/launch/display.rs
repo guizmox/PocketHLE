@@ -54,20 +54,22 @@ impl NativeLaunch<'_> {
                     .image
                     .is_some_and(pocket_library::uses_programmable_gles)
         });
-        let (programmable, driver, intel) = match graphics {
-            Graphics::Gizmondo => (false, GlesDriver::Gizmondo, false),
+        let (programmable, driver) = match graphics {
+            Graphics::Gizmondo => (false, GlesDriver::Gizmondo),
             Graphics::PocketPc {
                 profile,
                 programmable,
             } => {
-                let driver = if profile.nvidia_combiners() {
+                let driver = if profile == GpuCompatibilityProfile::Intel2700g {
+                    GlesDriver::Intel2700G
+                } else if profile.nvidia_combiners() {
                     GlesDriver::GoForce5500
                 } else if !programmable && self.driver() == Some(GpuCompatibilityProfile::Generic) {
                     emu.generic_gles_driver()
                 } else {
                     GlesDriver::Generic
                 };
-                (programmable, driver, profile.intel_depth_bias())
+                (programmable, driver)
             }
         };
         emu.set_gpu_renderer(self.config.gpu_renderer);
@@ -76,7 +78,6 @@ impl NativeLaunch<'_> {
             pocket_core::winceapi::gles2::capture_textures_on_start();
         }
         emu.set_gles_driver(driver);
-        emu.set_intel2700g_profile(intel);
         emu.set_gles_internal_resolution(self.internal_resolution());
     }
 

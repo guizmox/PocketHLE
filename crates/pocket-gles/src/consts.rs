@@ -310,6 +310,15 @@ pub const EGL_EXTENSIONS: u32 = 0x3055;
 pub const EGL_DRAW: u32 = 0x3059;
 pub const EGL_READ: u32 = 0x305A;
 
+// IMG_texture_env_enhanced_fixed_function.
+pub const GL_MODULATE_COLOR_IMG: u32 = 0x8C04;
+pub const GL_RECIP_ADD_SIGNED_ALPHA_IMG: u32 = 0x8C05;
+pub const GL_TEXTURE_ALPHA_MODULATE_IMG: u32 = 0x8C06;
+pub const GL_FACTOR_ALPHA_MODULATE_IMG: u32 = 0x8C07;
+pub const GL_FRAGMENT_ALPHA_MODULATE_IMG: u32 = 0x8C08;
+pub const GL_ADD_BLEND_IMG: u32 = 0x8C09;
+pub const GL_DOT3_RGBA: u32 = 0x86AF;
+
 // IMG_texture_compression_pvrtc (PVRTC1).
 pub const GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG: u32 = 0x8C00;
 pub const GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG: u32 = 0x8C01;

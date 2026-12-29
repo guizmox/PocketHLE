@@ -936,21 +936,25 @@ mod tests {
             Some(0x80008000)
         );
         assert_eq!(kernel.audio.wave_volume(EVENT_SOUND_STREAM), Some(0));
-        kernel.audio.open_wave_stream(
-            99,
-            pocket_kernel::audio::GuestFormat {
-                sample_rate: 8000,
-                channels: 1,
-                bits_per_sample: 16,
-            },
-        );
-        kernel.audio.set_wave_volume(99, 0x12345678);
+        for (handle, channels) in [(99, 1), (100, 2)] {
+            kernel.audio.open_wave_stream(
+                handle,
+                pocket_kernel::audio::GuestFormat {
+                    sample_rate: 8000,
+                    channels,
+                    bits_per_sample: 16,
+                },
+            );
+            assert!(kernel.audio.set_wave_volume(handle, 0x1234_5678));
+        }
         for mute in [6, 7, 3] {
             kernel
                 .registry
                 .set_value(settings::VOLUME_KEY, "Mute", RegistryValue::Dword(mute));
             kernel.sync_device_settings();
-            assert_eq!(kernel.audio.wave_volume(99), Some(0x12345678));
+            // The mono handle uses the low word for both output channels.
+            assert_eq!(kernel.audio.wave_volume(99), Some(0x5678_5678));
+            assert_eq!(kernel.audio.wave_volume(100), Some(0x1234_5678));
         }
     }
 

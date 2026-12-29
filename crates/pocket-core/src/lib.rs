@@ -240,11 +240,6 @@ impl Emulator {
         pocket_winceapi::gles2::set_enabled(enabled);
     }
 
-    /// Select Intel 2700G guest EGL and depth-bias behavior.
-    pub fn set_intel2700g_profile(&mut self, enabled: bool) {
-        pocket_winceapi::gles::set_intel2700g_profile(enabled);
-    }
-
     pub fn set_gles_internal_resolution(&mut self, scale: u8) {
         pocket_winceapi::gles::set_internal_resolution(scale);
         pocket_winceapi::gles2::set_internal_resolution(scale);

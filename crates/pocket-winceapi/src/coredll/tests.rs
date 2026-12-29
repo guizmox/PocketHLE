@@ -17690,3 +17690,55 @@ fn egl_only_procedure_is_not_a_dll_export() {
         0x70001000
     );
 }
+
+#[test]
+fn intel_common_lite_resolves_only_the_selected_dll_exports() {
+    use super::module_loader::resolve_dynamic_export;
+    use crate::gles::{set_driver, GlesDriver};
+    let mut kernel = fresh_kernel();
+    let mut cpu = StubCpu::new();
+    let thunk = dummy_thunk();
+    let module = pocket_kernel::GLES_CL_MODULE_HANDLE;
+    kernel.dynamic_exports.insert(
+        module,
+        [
+            ("glTexImage2D".into(), 1),
+            ("glViewport".into(), 2),
+            ("glBindBuffer".into(), 3),
+            ("#103".into(), 4),
+        ]
+        .into(),
+    );
+    kernel.dynamic_exports.insert(
+        pocket_kernel::OLE32_MODULE_HANDLE,
+        [("#104".into(), 5)].into(),
+    );
+    let ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    set_driver(GlesDriver::Intel2700G);
+    for (name, expected) in [
+        ("glTexImage2D", 1),
+        ("#97", 1),
+        ("#102", 2),
+        ("#103", 0),
+        ("#104", 0),
+        ("glBindBuffer", 0),
+        ("glviewport", 0),
+    ] {
+        assert_eq!(
+            resolve_dynamic_export(&ctx, module, name),
+            expected,
+            "{name}"
+        );
+    }
+    ctx.kernel
+        .gles_local_ordinals
+        .insert("libgles_cl.dll".into(), [(97, "glViewport".into())].into());
+    assert_eq!(resolve_dynamic_export(&ctx, module, "#97"), 2);
+    assert_eq!(resolve_dynamic_export(&ctx, module, "glTexImage2D"), 0);
+    set_driver(GlesDriver::Generic);
+    assert_eq!(resolve_dynamic_export(&ctx, module, "glBindBuffer"), 3);
+}

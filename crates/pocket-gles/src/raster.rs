@@ -190,6 +190,13 @@ pub enum TexEnvMode {
     Decal,
     Blend,
     Add,
+    ModulateColor,
+    RecipAddSignedAlpha,
+    TextureAlphaModulate,
+    FactorAlphaModulate,
+    FragmentAlphaModulate,
+    AddBlend,
+    Dot3Rgba,
 }
 
 /// Fog falloff curve.
@@ -749,7 +756,7 @@ pub struct TextureStage {
     pub unit: usize,
     /// This unit's `glTexEnv(GL_TEXTURE_ENV_MODE)`.
     pub env: TexEnvMode,
-    /// This unit's `GL_TEXTURE_ENV_COLOR`; only `GL_BLEND` reads it.
+    /// This unit's `GL_TEXTURE_ENV_COLOR`.
     pub env_color: [f32; 4],
     pub lod_bias: f32,
 }
@@ -1756,6 +1763,34 @@ fn apply_tex_env(
             frag[2] * (1.0 - tex[2]) + stage.env_color[2] * tex[2],
             frag[3] * tex[3],
         ],
+        TexEnvMode::ModulateColor => [frag[0] * tex[0], frag[1] * tex[1], frag[2] * tex[2], tex[3]],
+        TexEnvMode::RecipAddSignedAlpha => [
+            frag[0],
+            frag[1],
+            frag[2],
+            (frag[3] + 0.5 - tex[3]).clamp(0., 1.),
+        ],
+        TexEnvMode::TextureAlphaModulate
+        | TexEnvMode::FactorAlphaModulate
+        | TexEnvMode::FragmentAlphaModulate => {
+            let a = match stage.env {
+                TexEnvMode::TextureAlphaModulate => tex[3],
+                TexEnvMode::FactorAlphaModulate => stage.env_color[3],
+                _ => frag[3],
+            };
+            [tex[0] * a, tex[1] * a, tex[2] * a, a]
+        }
+        TexEnvMode::AddBlend => [
+            (frag[0] + (1. - frag[3]) * tex[0]).min(1.),
+            (frag[1] + (1. - frag[3]) * tex[1]).min(1.),
+            (frag[2] + (1. - frag[3]) * tex[2]).min(1.),
+            frag[3] * tex[3],
+        ],
+        TexEnvMode::Dot3Rgba => Combine {
+            rgb: crate::consts::GL_DOT3_RGBA,
+            ..Default::default()
+        }
+        .evaluate(frag, tex, stage.env_color, primary),
         TexEnvMode::Add => [
             (frag[0] + tex[0]).min(1.0),
             (frag[1] + tex[1]).min(1.0),

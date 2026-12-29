@@ -393,6 +393,13 @@ impl Context {
                 TexEnvMode::Blend => GL_BLEND,
                 TexEnvMode::Add => GL_ADD,
                 TexEnvMode::Combine(_) => GL_COMBINE,
+                TexEnvMode::ModulateColor => GL_MODULATE_COLOR_IMG,
+                TexEnvMode::RecipAddSignedAlpha => GL_RECIP_ADD_SIGNED_ALPHA_IMG,
+                TexEnvMode::TextureAlphaModulate => GL_TEXTURE_ALPHA_MODULATE_IMG,
+                TexEnvMode::FactorAlphaModulate => GL_FACTOR_ALPHA_MODULATE_IMG,
+                TexEnvMode::FragmentAlphaModulate => GL_FRAGMENT_ALPHA_MODULATE_IMG,
+                TexEnvMode::AddBlend => GL_ADD_BLEND_IMG,
+                TexEnvMode::Dot3Rgba => GL_DOT3_RGBA,
             }),
             _ => match self.es11.combiners[self.active_texture as usize].get(pname) {
                 Some(v) => {
@@ -864,6 +871,92 @@ mod tests {
         c.point_parameter(0x8129, &[1.]);
         assert_eq!(c.take_error(), GL_INVALID_ENUM);
     }
+    #[test]
+    fn img_environment_selection_is_per_unit_and_driver() {
+        let mut c = Context::new(8, 8);
+        for mode in (GL_MODULATE_COLOR_IMG..=GL_ADD_BLEND_IMG).chain([GL_DOT3_RGBA]) {
+            c.tex_env(GL_TEXTURE_ENV_MODE, mode);
+            assert_eq!(c.take_error(), GL_INVALID_ENUM);
+        }
+        let query = |c: &mut Context| {
+            c.get_tex_env(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE)
+                .unwrap()
+                .fixed()
+        };
+        c.driver = GlesDriver::Intel2700G;
+        c.set_active_texture(1);
+        c.tex_env(GL_TEXTURE_ENV_MODE, GL_DOT3_RGBA);
+        c.tex_env(GL_TEXTURE_ENV_MODE, GL_COMBINE);
+        assert_eq!(c.take_error(), GL_INVALID_ENUM);
+        assert_eq!(query(&mut c), [GL_DOT3_RGBA as i32]);
+        c.set_active_texture(0);
+        assert_eq!(query(&mut c), [GL_MODULATE as i32]);
+    }
+
+    fn check_img_environment(mut c: Context) {
+        c.driver = GlesDriver::Intel2700G;
+        c.bind_texture(GL_TEXTURE_2D, 1);
+        c.set_capability(GL_TEXTURE_2D, true);
+        c.current_color = [64., 128., 192., 128.].map(|v| v / 255.);
+        c.set_tex_env_color([0., 0., 0., 192. / 255.]);
+        for (format, mode, expected) in [
+            (GL_RGBA, GL_MODULATE_COLOR_IMG, [32u8, 32, 145, 64]),
+            (GL_RGB, GL_MODULATE_COLOR_IMG, [32, 32, 145, 128]),
+            (GL_RGBA, GL_RECIP_ADD_SIGNED_ALPHA_IMG, [64, 128, 192, 192]),
+            (GL_RGB, GL_RECIP_ADD_SIGNED_ALPHA_IMG, [64, 128, 192, 1]),
+            (GL_RGBA, GL_TEXTURE_ALPHA_MODULATE_IMG, [32, 16, 48, 64]),
+            (GL_RGBA, GL_FACTOR_ALPHA_MODULATE_IMG, [96, 48, 145, 192]),
+            (GL_RGBA, GL_FRAGMENT_ALPHA_MODULATE_IMG, [64, 32, 96, 128]),
+            (GL_ALPHA, GL_TEXTURE_ALPHA_MODULATE_IMG, [0, 0, 0, 64]),
+            (GL_ALPHA, GL_FACTOR_ALPHA_MODULATE_IMG, [0, 0, 0, 192]),
+            (GL_ALPHA, GL_FRAGMENT_ALPHA_MODULATE_IMG, [0, 0, 0, 128]),
+            (GL_ALPHA, GL_ADD_BLEND_IMG, [64, 128, 192, 32]),
+            (GL_RGBA, GL_ADD_BLEND_IMG, [128, 160, 255, 32]),
+            (GL_RGBA, GL_DOT3_RGBA, [64; 4]),
+        ] {
+            c.tex_env(GL_TEXTURE_ENV_MODE, mode);
+            let texel = [128, 64, 192, 64];
+            let bytes = match format {
+                GL_RGB => &texel[..3],
+                GL_ALPHA => &texel[3..],
+                _ => &texel[..],
+            };
+            c.tex_image_2d(GL_TEXTURE_2D, 0, 1, 1, format, GL_UNSIGNED_BYTE, bytes);
+            mesh(
+                &mut c,
+                &[[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]],
+                GL_TRIANGLES,
+            );
+            assert_eq!(c.take_error(), GL_NO_ERROR);
+            if let Some(gpu) = &mut c.gpu {
+                gpu.read(&mut c.target).unwrap();
+            }
+            let at = (24 * 32 + 16) * 4;
+            let pixel = &c.target.color[at..at + 4];
+            assert!(
+                pixel.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1),
+                "format={format:#x} mode={mode:#x}: {pixel:?} != {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn img_environment_uses_base_format_and_selected_alpha() {
+        check_img_environment(Context::new(32, 32));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires native GL and GLES2"]
+    fn native_img_environment_matches_software() {
+        let mut c = Context::new(32, 32);
+        c.enable_gpu().unwrap();
+        check_img_environment(c);
+        let mut c = Context::new(32, 32);
+        c.gpu = Some(crate::gpu::Renderer::es2_for_test(32, 32).unwrap());
+        check_img_environment(c);
+    }
+
     fn check_combiner(mut c: Context) {
         c.bind_texture(GL_TEXTURE_2D, 1);
         c.tex_image_2d(

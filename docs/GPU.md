@@ -27,7 +27,7 @@ either select a fixed GLES 1.x driver or disable EGL, GLES and Direct3D Mobile.
 | --- | --- | --- |
 | Generic OpenGL ES 1.1 | Default or ambiguous `libGLES_CM.dll` | Standard fixed function |
 | NVIDIA GoForce 5500 | Manual | AR10/AR11 combiners, OES VBOs and a depthless RGBA8 pbuffer |
-| Intel 2700G | `libGLES_CL.dll` without GLES 2.0 | Common-Lite and depth-bias compatibility |
+| Intel 2700G | `libGLES_CL.dll` without GLES 2.0 | [X51v Common-Lite 1.0](#intel-2700g-driver), PVRTC and enhanced texture blending |
 | Generic OpenGL ES 2.0 | Direct `libGLESv2.dll` import or runtime link with `glCreateShader` | Programmable rendering |
 
 The [Compatibility dialog](FRONTENDS.md#pocketpcwinmobile-compatibility) prompts for
@@ -175,7 +175,8 @@ profile’s `name` through `GL_RENDERER` and `vendor` through `GL_VENDOR`.
 Native Direct3D Mobile uses the same name for the adapter description
 and reports the profile’s numeric vendor and device IDs when specified.
 This includes the GoForce 4500 when Gizmondo speed emulation is enabled.
-Without timing, the GoForce drivers still identify NVIDIA and the selected GoForce model. Other drivers use these defaults.
+Without timing, Intel and GoForce retain their GLES driver identities. D3DM also
+reports the Intel model when selected manually. Other cases use these defaults.
 
 | Query | Reported value |
 | --- | --- |
@@ -624,9 +625,22 @@ before upload. Preserve strides, VBO bindings, clipping and indexing.
 
 ### PVRTC texture capability
 
-The generic profile exposes `GL_IMG_texture_compression_pvrtc` on both renderers and all four PVRTC1
+The generic and Intel profiles expose `GL_IMG_texture_compression_pvrtc` on both renderers and all four PVRTC1
 RGB/RGBA 2/4 bpp formats. Accept whole levels including small mips. Reject
 partial rectangles. Decode to RGBA when native support is unavailable.
+
+### Intel 2700G driver
+
+The Dell Axim X51v driver exposes two texture units, 2048×2048 textures
+(levels 0–10), a 1024×1024 viewport and 24-bit depth. Both renderers support
+the six IMG texture environment modes and direct DOT3 RGBA. The driver
+rejects ARB COMBINE and vertex program matrices. Use the 102 direct
+Common-Lite exports. `eglGetProcAddress` returns null.
+
+EGL 1.0 defaults to RGB565. The emulator exposes single-sample window and
+pbuffer surfaces. The X51v's 2× and 4× multisample configurations remain
+unavailable. The IMG power extension reports lost renderers without
+invalidating intact contexts on pause.
 
 ### Intel 2700G depth-bias model
 

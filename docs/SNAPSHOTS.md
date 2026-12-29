@@ -49,7 +49,7 @@ enforces a cumulative 512 MiB budget for section headers and payloads. It can
 skip unknown optional sections and rejects unknown required sections.
 
 Current native versions include session identity 3, WinCE 12, fixed-function
-EGL 4, native D3DM 3, programmable EGL 6, media 2 and device domain 2.
+EGL 5, native D3DM 3, programmable EGL 6, media 2 and device domain 2.
 [Native sections](../crates/pocket-core/src/snapshot.rs) ·
 [Shared format/compression](../crates/pocket-snapshot/src/lib.rs) ·
 [Managed state](../crates/pocket-netcf/src/runtime_snapshot.rs)

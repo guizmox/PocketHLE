@@ -13,10 +13,16 @@ PocketHLE-Reborn creates files and folders as needed.
 | `games/<id>/` | One standalone Pocket PC, Windows Mobile or Gizmondo game. |
 | `apps/<id>/` | One [GTShell profile](GIZMONDO.md#storage-and-adding-data). |
 | `winceos/<id>/` | One [Windows CE device](WINDOWS-CE.md#files-and-isolation). |
+| `.pockethle-intel2700g/` | Read-only fallback for launchers that check for `\Windows\wmv9decoder2700G.dll`. Only the Intel profile mounts it. Installed files take precedence. |
 | `object-store-pocketpc/`, `registry-pocketpc.json` | Device root and registry shared by native Pocket PC and Windows Mobile games. |
 | `flash/`, `registry-gizmondo.json` | Flash Disk and registry shared by standalone Gizmondo games. Some alternative builds use a private `saves/flash/`. |
 | `shaders/` | Shared [display effects and game-specific graphics packs](OPTIONS.md#shaders). Presets own pass copies under `.sources/`. [Complete packs](OPTIONS.md#complete-packs) install their two components here. Packs store [replacement PNGs](OPTIONS.md#texture-replacement) beside their pack in `<name>.phgfx.textures/`. |
 | `screenshots/`, `recordings/` | Desktop captures and videos. |
+
+Older builds placed a text marker in `object-store-pocketpc/Windows/wmv9decoder2700G.dll`.
+If other profiles still detect the accelerator, close PocketHLE and move this
+file outside the library **only** if its entire content is the line
+`PocketHLE hardware-presence marker. Not an executable codec.` Keep real DLLs in place.
 
 ## Inside each entry
 

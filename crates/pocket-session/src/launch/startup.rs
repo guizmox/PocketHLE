@@ -1,12 +1,16 @@
 //! The parent must receive one reply even when loading exits early.
 use super::{Failure, Frontend, GuestProgram, LaunchError, NativeLaunch};
-use pocket_core::{kernel::handles::HandleTable, Emulator};
-use pocket_library::LaunchOrigin;
+use pocket_core::{
+    kernel::{handles::HandleTable, vfs::Vfs},
+    Emulator,
+};
+use pocket_library::{gpu_profile::GpuCompatibilityProfile, LaunchOrigin};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::Sender,
 };
 use std::time::Duration;
+use std::{fs, io};
 
 pub struct ProcessStartup {
     ack: Option<Sender<Result<(), u32>>>,
@@ -54,6 +58,44 @@ impl Drop for ProcessStartup {
 }
 
 impl NativeLaunch<'_> {
+    /// Some launchers check for the accelerator by opening its video codec.
+    /// Mount the empty probe last, below real DLLs, outside the shared object
+    /// store. Keep the backing file stable so snapshots can reopen its handle.
+    fn mount_gpu_probe(&self, vfs: &mut Vfs) -> io::Result<()> {
+        if self.gizmondo
+            || self.game.is_windows_ce()
+            || self.driver() != Some(GpuCompatibilityProfile::Intel2700g)
+        {
+            return Ok(());
+        }
+        const PROBE: &str = "wmv9decoder2700G.dll";
+        let directory = self.root.join(".pockethle-intel2700g");
+        fs::create_dir_all(&directory)?;
+        if !directory.symlink_metadata()?.is_dir() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        match fs::File::create_new(directory.join(PROBE)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        // Never project unrelated host entries into \Windows.
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            if entry.file_name() != PROBE
+                || !entry.file_type()?.is_file()
+                || entry.metadata()?.len() != 0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Unexpected Intel probe directory contents",
+                ));
+            }
+        }
+        vfs.mount_read_only_filesystem(r"\Windows\", directory);
+        Ok(())
+    }
+
     pub fn prepare_guest(
         &self,
         emu: &mut Emulator,
@@ -71,6 +113,13 @@ impl NativeLaunch<'_> {
         let process = emu
             .process_mut()
             .ok_or_else(|| LaunchError::new(Failure::Image, "No loaded guest process"))?;
+        self.mount_gpu_probe(&mut process.state.vfs)
+            .map_err(|error| {
+                LaunchError::new(
+                    Failure::Storage,
+                    format!("Cannot mount Intel 2700G probe: {error}"),
+                )
+            })?;
         process.state.launches.enable();
         let pid = process.state.object_handles.process_id();
         if let Some(child) = startup {
@@ -98,6 +147,63 @@ impl NativeLaunch<'_> {
 mod tests {
     use super::*;
     use std::sync::mpsc::{channel, TryRecvError};
+
+    use super::super::{tests::game, PocketPcProfile};
+    use pocket_library::{GamePlatform, LauncherConfig};
+
+    const PROBE: &str = r"\Windows\WMV9DECODER2700G.DLL";
+
+    #[test]
+    fn gpu_probe_follows_the_effective_driver_across_launches_and_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let config = LauncherConfig::default();
+        let windows = root.path().join("object-store-pocketpc/Windows");
+        fs::create_dir_all(&windows).unwrap();
+        let launch = |platform, profile, manual| {
+            let mut game = game(platform);
+            game.settings.pocketpc_profile = profile;
+            game.settings.gpu_compatibility_profile = manual;
+            let mut vfs = Vfs::new();
+            vfs.mount_filesystem(r"\Windows\", &windows);
+            NativeLaunch::new(&game, root.path(), &config, None)
+                .mount_gpu_probe(&mut vfs)
+                .unwrap();
+            vfs
+        };
+        use GamePlatform::*;
+        use GpuCompatibilityProfile::{Generic, Intel2700g};
+        let mut axim = launch(PocketPc, PocketPcProfile::AXIM, Generic);
+        let handle = axim.open_file(PROBE, 1, 3, 3, false, 0).unwrap().handle;
+        let snapshot = axim.capture_file_snapshot().unwrap();
+        let mut restored = launch(PocketPc, PocketPcProfile::AXIM, Generic);
+        restored.restore_file_snapshot(snapshot).unwrap();
+        assert_eq!(restored.size(handle), Some(0));
+        assert_eq!(windows.read_dir().unwrap().count(), 0);
+
+        for (platform, profile, driver, expected) in [
+            (PocketPc, PocketPcProfile::UNICORN, Generic, false),
+            (PocketPc, PocketPcProfile::UNICORN, Intel2700g, true),
+            (PocketPc, PocketPcProfile::XDA_FLAME, Intel2700g, false),
+            (PocketPc, PocketPcProfile::PXA270_624, Intel2700g, false),
+            (WindowsCe, PocketPcProfile::UNICORN, Intel2700g, false),
+            (Gizmondo, PocketPcProfile::UNICORN, Intel2700g, false),
+        ] {
+            let mut vfs = launch(platform, profile, driver);
+            assert_eq!(vfs.open_file(PROBE, 1, 3, 3, false, 0).is_ok(), expected);
+            assert_eq!(
+                vfs.list_dir(r"\Windows").unwrap().len(),
+                usize::from(expected)
+            );
+        }
+
+        let original = windows.join("wmv9decoder2700g.DLL");
+        fs::write(&original, b"original").unwrap();
+        for profile in [PocketPcProfile::AXIM, PocketPcProfile::XDA_FLAME] {
+            let mut vfs = launch(PocketPc, profile, Generic);
+            assert_eq!(vfs.read_file_bytes(PROBE, 100).unwrap(), b"original");
+        }
+        assert_eq!(fs::read(original).unwrap(), b"original");
+    }
 
     #[test]
     fn early_return_publishes_invalid_image_once() {

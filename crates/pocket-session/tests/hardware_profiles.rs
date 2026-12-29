@@ -22,8 +22,11 @@ fn custom_hardware_from_import_to_game_and_back() {
         .unwrap()
         .replace("id = \"intel2700g\"", "id = \"test_gpu\"")
         .replace("831_000", "456_000")
-        .replace("Intel 2700G", "Lab GPU")
-        .replace("vendor = \"Intel\"", "vendor = \"Custom GPU vendor\"");
+        .replace("Intel(r) 2700G Multimedia Accelerator", "Lab GPU")
+        .replace(
+            "vendor = \"Intel(r) Corporation\"",
+            "vendor = \"Custom GPU vendor\"",
+        );
     let device = br#"id="test_device"
 name="Test device"
 platform="pocketpc"

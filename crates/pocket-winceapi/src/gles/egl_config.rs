@@ -15,6 +15,14 @@ const SLOW_CONFIG: i32 = 0x3050;
 const NON_CONFORMANT_CONFIG: i32 = 0x3051;
 const TRANSPARENT_RGB: i32 = 0x3052;
 
+pub(super) fn pbuffer_limit() -> u32 {
+    if driver() == GlesDriver::Intel2700G {
+        2048
+    } else {
+        1024
+    }
+}
+
 pub(super) struct Config {
     depth: i32,
     rgba: bool,
@@ -115,6 +123,9 @@ impl Config {
                     self.depth
                 }
             }
+            EGL_SURFACE_TYPE if driver() == GlesDriver::Intel2700G => {
+                (EGL_WINDOW_BIT | EGL_PBUFFER_BIT) as i32
+            }
             EGL_SURFACE_TYPE if self.pbuffer_only => EGL_PBUFFER_BIT as i32,
             EGL_SURFACE_TYPE => {
                 (EGL_WINDOW_BIT | EGL_PBUFFER_BIT | if self.rgba { 0 } else { EGL_PIXMAP_BIT })
@@ -126,8 +137,8 @@ impl Config {
             EGL_NATIVE_RENDERABLE | BIND_TO_TEXTURE_RGB | BIND_TO_TEXTURE_RGBA => EGL_FALSE as i32,
             EGL_LEVEL | EGL_NATIVE_VISUAL_ID | EGL_NATIVE_VISUAL_TYPE => 0,
             TRANSPARENT_RED | TRANSPARENT_GREEN | TRANSPARENT_BLUE => 0,
-            EGL_MAX_PBUFFER_WIDTH | EGL_MAX_PBUFFER_HEIGHT => 1024,
-            EGL_MAX_PBUFFER_PIXELS => 1024 * 1024,
+            EGL_MAX_PBUFFER_WIDTH | EGL_MAX_PBUFFER_HEIGHT => pbuffer_limit() as i32,
+            EGL_MAX_PBUFFER_PIXELS => pbuffer_limit().pow(2) as i32,
             // The modeled LCD always observes the existing one-refresh pacing.
             MIN_SWAP_INTERVAL | MAX_SWAP_INTERVAL => 1,
             _ => return None,
@@ -289,7 +300,7 @@ mod tests {
     fn intel2700g_auto_uses_native_rgb565_and_allows_manual_override() {
         let _g = super::super::tests::guard();
         reset_for_session();
-        set_intel2700g_profile(true);
+        set_driver(GlesDriver::Intel2700G);
         assert_eq!(Config::handles(), &[CONFIG_HANDLE]);
         assert_eq!(
             Config::from_handle(CONFIG_HANDLE)

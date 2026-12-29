@@ -215,6 +215,8 @@ pub enum GlesDriver {
     /// Opt-in AR10 companion, without Gizmondo's surface and LOD rules.
     Companion,
     GoForce5500,
+    /// Dell Axim X51v Common-Lite driver.
+    Intel2700G,
 }
 
 impl GlesDriver {
@@ -241,18 +243,30 @@ impl GlesDriver {
     }
 
     pub fn max_texture_size(self) -> u32 {
-        if self == Self::Companion {
-            256
-        } else {
-            1024
+        match self {
+            Self::Companion => 256,
+            Self::Intel2700G => 2048,
+            _ => 1024,
         }
     }
 
+    // X51v accepts 2048 texels at the base, but only levels 0 through 10.
+    fn max_texture_level(self) -> u32 {
+        self.max_texture_size().ilog2().min(10)
+    }
+
+    fn accepts_compression(self, format: u32) -> bool {
+        self != Self::Intel2700G
+            || texture::is_paletted(format)
+            || (GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG..=GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG)
+                .contains(&format)
+    }
+
     pub fn matrix_limits(self) -> [usize; 3] {
-        if self.has_measured_limits() {
-            [32, 10, 2]
-        } else {
-            [16; 3]
+        match self {
+            Self::Intel2700G => [16, 2, 2],
+            Self::Companion | Self::GoForce5500 => [32, 10, 2],
+            _ => [16; 3],
         }
     }
 
@@ -278,17 +292,17 @@ impl GlesDriver {
 
     // SC15 can route eight coordinate sets to five simultaneous textures.
     fn texture_units(self) -> usize {
-        if self.supports_ar11() {
-            5
-        } else {
-            4
+        match self {
+            Self::GoForce5500 => 5,
+            Self::Intel2700G => 2,
+            _ => 4,
         }
     }
     pub(crate) fn coordinate_sets(self) -> usize {
         if self.supports_ar11() {
             MAX_TEXTURE_UNITS
         } else {
-            4
+            self.texture_units()
         }
     }
 }
@@ -362,9 +376,52 @@ pub struct TextureUnitState {
     /// touch last.
     pub tex_env: TexEnvMode,
     /// `GL_TEXTURE_ENV_COLOR`, per-unit for the same reason as the mode
-    /// above. Only `GL_BLEND` reads it.
+    /// above.
     pub tex_env_color: [f32; 4],
     pub lod_bias: f32,
+}
+
+impl TexEnvMode {
+    // IMG_texture_env_enhanced_fixed_function, table 3.24. Resolve the
+    // mode at draw time: the application can rebind or redefine the image.
+    fn for_img_format(self, format: u32) -> Self {
+        match (self, format) {
+            (
+                Self::ModulateColor,
+                GL_RGB
+                | GL_LUMINANCE
+                | GL_PALETTE4_RGB8_OES
+                | GL_PALETTE4_R5_G6_B5_OES
+                | GL_PALETTE8_RGB8_OES
+                | GL_PALETTE8_R5_G6_B5_OES
+                | GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG
+                | GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG,
+            )
+            | (Self::AddBlend, GL_ALPHA) => Self::Modulate,
+            (
+                Self::TextureAlphaModulate
+                | Self::FactorAlphaModulate
+                | Self::FragmentAlphaModulate,
+                GL_ALPHA,
+            ) => {
+                // An alpha texture samples as (1,1,1,A), but these three
+                // modes require RGB zero and the selected alpha.
+                let alpha = match self {
+                    Self::TextureAlphaModulate => GL_TEXTURE,
+                    Self::FactorAlphaModulate => 0x8576, // CONSTANT
+                    _ => 0x8578,                         // PREVIOUS
+                };
+                Self::Combine(raster::Combine {
+                    rgb: 0x84e7, // SUBTRACT
+                    rgb_sources: [GL_TEXTURE; 3],
+                    alpha: GL_REPLACE,
+                    alpha_sources: [alpha; 3],
+                    ..Default::default()
+                })
+            }
+            _ => self,
+        }
+    }
 }
 
 impl Default for TextureUnitState {
@@ -389,6 +446,10 @@ pub struct SurfaceBuffers {
     failed: bool,
 }
 impl SurfaceBuffers {
+    pub fn renderer_lost(&self) -> bool {
+        self.failed
+    }
+
     pub fn new_rgb565(width: u32, height: u32) -> Self {
         Self::with_format(width, height, true)
     }
@@ -866,6 +927,12 @@ impl Context {
         self.gpu_failed = true;
         self.set_error(GL_OUT_OF_MEMORY);
     }
+    /// A failed renderer cannot service the current surface again until
+    /// recreation. A deferred or software-only context is still usable.
+    pub fn renderer_lost(&self) -> bool {
+        self.gpu_failed
+    }
+
     pub fn gpu_requested(&self) -> bool {
         self.gpu_requested
     }
@@ -1678,7 +1745,7 @@ impl Context {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
-        if !(0..=self.driver.max_texture_size().ilog2() as i32).contains(&level)
+        if !(0..=self.driver.max_texture_level() as i32).contains(&level)
             || xo < 0
             || yo < 0
             || width < 0
@@ -1808,11 +1875,14 @@ impl Context {
         height: i32,
         format: u32,
     ) -> Option<usize> {
-        if target != GL_TEXTURE_2D || texture::compressed_image_size(format, 4, 4).is_none() {
+        if target != GL_TEXTURE_2D
+            || !self.driver.accepts_compression(format)
+            || texture::compressed_image_size(format, 4, 4).is_none()
+        {
             self.set_error(GL_INVALID_ENUM);
             return None;
         }
-        if !(0..=self.driver.max_texture_size().ilog2() as i32).contains(&level)
+        if !(0..=self.driver.max_texture_level() as i32).contains(&level)
             || xo < 0
             || yo < 0
             || width < 0
@@ -1964,11 +2034,11 @@ impl Context {
             self.set_error(GL_INVALID_ENUM);
             return;
         }
-        if level < 0 || width < 0 || height < 0 || width > 1024 || height > 1024 || border != 0 {
+        if level < 0 || width < 0 || height < 0 || border != 0 {
             self.set_error(GL_INVALID_VALUE);
             return;
         }
-        if level > self.driver.max_texture_size().ilog2() as i32
+        if level > self.driver.max_texture_level() as i32
             || width > (self.driver.max_texture_size() as i32 >> level)
             || height > (self.driver.max_texture_size() as i32 >> level)
         {
@@ -2114,7 +2184,7 @@ impl Context {
             // The dated NVIDIA driver also accepts legacy component counts.
             // Source format/type still determine decoding and retained alpha.
             Some(GL_INVALID_VALUE)
-        } else if !(0..=self.driver.max_texture_size().ilog2() as i32).contains(&level)
+        } else if !(0..=self.driver.max_texture_level() as i32).contains(&level)
             || border != 0
             || width > (self.driver.max_texture_size() >> level)
             || height > (self.driver.max_texture_size() >> level)
@@ -2153,9 +2223,9 @@ impl Context {
             self.set_error(GL_INVALID_ENUM);
             return false;
         }
-        if !(0..=self.driver.max_texture_size().ilog2() as i32).contains(&level)
-            || width > 1024
-            || height > 1024
+        if !(0..=self.driver.max_texture_level() as i32).contains(&level)
+            || width > self.driver.max_texture_size()
+            || height > self.driver.max_texture_size()
             || x > i32::MAX as u32
             || y > i32::MAX as u32
         {
@@ -2273,7 +2343,10 @@ impl Context {
         format: u32,
         border: i32,
     ) -> Option<usize> {
-        if target != GL_TEXTURE_2D || texture::compressed_image_size(format, 1, 1).is_none() {
+        if target != GL_TEXTURE_2D
+            || !self.driver.accepts_compression(format)
+            || texture::compressed_image_size(format, 1, 1).is_none()
+        {
             self.set_error(GL_INVALID_ENUM);
             return None;
         }
@@ -2291,7 +2364,7 @@ impl Context {
             self.set_error(GL_INVALID_OPERATION);
             return None;
         }
-        if level.unsigned_abs() > self.driver.max_texture_size().ilog2()
+        if level.unsigned_abs() > self.driver.max_texture_level()
             || (paletted && level > 0)
             || (!paletted && level < 0)
             || border != 0
@@ -2576,6 +2649,9 @@ impl Context {
     }
 
     pub fn tex_env(&mut self, pname: u32, value: u32) {
+        if self.driver == GlesDriver::Intel2700G && pname != GL_TEXTURE_ENV_MODE {
+            return self.set_error(GL_INVALID_ENUM);
+        }
         if pname == GL_COORD_REPLACE_OES {
             if value > 1 {
                 self.set_error(GL_INVALID_VALUE);
@@ -2602,9 +2678,21 @@ impl Context {
             GL_REPLACE => TexEnvMode::Replace,
             GL_DECAL => TexEnvMode::Decal,
             GL_ADD => TexEnvMode::Add,
-            GL_COMBINE => TexEnvMode::Combine(self.es11.combiners[self.active_texture as usize]),
+            GL_COMBINE if self.driver != GlesDriver::Intel2700G => {
+                TexEnvMode::Combine(self.es11.combiners[self.active_texture as usize])
+            }
             // GL_BLEND shares its value with the blend enable enum.
             0x0BE2 => TexEnvMode::Blend,
+            _ if self.driver == GlesDriver::Intel2700G => match value {
+                GL_MODULATE_COLOR_IMG => TexEnvMode::ModulateColor,
+                GL_RECIP_ADD_SIGNED_ALPHA_IMG => TexEnvMode::RecipAddSignedAlpha,
+                GL_TEXTURE_ALPHA_MODULATE_IMG => TexEnvMode::TextureAlphaModulate,
+                GL_FACTOR_ALPHA_MODULATE_IMG => TexEnvMode::FactorAlphaModulate,
+                GL_FRAGMENT_ALPHA_MODULATE_IMG => TexEnvMode::FragmentAlphaModulate,
+                GL_ADD_BLEND_IMG => TexEnvMode::AddBlend,
+                GL_DOT3_RGBA => TexEnvMode::Dot3Rgba,
+                _ => return self.set_error(GL_INVALID_ENUM),
+            },
             _ => {
                 self.set_error(GL_INVALID_ENUM);
                 return;
@@ -2649,14 +2737,20 @@ impl Context {
     pub fn max_viewport_dims(&self) -> [i32; 2] {
         match self.driver {
             GlesDriver::Companion => [320; 2],
-            GlesDriver::GoForce5500 => [1024; 2],
+            GlesDriver::GoForce5500 | GlesDriver::Intel2700G => [1024; 2],
             _ => self.gpu.as_ref().map_or([16384; 2], |g| g.max_viewport),
         }
     }
     pub fn subpixel_bits(&self) -> i32 {
+        if self.driver == GlesDriver::Intel2700G {
+            return 3;
+        }
         self.gpu.as_ref().map_or(4, |g| g.subpixel_bits)
     }
     pub fn primitive_size_range(&self, point: bool) -> [f32; 2] {
+        if self.driver == GlesDriver::Intel2700G {
+            return [1., 32.];
+        }
         if self.driver.has_measured_limits() {
             return [1., if point { 63. } else { 10. }];
         }
@@ -3004,16 +3098,23 @@ impl Context {
                     .combiner_programs
                     .active()
                     .is_some_and(|p| p.coordinate_units() & (1 << u) != 0);
-            if coordinate_only
-                || enabled
-                    && self
-                        .textures
-                        .get(&unit.bound_texture)
-                        .is_some_and(Texture::is_complete)
-            {
+            if !enabled && !coordinate_only {
+                continue;
+            }
+            let texture = self.textures.get(&unit.bound_texture);
+            if coordinate_only || texture.is_some_and(Texture::is_complete) {
+                let env = if self.driver == GlesDriver::Intel2700G {
+                    let format = texture
+                        .and_then(|t| t.formats.get(&t.base_level))
+                        .copied()
+                        .unwrap_or(GL_RGBA);
+                    unit.tex_env.for_img_format(format)
+                } else {
+                    unit.tex_env
+                };
                 stages[count] = raster::TextureStage {
                     unit: u,
-                    env: unit.tex_env,
+                    env,
                     env_color: unit.tex_env_color,
                     lod_bias: unit.lod_bias,
                 };
@@ -7108,6 +7209,53 @@ mod tests {
 #[cfg(test)]
 mod pvrtc_upload_tests {
     use super::*;
+    #[test]
+    fn x51v_texture_limits_are_checked_before_upload() {
+        let mut c = Context::new(8, 8);
+        c.driver = GlesDriver::Intel2700G;
+        for (level, width, valid) in [
+            (0, 2048, true),
+            (0, 4096, false),
+            (0, 300, false),
+            (10, 2, true),
+            (10, 4, false),
+            (11, 1, false),
+        ] {
+            assert_eq!(
+                c.validate_tex_image_2d(
+                    GL_TEXTURE_2D,
+                    level,
+                    GL_RGB,
+                    width,
+                    1,
+                    0,
+                    GL_RGB,
+                    GL_UNSIGNED_SHORT_5_6_5
+                ),
+                valid
+            );
+            assert_eq!(
+                c.take_error(),
+                if valid { GL_NO_ERROR } else { GL_INVALID_VALUE }
+            );
+        }
+        for format in [GL_COMPRESSED_RGB_S3TC_DXT1_EXT, GL_ATC_RGB_AMD] {
+            assert_eq!(
+                c.validate_compressed_tex_image_2d(GL_TEXTURE_2D, 0, 8, 8, format, 0),
+                None
+            );
+            assert_eq!(c.take_error(), GL_INVALID_ENUM);
+        }
+        for format in GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG..=GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG {
+            assert!(c
+                .validate_compressed_tex_image_2d(GL_TEXTURE_2D, 0, 8, 8, format, 0)
+                .is_some());
+        }
+        c.set_viewport(0, 0, 2048, 2048);
+        assert_eq!(c.state.viewport, (0, 0, 1024, 1024));
+        assert_eq!(c.take_error(), GL_NO_ERROR);
+    }
+
     #[test]
     fn pvrtc_uploads_keep_small_explicit_mips_and_reject_bad_updates() {
         let mut c = Context::new(8, 8);

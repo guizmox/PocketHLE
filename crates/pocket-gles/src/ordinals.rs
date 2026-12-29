@@ -51,6 +51,11 @@ static CM_TABLE: Lazy<HashMap<u16, String>> =
 static CL_TABLE: Lazy<HashMap<u16, String>> =
     Lazy::new(|| parse("libGLES_CL.dll", LIBGLES_CL_JSON));
 
+/// Direct Common-Lite exports, excluding dispatcher-only entry points.
+pub fn common_lite_exports() -> &'static HashMap<u16, String> {
+    &CL_TABLE
+}
+
 /// Is `dll` one of the OpenGL ES client libraries we emulate?
 pub fn is_gles_dll(dll: &str) -> bool {
     let key = dll.to_ascii_lowercase();

@@ -30,10 +30,6 @@ impl GpuCompatibilityProfile {
     pub fn nvidia_combiners(self) -> bool {
         self == Self::NvidiaGoforce5500
     }
-    pub fn intel_depth_bias(self) -> bool {
-        self == Self::Intel2700g
-    }
-
     pub fn programmable_gles(self) -> bool {
         self == Self::Adreno200
     }
@@ -351,7 +347,7 @@ mod tests {
             assert_eq!(
                 (
                     profile.nvidia_combiners(),
-                    profile.intel_depth_bias(),
+                    profile == GpuCompatibilityProfile::Intel2700g,
                     profile.programmable_gles(),
                 ),
                 flags
@@ -363,7 +359,6 @@ mod tests {
             let restored: crate::GameSettings =
                 serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
             assert_eq!(restored, settings);
-            assert!(!(profile.nvidia_combiners() && profile.intel_depth_bias()));
             assert_eq!(
                 settings.has_custom_settings(&crate::LauncherConfig::default()),
                 profile != GpuCompatibilityProfile::Generic

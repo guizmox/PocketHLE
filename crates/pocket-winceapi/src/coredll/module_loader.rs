@@ -1626,6 +1626,24 @@ pub(super) fn get_proc_address_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 }
 
 pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str) -> u32 {
+    // The dispatcher also serves ES 1.1 and other vendors. The X51v only
+    // publishes direct CL exports. A bundled client defines its own ABI.
+    if module == pocket_kernel::GLES_CL_MODULE_HANDLE
+        && crate::gles::driver() == crate::gles::GlesDriver::Intel2700G
+    {
+        let table = pocket_gles::ordinals::CL_DLL_NAMES
+            .iter()
+            .find_map(|dll| ctx.kernel.gles_local_ordinals.get(*dll))
+            .unwrap_or_else(|| pocket_gles::ordinals::common_lite_exports());
+        let symbol = match name.strip_prefix('#') {
+            Some(n) => n.parse::<u16>().ok().and_then(|n| table.get(&n)),
+            None => table.values().find(|symbol| symbol.as_str() == name),
+        };
+        return symbol
+            .and_then(|key| ctx.kernel.dynamic_exports.get(&module)?.get(key))
+            .copied()
+            .unwrap_or(0);
+    }
     // EGL procedures have dispatcher thunks even when the companion DLL
     // does not export the corresponding symbol to WinCE.
     if module == pocket_kernel::GLES_CM_MODULE_HANDLE

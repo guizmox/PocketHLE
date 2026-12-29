@@ -3095,7 +3095,16 @@ vec4 combineStage(vec4 previous,vec4 t,vec4 k,vec4 primary,vec4 ops,vec4 rs,vec4
  if(ops.x>6.5)alpha=rgb.x*ops.w;
  return clamp(vec4(rgb*ops.z,alpha),0.0,1.0);
 }
-vec4 stage(vec4 c,vec4 t,int e,vec4 k){if(e==0)return c*t;if(e==1)return t;if(e==2)return vec4(mix(c.rgb,t.rgb,t.a),c.a);if(e==3)return vec4(mix(c.rgb,k.rgb,t.rgb),c.a*t.a);if(e==4)return vec4(min(c.rgb+t.rgb,vec3(1.0)),c.a*t.a);return c;}
+vec4 stage(vec4 c,vec4 t,int e,vec4 k){if(e==0)return c*t;if(e==1)return t;if(e==2)return vec4(mix(c.rgb,t.rgb,t.a),c.a);if(e==3)return vec4(mix(c.rgb,k.rgb,t.rgb),c.a*t.a);if(e==4)return vec4(min(c.rgb+t.rgb,vec3(1.0)),c.a*t.a);
+ if(e==6)return vec4(c.rgb*t.rgb,t.a);
+ if(e==7)return vec4(c.rgb,clamp(c.a+0.5-t.a,0.0,1.0));
+ if(e==8)return vec4(t.rgb*t.a,t.a);
+ if(e==9)return vec4(t.rgb*k.a,k.a);
+ if(e==10)return vec4(t.rgb*c.a,c.a);
+ if(e==11)return vec4(min(c.rgb+(1.0-c.a)*t.rgb,vec3(1.0)),c.a*t.a);
+ if(e==12)return vec4(clamp(4.0*dot(c.rgb-vec3(0.5),t.rgb-vec3(0.5)),0.0,1.0));
+ return c;
+}
 #ifdef AFFINE_TEXTURES
 vec2 pointCoordinate(vec2 uv,float replace){return uv;}
 #else

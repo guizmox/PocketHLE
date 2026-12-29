@@ -465,6 +465,13 @@ impl Renderer {
                     TexEnvMode::Blend => 3,
                     TexEnvMode::Add => 4,
                     TexEnvMode::Combine(_) => 5,
+                    TexEnvMode::ModulateColor => 6,
+                    TexEnvMode::RecipAddSignedAlpha => 7,
+                    TexEnvMode::TextureAlphaModulate => 8,
+                    TexEnvMode::FactorAlphaModulate => 9,
+                    TexEnvMode::FragmentAlphaModulate => 10,
+                    TexEnvMode::AddBlend => 11,
+                    TexEnvMode::Dot3Rgba => 12,
                 }),
             );
             if self.range_active {

@@ -574,12 +574,11 @@ fn host_render_policies_apply_to_parked_contexts_and_mipmap_without_texture_is_l
     reset_for_test(8, 8);
     let (mut cpu, mut k) = (fresh_cpu(), fresh_kernel());
     let b = create(&mut cpu, &mut k, 0);
-    set_driver(GlesDriver::Gizmondo);
-    set_intel2700g_profile(true);
+    set_driver(GlesDriver::Intel2700G);
     set_internal_resolution(2);
     bind(&mut cpu, &mut k, b, SURFACE_HANDLE);
     with_ctx(|c| {
-        assert!(c.driver.is_gizmondo());
+        assert_eq!(c.driver, GlesDriver::Intel2700G);
         assert!(c.state.intel2700g_depth_bias);
     });
     let attrs = [EGL_WIDTH, 2, EGL_HEIGHT, 2, 0x3082, 1, EGL_NONE];
@@ -750,33 +749,25 @@ fn egl_snapshot_roundtrip(gpu: bool) {
 #[test]
 fn egl_snapshot_preserves_driver_and_surface_format() {
     let _guard = guard();
-    for (goforce, intel, format, effective) in [
+    for (profile, format, effective) in [
         (
-            true,
-            false,
+            GlesDriver::Gizmondo,
             EglSurfaceFormat::Rgba8888Only,
             EglSurfaceFormat::Rgb565Only,
         ),
         (
-            false,
-            true,
+            GlesDriver::Intel2700G,
             EglSurfaceFormat::Auto,
             EglSurfaceFormat::Rgb565Only,
         ),
         (
-            false,
-            true,
+            GlesDriver::Intel2700G,
             EglSurfaceFormat::Rgba8888Only,
             EglSurfaceFormat::Rgba8888Only,
         ),
     ] {
         reset_for_session();
-        set_driver(if goforce {
-            GlesDriver::Gizmondo
-        } else {
-            GlesDriver::Generic
-        });
-        set_intel2700g_profile(intel);
+        set_driver(profile);
         set_egl_surface_format(format);
         let (mut cpu, mut kernel) = (fresh_cpu(), fresh_kernel());
         assert_eq!(
@@ -793,8 +784,7 @@ fn egl_snapshot_preserves_driver_and_surface_format() {
         saved.restore().unwrap();
         SURFACES.with(|slot| {
             let surfaces = slot.borrow();
-            assert_eq!(surfaces.driver.is_gizmondo(), goforce);
-            assert_eq!(surfaces.intel2700g, intel);
+            assert_eq!(surfaces.driver, profile);
             assert_eq!(surfaces.surface_format, format);
             assert_eq!(surfaces.effective_surface_format(), effective);
         });

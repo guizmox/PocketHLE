@@ -13,7 +13,6 @@ pub struct EglSessionSnapshot {
     images: BTreeMap<u32, SavedImage>,
     threads: HashMap<usize, egl_context::EglThread>,
     initialized: bool,
-    intel2700g: bool,
     surface_format: EglSurfaceFormat,
     config_locked: bool,
     current: u32,
@@ -129,7 +128,6 @@ pub fn capture_egl_session() -> Result<EglSessionSnapshot, String> {
                 images,
                 threads: surfaces.threads.clone(),
                 initialized: surfaces.initialized,
-                intel2700g: surfaces.intel2700g,
                 surface_format: surfaces.surface_format,
                 config_locked: surfaces.config_locked,
                 current: surfaces.current,
@@ -227,7 +225,6 @@ impl EglSessionSnapshot {
         let mut restored = EglSurfaces {
             initialized: self.initialized,
             driver: context.driver,
-            intel2700g: self.intel2700g,
             surface_format: self.surface_format,
             config_locked: self.config_locked,
             contexts,

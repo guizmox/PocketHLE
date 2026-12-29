@@ -82,7 +82,7 @@ fn adapter_description_follows_the_profiled_gpu() {
     use crate::gles::timing::{with_profile, Profile};
     fixture(false, |c, factory, device| {
         for (profile, name) in [
-            (Profile::INTEL2700G, "Intel 2700G"),
+            (Profile::INTEL2700G, "Intel(r) 2700G Multimedia Accelerator"),
             (Profile::GOFORCE5500, "NVIDIA GoForce 5500"),
             (Profile::GOFORCE4500, "NVIDIA GoForce 4500"),
         ] {

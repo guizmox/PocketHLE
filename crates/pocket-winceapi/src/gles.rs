@@ -171,7 +171,6 @@ struct EglImage {
 struct EglSurfaces {
     initialized: bool,
     driver: GlesDriver,
-    intel2700g: bool,
     surface_format: EglSurfaceFormat,
     config_locked: bool,
     contexts: HashMap<u32, EglContext>,
@@ -193,10 +192,27 @@ struct EglSurfaces {
     next: u32,
     window_issued: bool,
 }
+const EGL_CONTEXT_LOST_IMG: u32 = 0x300e;
+
 impl EglSurfaces {
+    // Surface ownership moves between the active context and parked buffers.
+    // Report irrecoverable loss only. A pause or deferred renderer is valid.
+    fn context_lost(&self, surface: u32) -> bool {
+        self.driver == GlesDriver::Intel2700G
+            && if surface == self.active {
+                with_ctx(|c| c.renderer_lost())
+            } else {
+                self.images
+                    .get(&surface)
+                    .and_then(|image| image.buffers.as_ref())
+                    .is_some_and(SurfaceBuffers::renderer_lost)
+            }
+    }
+
     fn effective_surface_format(&self) -> EglSurfaceFormat {
         if self.driver.is_gizmondo()
-            || (self.intel2700g && self.surface_format == EglSurfaceFormat::Auto)
+            || (self.driver == GlesDriver::Intel2700G
+                && self.surface_format == EglSurfaceFormat::Auto)
         {
             EglSurfaceFormat::Rgb565Only
         } else {
@@ -223,7 +239,6 @@ impl EglSurfaces {
         Self {
             initialized: false,
             driver: GlesDriver::Generic,
-            intel2700g: false,
             surface_format: EglSurfaceFormat::Auto,
             config_locked: false,
             contexts: HashMap::new(),
@@ -339,6 +354,7 @@ fn update_stored_contexts(mut f: impl FnMut(&mut Context)) {
 pub fn set_driver(driver: GlesDriver) {
     let apply = |c: &mut Context| {
         c.driver = driver;
+        c.state.intel2700g_depth_bias = driver == GlesDriver::Intel2700G;
         if !driver.supports_combiners() {
             c.combiner_programs.set_enabled(false);
         }
@@ -357,15 +373,8 @@ pub fn set_driver(driver: GlesDriver) {
     });
 }
 
-fn driver() -> GlesDriver {
+pub(crate) fn driver() -> GlesDriver {
     SURFACES.with(|s| s.borrow().driver)
-}
-
-/// Select Intel 2700G EGL and depth-bias behavior for the session.
-pub fn set_intel2700g_profile(enabled: bool) {
-    SURFACES.with(|s| s.borrow_mut().intel2700g = enabled);
-    with_ctx(|c| c.state.intel2700g_depth_bias = enabled);
-    update_stored_contexts(|c| c.state.intel2700g_depth_bias = enabled);
 }
 
 /// Host GPU pixel density. Guest geometry remains unchanged.
@@ -548,8 +557,19 @@ fn compression(driver: GlesDriver) -> impl Iterator<Item = &'static Compression>
             GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG, GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG,
             GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG, GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG],
     };
+    // X51v enumerates PVRTC by bit rate, then by alpha.
+    const INTEL_PVRTC: Compression = Compression {
+        names: "GL_IMG_texture_compression_pvrtc",
+        formats: &[
+            GL_COMPRESSED_RGB_PVRTC_2BPPV1_IMG,
+            GL_COMPRESSED_RGBA_PVRTC_2BPPV1_IMG,
+            GL_COMPRESSED_RGB_PVRTC_4BPPV1_IMG,
+            GL_COMPRESSED_RGBA_PVRTC_4BPPV1_IMG,
+        ],
+    };
     let families: &'static [Compression] = match driver {
         GlesDriver::Generic => &[DXT1, PALETTES, DXT35, OTHER],
+        GlesDriver::Intel2700G => &[PALETTES, INTEL_PVRTC],
         GlesDriver::Gizmondo => &[DXT1, PALETTES],
         GlesDriver::Companion => &[PALETTES, NV_DXT1],
         GlesDriver::GoForce5500 => &[
@@ -570,6 +590,10 @@ fn compressed_formats() -> impl Iterator<Item = u32> {
 
 fn extensions() -> String {
     let profile = driver();
+    if profile == GlesDriver::Intel2700G {
+        // Only the enabled subset of the reference driver's string table.
+        return "GL_OES_byte_coordinates GL_OES_compressed_paletted_texture GL_OES_fixed_point GL_OES_read_format GL_IMG_texture_compression_pvrtc GL_IMG_texture_env_enhanced_fixed_function".into();
+    }
     let mut names = String::from(
         "GL_EXT_texture_lod_bias GL_SGIS_texture_lod GL_OES_query_matrix GL_OES_read_format",
     );
@@ -586,7 +610,7 @@ fn extensions() -> String {
         GlesDriver::GoForce5500 => names.push_str(
             " GL_OES_vertex_buffer_object GL_NV_attrib_stack GL_NV_residence GL_OES_draw_texture",
         ),
-        GlesDriver::Gizmondo | GlesDriver::Companion => {}
+        GlesDriver::Gizmondo | GlesDriver::Companion | GlesDriver::Intel2700G => {}
     }
     if nv_combiner::enabled() {
         names.push_str(" GL_NV_combiner_program");
@@ -1625,7 +1649,8 @@ fn load_texels(
     }
     let bpp =
         with_ctx(|c| c.upload_pixel_layout(format, ty)).expect("validated pixel layout") as u32;
-    if width > 1024 || height > 1024 {
+    let limit = driver().max_texture_size();
+    if width > limit || height > limit {
         with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_VALUE));
         return Ok(None);
     }
@@ -1859,11 +1884,13 @@ fn gl_capability(ctx: &CallCtx<'_>, pname: u32) -> Option<Vec<f32>> {
             .map(|v| v as f32)
             .to_vec(),
         0x0d50 => vec![with_ctx(|c| c.subpixel_bits()) as f32],
+        0x0b12 | 0x0b22 if profile == GlesDriver::Intel2700G => vec![1., 1.],
         0x846d | 0x0b12 => with_ctx(|c| c.primitive_size_range(true)).to_vec(),
         0x846e | 0x0b22 => with_ctx(|c| c.primitive_size_range(false)).to_vec(),
         0x8b9a | 0x8b9b
             if profile == GlesDriver::Companion
-                || (profile == GlesDriver::GoForce5500 && with_ctx(|c| c.target.rgb565)) =>
+                || (matches!(profile, GlesDriver::GoForce5500 | GlesDriver::Intel2700G)
+                    && with_ctx(|c| c.target.rgb565)) =>
         {
             vec![if pname == 0x8b9a {
                 pocket_gles::GL_UNSIGNED_SHORT_5_6_5
@@ -1871,6 +1898,7 @@ fn gl_capability(ctx: &CallCtx<'_>, pname: u32) -> Option<Vec<f32>> {
                 pocket_gles::GL_RGB
             } as f32]
         }
+        0x80e8 | 0x80e9 if profile == GlesDriver::Intel2700G => vec![65536.],
         0x80e8 | 0x80e9 if measured => vec![4096.],
         0x8871 if measured => vec![with_ctx(|c| c.nv_texture_coordinate_capacity()) as f32],
         0x8872 if measured => vec![with_ctx(|c| c.texture_unit_capacity()) as f32],
@@ -1901,7 +1929,9 @@ fn gl_capability(ctx: &CallCtx<'_>, pname: u32) -> Option<Vec<f32>> {
             vec![with_ctx(|c| if c.target.rgb565 { 5. } else { 8. })]
         }
         pocket_gles::GL_GREEN_BITS => vec![with_ctx(|c| if c.target.rgb565 { 6. } else { 8. })],
-        pocket_gles::GL_MAX_TEXTURE_LOD_BIAS_EXT => vec![profile.max_lod_bias()],
+        pocket_gles::GL_MAX_TEXTURE_LOD_BIAS_EXT if profile != GlesDriver::Intel2700G => {
+            vec![profile.max_lod_bias()]
+        }
         pocket_gles::GL_NUM_COMPRESSED_TEXTURE_FORMATS => vec![compressed_formats().count() as f32],
         pocket_gles::GL_COMPRESSED_TEXTURE_FORMATS => {
             compressed_formats().map(|v| v as f32).collect()
@@ -1932,28 +1962,32 @@ pub(crate) struct ProfileAdapter {
     version: Option<&'static str>,
 }
 
-/// The profile describes the adapter. Only driver capabilities and the
-/// calling GLES library determine the version string.
+/// GLES and D3DM see the same adapter. A custom device may override the
+/// identity without changing the functions exposed by its driver.
 pub(crate) fn profile_adapter() -> Option<ProfileAdapter> {
-    #[cfg(not(feature = "experimental-gpu-timing"))]
-    return None;
     #[cfg(feature = "experimental-gpu-timing")]
-    {
+    if let Some(model) = timing::active_model() {
         use timing::Compatibility;
-        let model = timing::active_model()?;
         let version = match model.compatibility {
             Compatibility::Intel2700G => Some("OpenGL ES-CL 1.0"),
             Compatibility::GoForce5500 => Some("OpenGL ES-CM 1.0"),
             Compatibility::Generic | Compatibility::GoForce4500 => None,
         };
-        Some(ProfileAdapter {
+        return Some(ProfileAdapter {
             name: &model.identity.name,
             vendor_id: model.identity.vendor_id,
             device_id: model.identity.device_id,
             vendor: &model.identity.vendor,
             version,
-        })
+        });
     }
+    (driver() == GlesDriver::Intel2700G).then_some(ProfileAdapter {
+        name: "Intel(r) 2700G Multimedia Accelerator",
+        vendor: "Intel(r) Corporation",
+        vendor_id: 0,
+        device_id: 0,
+        version: Some("OpenGL ES-CL 1.0"),
+    })
 }
 
 /// `glGetString`. The guest keeps the returned pointer, so the strings
@@ -1963,7 +1997,7 @@ fn gl_get_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> 
     let name = ctx.arg_u32(0)?;
     let adapter = profile_adapter();
     let identity = match driver() {
-        GlesDriver::Generic => None,
+        GlesDriver::Generic | GlesDriver::Intel2700G => None,
         GlesDriver::Gizmondo | GlesDriver::Companion => Some("GoForce 3D 4500"),
         GlesDriver::GoForce5500 => Some("GoForce 3D 5500"),
     };
@@ -2270,7 +2304,7 @@ fn gl_compressed_tex_sub_image_2d(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         .map(|i| ctx.arg_u32(i))
         .collect::<Result<Vec<_>, _>>()?;
     // Validate size before touching guest memory; dimensions above GL limits cannot be valid.
-    if (a[7] as i32) < 0 || a[7] > 1024 * 1024 * 4 {
+    if (a[7] as i32) < 0 || a[7] > driver().max_texture_size().pow(2) * 4 {
         with_ctx(|c| c.set_error(pocket_gles::GL_INVALID_VALUE));
         return Ok(VOID);
     }
@@ -2355,6 +2389,7 @@ fn egl_get_display(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 fn egl_version() -> (i32, &'static str) {
     match driver() {
         GlesDriver::GoForce5500 => (2, "1.2"),
+        GlesDriver::Intel2700G => (0, "1.0 build 1"),
         GlesDriver::Generic => (1, "1.1 PocketHLE"),
         _ => (1, "1.1"),
     }
@@ -2732,7 +2767,8 @@ fn egl_surface_args(ctx: &mut CallCtx<'_>) -> Result<bool, KernelError> {
     Ok(true)
 }
 fn allocate_surface(width: u32, height: u32, pixmap: Option<u32>, config: u32) -> u32 {
-    if width > 1024 || height > 1024 {
+    let limit = egl_config::pbuffer_limit();
+    if width > limit || height > limit {
         set_egl_error(pocket_gles::EGL_BAD_ALLOC);
         return EGL_NO_SURFACE;
     }
@@ -2810,8 +2846,9 @@ fn egl_create_pbuffer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if largest {
-        w = w.min(1024);
-        h = h.min(1024);
+        let limit = egl_config::pbuffer_limit() as i32;
+        w = w.min(limit);
+        h = h.min(limit);
     }
     let handle = allocate_surface(w as u32, h as u32, None, ctx.arg_u32(1)?);
     if handle != 0 {
@@ -2828,7 +2865,7 @@ fn egl_create_pixmap(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     if !egl_surface_args(ctx)? {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if ctx.arg_u32(1)? != CONFIG_HANDLE {
+    if driver() == GlesDriver::Intel2700G || ctx.arg_u32(1)? != CONFIG_HANDLE {
         set_egl_error(pocket_gles::EGL_BAD_MATCH);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -2978,6 +3015,8 @@ fn egl_make_current(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
             })
         {
             Some(pocket_gles::EGL_BAD_ACCESS)
+        } else if s.context_lost(draw) || s.context_lost(read) {
+            Some(EGL_CONTEXT_LOST_IMG)
         } else {
             None
         };
@@ -3076,10 +3115,12 @@ fn egl_query_string(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
     }
     let name = ctx.arg_u32(1)?;
     let text = match name {
+        EGL_VENDOR if driver() == GlesDriver::Intel2700G => "Imagination Technologies",
         EGL_VENDOR if driver().supports_combiners() => "NVIDIA",
         EGL_VENDOR => "PocketHLE",
         EGL_VERSION => egl_version().1,
         EGL_CLIENT_APIS if driver().supports_ar11() => "OpenGL_ES",
+        EGL_EXTENSIONS if driver() == GlesDriver::Intel2700G => "EGL_IMG_power_management",
         EGL_EXTENSIONS if has_system_time() => "EGL_NV_nullwindow EGL_NV_system_time",
         EGL_EXTENSIONS if driver() == GlesDriver::Companion => "EGL_NV_nullwindow",
         EGL_EXTENSIONS => "",
@@ -3257,6 +3298,10 @@ pub(crate) fn egl_swap_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     });
     if !valid {
         set_egl_error(pocket_gles::EGL_BAD_SURFACE);
+        return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
+    }
+    if SURFACES.with(|s| s.borrow().context_lost(surface)) {
+        set_egl_error(EGL_CONTEXT_LOST_IMG);
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
     }
     #[cfg(feature = "experimental-gpu-timing")]
@@ -3482,6 +3527,10 @@ fn egl_copy_buffers(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
         set_egl_error(pocket_gles::EGL_BAD_SURFACE);
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
     }
+    if SURFACES.with(|s| s.borrow().context_lost(surface)) {
+        set_egl_error(EGL_CONTEXT_LOST_IMG);
+        return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
+    }
     let bitmap = ctx.arg_u32(2)?;
     let dims = SURFACES.with(|s| s.borrow().images.get(&surface).map(|i| (i.width, i.height)));
     let Some((w, h)) = dims else {
@@ -3549,6 +3598,10 @@ fn egl_no_surface(_ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError
 
 /// Resolve only known callable GLES thunks, without modifying ordinal tables.
 fn egl_get_proc_address(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    // All 102 X51v functions are direct exports. IMG adds tokens only.
+    if driver() == GlesDriver::Intel2700G {
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
     use pocket_kernel::{EGL_MODULE_HANDLE, GLES_CL_MODULE_HANDLE, GLES_CM_MODULE_HANDLE};
     let mut modules = [
         GLES_CM_MODULE_HANDLE,
@@ -4619,13 +4672,14 @@ mod tests {
         let mut kernel = fresh_kernel();
         for (profile, textures, coords, formats) in [
             (GlesDriver::Generic, 4, 4, 21),
+            (GlesDriver::Intel2700G, 2, 2, 14),
             (GlesDriver::Companion, 4, 4, 11),
             (GlesDriver::Gizmondo, 4, 4, 12),
             (GlesDriver::GoForce5500, 5, 8, 13),
         ] {
             set_driver(profile);
             for (pname, value) in [
-                (GL_MAX_TEXTURE_UNITS, 4),
+                (GL_MAX_TEXTURE_UNITS, textures.min(4)),
                 (GL_NUM_COMPRESSED_TEXTURE_FORMATS, formats),
             ] {
                 call(&mut cpu, &mut kernel, gl_get_integerv, &[pname, SCRATCH]);
@@ -8840,8 +8894,8 @@ mod tests {
         for (profile, vendor, name, version) in [
             (
                 timing::Profile::INTEL2700G,
-                "Intel",
-                "Intel 2700G",
+                "Intel(r) Corporation",
+                "Intel(r) 2700G Multimedia Accelerator",
                 "OpenGL ES-CL 1.0",
             ),
             (
@@ -8976,12 +9030,97 @@ mod tests {
     }
 
     #[test]
+    fn x51v_common_lite_contract_without_gpu_timing() {
+        let _g = guard();
+        reset_for_test(64, 64);
+        set_driver(GlesDriver::Intel2700G);
+        let mut cpu = fresh_cpu();
+        let mut kernel = fresh_kernel();
+        cpu.map_region(0x5000_0000, 0x10000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        for (key, expected) in [
+            (pocket_gles::GL_VENDOR, "Intel(r) Corporation"),
+            (
+                pocket_gles::GL_RENDERER,
+                "Intel(r) 2700G Multimedia Accelerator",
+            ),
+            (pocket_gles::GL_VERSION, "OpenGL ES-CL 1.0"),
+            (
+                pocket_gles::GL_EXTENSIONS,
+                concat!(
+                    "GL_OES_byte_coordinates GL_OES_compressed_paletted_texture ",
+                    "GL_OES_fixed_point GL_OES_read_format GL_IMG_texture_compression_pvrtc ",
+                    "GL_IMG_texture_env_enhanced_fixed_function"
+                ),
+            ),
+        ] {
+            let ptr = call(&mut cpu, &mut kernel, gl_get_string, &[key]);
+            assert_eq!(kernel.gles_strings.get(expected), Some(&ptr));
+        }
+        assert_eq!(egl_version(), (0, "1.0 build 1"));
+        for (key, expected) in [
+            (EGL_VENDOR, "Imagination Technologies"),
+            (EGL_EXTENSIONS, "EGL_IMG_power_management"),
+        ] {
+            let ptr = call(
+                &mut cpu,
+                &mut kernel,
+                egl_query_string,
+                &[DISPLAY_HANDLE, key],
+            );
+            assert_eq!(kernel.gles_strings.get(expected), Some(&ptr));
+        }
+        cpu.write_mem(SCRATCH, b"glActiveTexture\0").unwrap();
+        assert_eq!(
+            call(&mut cpu, &mut kernel, egl_get_proc_address, &[SCRATCH]),
+            0
+        );
+        for (key, values) in [
+            (0xd33, vec![2048]),
+            (0x80e8, vec![65536]),
+            (0x80e9, vec![65536]),
+            (0xd3a, vec![1024, 1024]),
+            (0xd50, vec![3]),
+            (0xd36, vec![16]),
+            (0xd38, vec![2]),
+            (0xd39, vec![2]),
+            (0xb12, vec![1, 1]),
+            (0xb22, vec![1, 1]),
+            (0x846d, vec![1, 32]),
+            (0x846e, vec![1, 32]),
+            (
+                0x86a3,
+                (0x8b90..=0x8b99)
+                    .chain([0x8c01, 0x8c03, 0x8c00, 0x8c02])
+                    .collect(),
+            ),
+        ] {
+            call(&mut cpu, &mut kernel, gl_get_integerv, &[key, SCRATCH]);
+            for (i, v) in values.into_iter().enumerate() {
+                assert_eq!(
+                    cpu.read_u32_le(SCRATCH + i as u32 * 4).unwrap(),
+                    v,
+                    "{key:#x}"
+                );
+            }
+        }
+        assert_eq!(with_ctx(|c| c.take_error()), pocket_gles::GL_NO_ERROR);
+        for key in [pocket_gles::GL_MAX_TEXTURE_LOD_BIAS_EXT, 0x8871, 0x8872] {
+            call(&mut cpu, &mut kernel, gl_get_integerv, &[key, SCRATCH]);
+            assert_eq!(with_ctx(|c| c.take_error()), pocket_gles::GL_INVALID_ENUM);
+        }
+        call(&mut cpu, &mut kernel, gl_matrix_mode, &[0x88c0]);
+        assert_eq!(with_ctx(|c| c.take_error()), pocket_gles::GL_INVALID_ENUM);
+        reset_for_session();
+    }
+
+    #[test]
     fn intel2700g_profile_queries_and_session_reset_do_not_leak() {
         let _g = guard();
         reset_for_test(64, 64);
         let mut cpu = fresh_cpu();
         let mut kernel = fresh_kernel();
-        set_intel2700g_profile(true);
+        set_driver(GlesDriver::Intel2700G);
         call(
             &mut cpu,
             &mut kernel,

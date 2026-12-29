@@ -4,5 +4,5 @@ triangles_per_second = 831_000
 pixels_per_second = 84_000_000
 
 [identity]
-name = "Intel 2700G"
-vendor = "Intel"
+name = "Intel(r) 2700G Multimedia Accelerator"
+vendor = "Intel(r) Corporation"

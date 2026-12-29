@@ -702,7 +702,18 @@ impl GameEntry {
         if self.is_windows_ce() || self.settings.import_executable_selected {
             return exe;
         }
-        renderer_variant(&exe, self.effective_pocketpc_profile(library_root)).unwrap_or(exe)
+        // CPU-only devices keep the shortcut target. Under Unicorn the
+        // selected compatibility driver chooses the same variant as its device.
+        let mut manual = self.settings.gpu_compatibility_profile;
+        if manual != gpu_profile::GpuCompatibilityProfile::Generic
+            && is_gizmondo_game(self, library_root)
+        {
+            manual = gpu_profile::GpuCompatibilityProfile::Generic;
+        }
+        self.effective_pocketpc_profile(library_root)
+            .driver(manual)
+            .and_then(|driver| renderer_variant(&exe, driver))
+            .unwrap_or(exe)
     }
 
     /// Guest directory the installer would have written this game to,
@@ -5056,19 +5067,20 @@ const EMULATED_GLES_DRIVERS: [&str; 2] = [GLES_CM_DLL, GLES_CL_DLL];
 
 /// Automatic renderer selection for a CAB launched without library settings.
 pub fn accelerated_renderer_build(shortcut_target: &Path) -> Option<PathBuf> {
-    renderer_variant(shortcut_target, gpu_profile::PocketPcProfile::UNICORN)
+    renderer_variant(
+        shortcut_target,
+        gpu_profile::GpuCompatibilityProfile::Generic,
+    )
 }
 
 /// A CAB setup DLL can replace its shortcut target with a build for the
 /// installed chip. Select that sibling without renaming any guest files.
 fn renderer_variant(
     shortcut_target: &Path,
-    profile: gpu_profile::PocketPcProfile,
+    driver: gpu_profile::GpuCompatibilityProfile,
 ) -> Option<PathBuf> {
     use gpu_profile::GpuCompatibilityProfile;
-    // A CPU-only profile keeps the shortcut target. The loader still reports
-    // unavailable imports when the game actually requires 3D.
-    let preferred = match profile.driver(GpuCompatibilityProfile::Generic)? {
+    let preferred = match driver {
         GpuCompatibilityProfile::Intel2700g => Some(GLES_CL_DLL),
         GpuCompatibilityProfile::NvidiaGoforce5500 => Some(GLES_CM_DLL),
         _ => None,
@@ -5101,7 +5113,7 @@ fn renderer_variant(
     if target.imported_gles.is_some() {
         return None;
     }
-    // A fixed driver takes precedence over a bundled DLL. Break ties by
+    // A selected driver takes precedence over a bundled DLL. Break ties by
     // filename so directory iteration order never decides which PE to run.
     let (_, chosen) = entries
         .iter()
@@ -8161,7 +8173,7 @@ mod tests {
 
     #[test]
     fn renderer_variant_respects_the_hardware_profile_and_explicit_choice() {
-        use gpu_profile::PocketPcProfile;
+        use gpu_profile::{GpuCompatibilityProfile as Driver, PocketPcProfile};
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let mut game = entry_with_install_dir(None);
@@ -8169,6 +8181,18 @@ mod tests {
         let dir = game.extracted_dir(root);
         write_cod2_install(&dir);
         for bundled in [GLES_CM_DLL, GLES_CL_DLL] {
+            game.settings.pocketpc_profile = PocketPcProfile::UNICORN;
+            for (driver, expected) in [
+                (Driver::Intel2700g, "cod2_gles.exe"),
+                (Driver::NvidiaGoforce5500, "cod2_goforce.exe"),
+            ] {
+                game.settings.gpu_compatibility_profile = driver;
+                game.settings.import_executable_selected = false;
+                assert_eq!(game.launch_path(root), dir.join(expected));
+                game.settings.import_executable_selected = true;
+                assert_eq!(game.launch_path(root), dir.join("cod2.exe"));
+            }
+            game.settings.gpu_compatibility_profile = Driver::Generic;
             for profile in PocketPcProfile::all() {
                 game.settings.pocketpc_profile = profile;
                 let expected = match profile {
