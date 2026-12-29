@@ -326,7 +326,7 @@ class MainActivity : HostKeyActivity() {
         val tabs = findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs)
         tabs.addTab(tabs.newTab().setText("Gizmondo"), gizmondoTab && !ceTab)
         tabs.addTab(tabs.newTab().setText("PocketPC/WinMobile"), !gizmondoTab && !ceTab)
-        tabs.addTab(tabs.newTab().setText("Windows CE Images"), ceTab)
+        tabs.addTab(tabs.newTab().setText("WinCE Images"), ceTab)
         tabs.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) { gizmondoTab = tab.position == 0; ceTab = tab.position == 2; showLibraryTab() }
             override fun onTabUnselected(tab: com.google.android.material.tabs.TabLayout.Tab) {}

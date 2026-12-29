@@ -656,7 +656,9 @@ stacks belong to nested calls. [Zuma reproduction](../proof/zuma/README.md)
 one stereo PCM wave source and speaker volume, with ANSI/wide aliases.
 Mixer and wave handles are distinct; HMIXER is optional. ONEBYID ignores
 `dwLineID`; TARGETTYPE validates wave capabilities. Apply volume to current
-and future guest PCM streams, leaving host volume alone. MMRESULT failures
+and future guest PCM streams, leaving host volume alone. A mono waveOut
+handle uses the low 16 bits for both output channels. Stereo handles and
+device ID 0 keep separate left and right gains. MMRESULT failures
 preserve LastError. The virtual mixer exposes PCM output only.
 
 ### HSS, decoding and voice ownership

@@ -892,7 +892,13 @@ impl AudioEngine {
             }
             true
         } else if let Some(stream) = shared.wave_streams.get_mut(&handle) {
-            stream.volume = volume;
+            // A mono handle controls one source gain before host upmixing.
+            // Device volume and stereo handles keep independent channel gains.
+            stream.volume = if stream.format.channels == 1 {
+                u32::from(volume as u16) * 0x0001_0001
+            } else {
+                volume
+            };
             true
         } else {
             false
@@ -1842,6 +1848,47 @@ mod tests {
             "stopping the final group silences output"
         );
         assert!(engine.worker.is_none());
+    }
+
+    #[test]
+    fn wave_volume_mono_handle_uses_one_gain_on_stereo_output() {
+        let engine = AudioEngine::new();
+        let tap = engine.tap();
+        tap.drain_into(&mut []);
+        engine.open_wave_stream(1, mono(22050));
+        engine.push_wave_samples(1, &[16384, -16384]);
+        assert!(engine.set_wave_volume(1, 0x0000_8000));
+        let mut output = [0.0; 4];
+        let mut shared = engine.shared.lock().unwrap();
+        shared.render_frames(&mut output, 22050, 2);
+        let gain = 0.5 * 32768.0 / 65535.0;
+        assert_eq!(output, [gain, gain, -gain, -gain]);
+    }
+
+    #[test]
+    fn wave_volume_preserves_stereo_and_device_balance() {
+        let engine = AudioEngine::new();
+        let tap = engine.tap();
+        tap.drain_into(&mut []);
+        engine.open_wave_stream(1, GuestFormat::default());
+        engine.open_wave_stream(2, mono(44100));
+        engine.queue_wave_loop(1, vec![1000, -2000], 2);
+        let mut out = [0; 2];
+        for (volume, expected) in [(0x0000_ffff, [1000, 0]), (0xffff_0000, [0, -2000])] {
+            assert!(engine.set_wave_volume(1, volume));
+            tap.drain_into(&mut out);
+            assert_eq!(out, expected);
+        }
+        assert!(engine.set_wave_volume(0, 0xffff_0000));
+        engine.push_wave_samples(2, &[3000]);
+        tap.drain_into(&mut out);
+        assert_eq!(out, [0, 3000]);
+        assert!(engine.set_wave_volume(2, 0x0000_ffff));
+        engine.queue_wave_loop(2, vec![4000], 2);
+        tap.drain_into(&mut out);
+        assert_eq!(out, [4000, 4000]);
+        assert_eq!(engine.wave_volume(0), Some(0xffff_0000));
+        assert_eq!(engine.wave_volume(1), Some(0xffff_0000));
     }
 
     #[test]

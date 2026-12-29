@@ -1687,7 +1687,7 @@ impl PocketLauncher {
                 ui,
                 &mut self.library_tab,
                 crate::deck_navigation::LibraryTab::WindowsCe,
-                format!("Windows CE Images ({})", wince.len()),
+                format!("WinCE Images ({})", wince.len()),
             );
             crate::controller_ui::selectable_value(
                 ui,
@@ -2154,7 +2154,7 @@ impl PocketLauncher {
                 ui.heading("Input");
                 ui.add_enabled_ui(!self.bindings_visual.quick_active(), |ui| {
                     for (controller, label) in [(false, "Keyboard"), (true, "Controller")] {
-                        if crate::controller_ui::page_tab(
+                        if crate::controller_ui::selectable_value(
                             ui,
                             &mut self.input_controller,
                             controller,
@@ -2174,7 +2174,7 @@ impl PocketLauncher {
                     (Screen::PocketPcOptions, "PocketPC/WinMobile"),
                     (Screen::GizmondoOptions, "Gizmondo"),
                 ] {
-                    crate::controller_ui::page_tab(ui, &mut self.screen, page, label);
+                    crate::controller_ui::selectable_value(ui, &mut self.screen, page, label);
                 }
                 if crate::controller_ui::button(ui, "Hardware profiles").clicked() {
                     self.profile_manager =

@@ -56,7 +56,7 @@ stick to navigate, **A** to open or confirm and **Y** to go back. In settings,
 up/down selects a control and left/right adjusts sliders. Press A to open a
 list, browse with up/down, then press A to accept or Y to cancel.
 
-- **L1/R1** cycle through Gizmondo, PocketPC/WinMobile, Windows CE Images and Recordings.
+- **L1/R1** cycle through Gizmondo, PocketPC/WinMobile, WinCE Images and Recordings.
 - **L2/R2** move to the previous or next enabled toolbar button.
 - **Y** returns from the toolbar to the page. **X** opens game search.
 - On a game card, **A** launches and **B** opens the game menu. Y returns

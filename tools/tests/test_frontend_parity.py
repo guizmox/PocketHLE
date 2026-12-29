@@ -31,7 +31,7 @@ class FrontendParity(unittest.TestCase):
     game = read(APP / "GameSettingsActivity.kt")
 
     def test_library_platform_tabs(self):
-        expected = ["Gizmondo", "PocketPC/WinMobile", "Windows CE Images"]
+        expected = ["Gizmondo", "PocketPC/WinMobile", "WinCE Images"]
         android = read(APP / "MainActivity.kt")
         self.assertEqual(re.findall(r'tabs\.newTab\(\)\.setText\("([^"]+)"', android), expected)
         library = self.desktop.split("fn ui_library(", 1)[1].split("if self.library_tab !=", 1)[0]

@@ -3068,7 +3068,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-android-jni"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-cab"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "cab",
  "flate2",
@@ -3099,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-cli"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -3119,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-core"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -3143,7 +3143,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-cpu"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "bitflags 2.11.1",
  "log",
@@ -3158,7 +3158,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-d3dm"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "log",
  "pocket-gles",
@@ -3167,7 +3167,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-desktop"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "directories",
@@ -3196,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-gles"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "crc32fast",
  "log",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-host-fs"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "log",
  "rustix 1.1.6",
@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-kernel"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-library"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "cab",
@@ -3288,7 +3288,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-netcf"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "image 0.24.9",
  "log",
@@ -3306,7 +3306,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-pe"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "adler2",
  "byteorder",
@@ -3319,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-profiles"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "pocket-host-fs",
  "serde",
@@ -3329,7 +3329,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-session"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -3351,7 +3351,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-snapshot"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "flate2",
  "grovedb-bincode",
@@ -3360,7 +3360,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-winceapi"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "cc",
  "cpal",

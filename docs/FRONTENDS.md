@@ -6,7 +6,7 @@ checkpoint internals, and [Build and release](BUILD.md) for installation/builds.
 Deck setup is covered in the [Steam Deck guide](STEAMDECK.md).
 Unless a heading or paragraph specifies a host platform, workflows apply to both
 Desktop and Android. The library groups games and images under **Gizmondo**,
-**PocketPC/WinMobile** and **Windows CE Images**. Desktop also lists **Recordings**.
+**PocketPC/WinMobile** and **WinCE Images**. Desktop also lists **Recordings**.
 Windows CE filesystem import, profiles and private device storage are covered in
 the [Windows CE guide](WINDOWS-CE.md).
 
