@@ -611,6 +611,7 @@ impl ComboBox {
     }
 }
 /// Seed page navigation from the active tab without moving focus on later frames.
+#[cfg(test)]
 pub fn page_tab<T: PartialEq + Copy>(
     ui: &mut Ui,
     current: &mut T,
