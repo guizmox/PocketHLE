@@ -68,6 +68,8 @@ pub const GL_COLOR_BUFFER_BIT: u32 = 0x0000_4000;
 
 // ---- pixel formats and types -------------------------------------------
 pub const GL_ALPHA: u32 = 0x1906;
+pub const GL_BGR_EXT: u32 = 0x80E0;
+pub const GL_BGRA_EXT: u32 = 0x80E1;
 pub const GL_RGB: u32 = 0x1907;
 pub const GL_RGBA: u32 = 0x1908;
 pub const GL_LUMINANCE: u32 = 0x1909;

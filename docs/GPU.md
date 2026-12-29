@@ -192,7 +192,7 @@ Host GL can also run on the CPU, for example through llvmpipe.
 Each context has separate state. Both APIs share vertex conversion, lighting,
 texture stages and rasterization. GLES 2.0 manages its own shaders and buffers.
 
-The Axim reports GLES 1.0 Common-Lite and the XDA Flame reports GLES 1.1 Common.
+The Axim reports GLES 1.0 Common-Lite and the XDA Flame reports GLES 1.0 Common.
 Other GLES 1.x configurations report Common or Common-Lite according to the calling library.
 With point or line smoothing enabled, both backends estimate pixel coverage
 on a 4×4 grid and scale alpha before the alpha test. Point sprites stay square.
@@ -660,6 +660,18 @@ not depend on strings in the executable or on timing emulation.
 The native renderer limits both counts to four on hosts without extended
 coordinate support. `GL_MAX_TEXTURE_UNITS` counts textures only.
 Only the 5500 exposes the OES buffer procedures via `eglGetProcAddress`.
+
+- **4500 / AR10 companion** accepts BGR and BGRA uploads and readback.
+  The SDK's `GL_NV_texture_compression_dxt1` name shares the EXT decoder.
+  Driver 3700 routes `eglSwapIntervalNV(display, interval)` to the standard
+  EGL call. The advertised interval range is fixed at one.
+- **5500** reports GLES-CM 1.0 and EGL 1.2, matching the combined and split
+  SC15 drivers. It advertises S3TC for DXT1/3/5. Both `EGL_NV_system_time`
+  procedures use the guest performance clock at 1 MHz. PocketHLE preserves
+  the full 64-bit counter across the 32-bit rollover.
+
+These version strings identify the drivers. PocketHLE advertises only the
+implemented subset of their extensions.
 
 For a generic GLES1 session, opt in to AR10 with
 `POCKETHLE_EXPERIMENTAL_NV_COMBINER=1` before launch. This also requires

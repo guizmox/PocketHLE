@@ -85,7 +85,7 @@ class GameSettingsActivity : HostKeyActivity() {
                 !isGizmondo
             findPreference<ListPreference>("gpu_compatibility_profile")?.apply {
                 isVisible = showGles
-                entries = arrayOf("Generic OpenGL ES (1.1, Common)", "NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)", "Intel 2700G (OpenGL ES 1.0, Common-Lite)", "Generic OpenGL ES (2.0, Common)")
+                entries = arrayOf("Generic OpenGL ES (1.1, Common)", "NVIDIA GoForce 5500 (OpenGL ES 1.0, Common)", "Intel 2700G (OpenGL ES 1.0, Common-Lite)", "Generic OpenGL ES (2.0, Common)")
                 entryValues = arrayOf("generic", "nvidia_goforce5500", "intel2700g", "adreno200")
                 value = current.gpuCompatibilityProfile
                 summaryProvider = androidx.preference.Preference.SummaryProvider<ListPreference> { "${it.entry}\nChoose the GPU targeted by this game. Generic OpenGL ES 2.0 uses the host GPU for OpenGL ES 2.0." }

@@ -1630,7 +1630,7 @@ pub(super) fn resolve_dynamic_export(ctx: &CallCtx<'_>, module: u32, name: &str)
     // does not export the corresponding symbol to WinCE.
     if module == pocket_kernel::GLES_CM_MODULE_HANDLE
         && name.ends_with("NV")
-        && crate::gles::is_combiner_proc(name)
+        && crate::gles::is_egl_only_proc(name)
         && !ctx
             .kernel
             .gles_local_ordinals

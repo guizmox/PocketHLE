@@ -22,7 +22,7 @@ impl GpuCompatibilityProfile {
     pub fn label(self) -> &'static str {
         match self {
             Self::Generic => "Generic OpenGL ES (1.1, Common)",
-            Self::NvidiaGoforce5500 => "NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)",
+            Self::NvidiaGoforce5500 => "NVIDIA GoForce 5500 (OpenGL ES 1.0, Common)",
             Self::Intel2700g => "Intel 2700G (OpenGL ES 1.0, Common-Lite)",
             Self::Adreno200 => "Generic OpenGL ES (2.0, Common)",
         }

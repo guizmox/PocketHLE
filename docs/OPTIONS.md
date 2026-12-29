@@ -344,7 +344,7 @@ executables ignore this choice. Standalone Windows CE images use their own setti
 | **Unicorn ARM CPU** (default) | Full speed. Automatic or manual [GLES driver](GPU.md#pocketpcwinmobile-graphics-compatibility-options), including GLES 2.0. Direct3D Mobile available. |
 | StrongARM SA-1110 (206 MHz), Samsung S3C2440 (400 MHz), Intel PXA255 (400 MHz) | 2D only |
 | Intel PXA270 (520 or 624 MHz) without a GPU | 2D only |
-| Intel PXA270 (520 MHz) + GoForce 5500 (O₂ XDA Flame) | GLES 1.1 Common and Direct3D Mobile |
+| Intel PXA270 (520 MHz) + GoForce 5500 (O₂ XDA Flame) | GLES 1.0 Common and Direct3D Mobile |
 | Intel PXA270 (624 MHz) + Intel 2700G (Dell Axim X50v/X51v) | GLES 1.0 Common-Lite and Direct3D Mobile |
 
 - **2D only** disables EGL, OpenGL ES, Direct3D Mobile and their options,
@@ -487,7 +487,7 @@ because they can launch different applications.
 | **Orientation** | **Portrait** or **Landscape**. Switching orientation swaps the dimensions if a matching size exists. Otherwise PocketHLE-Reborn uses 320×240 in landscape or Auto in portrait. |
 | **Resolution** | **Portrait** offers Auto (estimated 240×320 or 480×640, depending on executable metadata), 176×220, 240×320, 240×400, 320×480, 480×640 and 480×800. **Landscape** offers 320×240, 400×240, 480×320, 640×480 and 800×480. Desktop and Android use the same list. Restart the game after changing the size. |
 | **Frame rate limit** | Emulator default, 10/15/20/30/45/60/120 fps, Unlimited. Emulator default inherits the global choice; explicit Unlimited overrides it. |
-| **GPU compatibility profile** | **Generic OpenGL ES (1.1, Common)**, **NVIDIA GoForce 5500 (OpenGL ES 1.1, Common)**, **Intel 2700G (OpenGL ES 1.0, Common-Lite)**, **Generic OpenGL ES (2.0, Common)**. Emulates guest driver capabilities; does not select the host GPU. |
+| **GPU compatibility profile** | **Generic OpenGL ES (1.1, Common)**, **NVIDIA GoForce 5500 (OpenGL ES 1.0, Common)**, **Intel 2700G (OpenGL ES 1.0, Common-Lite)**, **Generic OpenGL ES (2.0, Common)**. Emulates guest driver capabilities; does not select the host GPU. |
 | **GAPI display compatibility** | **Linear scanlines** (default) or **Rotated LCD columns**. Try columns if the image wraps or appears shifted. |
 | **OpenGL ES surface format** | **Auto**, **RGB565 only**, **RGBA8888 only**. GLES 1.x configuration catalogue policy. Auto follows the chosen driver's catalogue/order and the game's EGL request; it is not a random format selection. |
 

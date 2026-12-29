@@ -220,6 +220,19 @@ impl GlesDriver {
         self == Self::Gizmondo
     }
 
+    pub fn supports_bgra(self) -> bool {
+        matches!(self, Self::Gizmondo | Self::Companion)
+    }
+
+    /// EXT_bgra changes the guest byte order, not the stored texture format.
+    pub fn pixel_format(self, format: u32) -> u32 {
+        match format {
+            GL_BGR_EXT if self.supports_bgra() => GL_RGB,
+            GL_BGRA_EXT if self.supports_bgra() => GL_RGBA,
+            _ => format,
+        }
+    }
+
     pub fn supports_ar11(self) -> bool {
         self == Self::GoForce5500
     }
@@ -1977,22 +1990,8 @@ impl Context {
         }
     }
 
-    /// NVIDIA's Gizmondo driver accepts BGR/BGRA source uploads. Keep the
-    /// standard ES format validation unchanged outside that device profile.
-    fn upload_format(&self, format: u32) -> u32 {
-        if self.driver.is_gizmondo() {
-            match format {
-                0x80E0 => GL_RGB,
-                0x80E1 => GL_RGBA,
-                _ => format,
-            }
-        } else {
-            format
-        }
-    }
-
     pub fn upload_pixel_layout(&self, format: u32, ty: u32) -> Result<usize, u32> {
-        texture::pixel_layout(self.upload_format(format), ty)
+        texture::pixel_layout(self.driver.pixel_format(format), ty)
     }
 
     fn decode_upload(
@@ -2003,7 +2002,7 @@ impl Context {
         format: u32,
         ty: u32,
     ) -> Option<Vec<u8>> {
-        let canonical = self.upload_format(format);
+        let canonical = self.driver.pixel_format(format);
         let mut rgba = texture::decode_to_rgba(data, width, height, canonical, ty)?;
         if canonical != format {
             for pixel in rgba.chunks_exact_mut(4) {
@@ -2054,7 +2053,7 @@ impl Context {
             Some(GL_INVALID_VALUE)
         } else if let Err(error) = self.upload_pixel_layout(format, ty) {
             Some(error)
-        } else if internalformat != format && !self.driver.is_gizmondo() {
+        } else if internalformat != self.driver.pixel_format(format) && !self.driver.is_gizmondo() {
             Some(GL_INVALID_OPERATION)
         } else {
             None
@@ -2129,7 +2128,7 @@ impl Context {
         if matches!(
             internal,
             GL_ALPHA | GL_LUMINANCE | GL_LUMINANCE_ALPHA | GL_RGB | GL_RGBA
-        ) && internal != self.upload_format(format)
+        ) && internal != self.driver.pixel_format(format)
         {
             self.set_error(GL_INVALID_OPERATION);
             return false;
@@ -2150,7 +2149,7 @@ impl Context {
         if !self.validate_tex_image_2d(
             target,
             level,
-            self.upload_format(format),
+            self.driver.pixel_format(format),
             width,
             height,
             0,
@@ -2175,7 +2174,7 @@ impl Context {
                 }
             }
         };
-        let canonical_format = self.upload_format(format);
+        let canonical_format = self.driver.pixel_format(format);
         let name = self.texture_units[self.active_texture as usize].bound_texture;
         let tex = self.textures.entry(name).or_default();
         tex.set_level(level as u32, width, height, rgba);
