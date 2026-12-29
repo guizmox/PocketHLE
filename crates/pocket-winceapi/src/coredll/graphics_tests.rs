@@ -4504,6 +4504,46 @@ fn true_colour_dib_accepts_fixed_palette_storage_only_for_rgb() {
 }
 
 #[test]
+fn top_level_dialog_clips_spare_margins_without_shrinking_edge_controls() {
+    // At 7x14 base units the button ends at (280, 224). The template
+    // extends one extra dialog unit beyond it on each axis.
+    for (style, expected) in [(0x8000u16, (280, 224)), (0x4000, (281, 225))] {
+        let mut cpu = scanf_cpu();
+        let mut kernel = fresh_kernel();
+        kernel.framebuffer = pocket_kernel::framebuffer::deferred::DeferredFramebuffer::new(
+            Framebuffer::new(280, 224),
+        )
+        .unwrap();
+        let words = [
+            0, style, 0, 0, 1, 0, 0, 161, 129, 0, 0, 0, 0, 0x5000, 0, 0, 120, 112, 40, 16, 42,
+            0xffff, 0x80, 0, 0,
+        ];
+        cpu.write_mem(
+            0x2000,
+            &words
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let thunk = thunk_at(0x70000100);
+        let mut ctx = CallCtx {
+            cpu: &mut cpu,
+            kernel: &mut kernel,
+            thunk: &thunk,
+        };
+        build_dialog_from_template_for(&mut ctx, 0x2000, FAKE_DIALOG_HWND, false).unwrap();
+        let controls = &ctx.kernel.controls;
+        let panel = controls.panel(FAKE_DIALOG_HWND).unwrap();
+        assert_eq!((panel.w, panel.h), expected);
+        let button = controls
+            .get(controls.children_of(FAKE_DIALOG_HWND)[0])
+            .unwrap();
+        assert_eq!((button.x, button.y, button.w, button.h), (210, 196, 70, 28));
+    }
+}
+
+#[test]
 fn handheld_system_dialog_keeps_the_device_grid_when_only_margins_overflow() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();

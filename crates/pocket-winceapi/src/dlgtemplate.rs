@@ -69,6 +69,27 @@ pub struct DialogTemplate {
     pub font_italic: bool,
 }
 
+impl DialogTemplate {
+    /// Ignore unused right and bottom margins when fitting a dialog. Keep
+    /// the declared span for owner-drawn panels with no control extent.
+    pub(crate) fn content_extent(&self) -> (i32, i32) {
+        let mut right = 0;
+        let mut bottom = 0;
+        for item in &self.items {
+            right = right.max(i32::from(item.x) + i32::from(item.cx));
+            bottom = bottom.max(i32::from(item.y) + i32::from(item.cy));
+        }
+        let span = |edge: i32, declared: i16| {
+            if edge > 0 {
+                edge.min(i32::from(declared))
+            } else {
+                i32::from(declared)
+            }
+        };
+        (span(right, self.cx), span(bottom, self.cy))
+    }
+}
+
 /// Dialog-unit to pixel conversion.
 ///
 /// `MapDialogRect` scales by the dialog's base units: a quarter of the
@@ -452,6 +473,15 @@ mod tests {
             .u16(0);
 
         b.0
+    }
+
+    #[test]
+    fn fitting_uses_all_controls_and_never_extends_the_template() {
+        let mut template = parse(&solitaire_panel()).unwrap();
+        template.items[0].x = i16::MAX;
+        assert_eq!(template.content_extent(), (47, 99));
+        template.items.clear();
+        assert_eq!(template.content_extent(), (47, 118));
     }
 
     #[test]

@@ -899,20 +899,12 @@ pub(crate) fn fitted_dialog_units(
     let caption_height =
         i32::from(tmpl.style & 0x00c0_0000 == 0x00c0_0000) * DialogPanel::CAPTION_H;
     let border = 2 * i32::from(tmpl.style & WS_BORDER != 0);
-    // Pocket PC shell dialogs can be resized during WM_INITDIALOG. Spare
-    // template margins outside the work area must not shrink every child.
-    if ctx.kernel.standalone_pocket_pc()
-        && tmpl.items.iter().all(|item| {
-            let (x, y, w, h) =
-                units.to_px(item.x.into(), item.y.into(), item.cx.into(), item.cy.into());
-            x + w <= width as i32 && y + h <= height as i32 - reserved_top
-        })
-    {
-        return (font, units);
-    }
+    // A trailing template margin may extend beyond the work area. Fit the
+    // grid to the controls first and clip only the outer window below.
+    let (cx, cy) = tmpl.content_extent();
     let fitted = units.fit(
-        tmpl.cx.into(),
-        tmpl.cy.into(),
+        cx,
+        cy,
         width as i32 - border,
         height as i32 - border - caption_height - reserved_top,
     );
@@ -979,15 +971,14 @@ pub(super) fn build_dialog_from_template_for(
     // if an app never does that.
     let (screen_w, screen_h) = screen_dims(ctx);
     let top = dialog_work_area_top(ctx.kernel, owner_hwnd).unwrap_or(0);
-    let (win_w, win_h) =
-        if ctx.kernel.standalone_pocket_pc() && (modal || tmpl.style & 0x4000_0000 == 0) {
-            (
-                win_w.min(screen_w as i32),
-                win_h.min((screen_h as i32 - top).max(0)),
-            )
-        } else {
-            (win_w, win_h)
-        };
+    let (win_w, win_h) = if modal || tmpl.style & 0x4000_0000 == 0 {
+        (
+            win_w.min(screen_w as i32),
+            win_h.min((screen_h as i32 - top).max(0)),
+        )
+    } else {
+        (win_w, win_h)
+    };
     let (x, y) = if !modal && ctx.kernel.window_aux.classic.enabled && tmpl.style & 0x4000_0000 != 0
     {
         (px, py)
