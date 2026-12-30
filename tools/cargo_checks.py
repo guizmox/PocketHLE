@@ -33,7 +33,9 @@ def checked_count(log, minimum, binaries=1, cases=()):
             if match := re.match(r"^test result: ok\. (\d+) passed; 0 failed;", line):
                 counts.append(int(match[1]))
             elif missing and (match := re.match(r"^test (\S+) \.\.\. ok$", line)):
-                missing.discard(match[1].split("::")[-1])
+                # Mesa uses full paths for --exact. Other suites specify leaf names.
+                name = match[1]
+                missing.discard(name if name in missing else name.rsplit("::", 1)[-1])
     if missing:
         raise ValueError(f"Missing successful tests: {', '.join(sorted(missing))}")
     if len(counts) != binaries or min(counts) < minimum:

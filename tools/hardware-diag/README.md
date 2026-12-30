@@ -146,9 +146,15 @@ from the repository root to reproduce CI on Ubuntu:
   links the hook, optimization and translation block tests with assertions enabled.
 - With Mesa EGL and llvmpipe installed, run
   `EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe python3 tools/hardware-diag/run.py --only mesa`.
-  Seven named tests cover display program linking, renderer identity, RGB565
+  The first group (`mesa.log`) runs seven `pocket-gles` tests covering display
+  program linking, renderer identity, RGB565
   blending and precision, packed colours with odd row widths, and recreation
-  of shared consumers with deferred readback. The runner checks each test name.
+  of shared consumers with deferred readback. The second group
+  (`mesa-winceapi.log`) runs the Intel 2700G EGL multisample round trip
+  in `pocket-winceapi` on the GPU path. Both groups must pass. Check
+  `results.json` for the two counts (7 and 1). A missing or renamed case
+  fails the run even if Cargo exits successfully. The software round trip
+  stays in the default workspace tests.
   On physical devices also exercise suspend/resume, rotation, context loss,
   audio, input and snapshot restore. Record the device, driver and game build.
 

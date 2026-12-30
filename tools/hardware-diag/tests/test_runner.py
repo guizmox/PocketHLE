@@ -15,6 +15,8 @@ RUN = runpy.run_path(str(Path(__file__).resolve().parents[1] / "run.py"))
 
 
 class RunnerTests(unittest.TestCase):
+    INTEL_GPU = "gles::multisample_tests::intel_multisample_egl_roundtrip_gpu"
+
     def invoke(self, options, outcomes):
         calls = []
         outcomes = iter(outcomes)
@@ -24,7 +26,8 @@ class RunnerTests(unittest.TestCase):
             count, code = next(outcomes)
             if isinstance(count, list):
                 for case in count:
-                    stdout.write(f"test module::{case} ... ")
+                    full_name = case if "::" in case else f"module::{case}"
+                    stdout.write(f"test {full_name} ... ")
                     kwargs["stderr"].write("ALSA lib: cannot find card 0\n")
                     stdout.write("ok\n")
                 count = len(count)
@@ -106,19 +109,34 @@ class RunnerTests(unittest.TestCase):
         code, calls, _ = self.invoke(["--only", "smoke"], [(None, 0), (None, 1)])
         self.assertEqual((code, len(calls)), (1, 2))
 
-    def test_mesa_requires_all_cases_and_success(self):
-        total = len(RUN["MESA_TESTS"])
-        cases = RUN["MESA_TESTS"]
-        self.assertEqual(len(set(cases)), total)
-        wrong = cases[:-1] + ["gpu::tests::unrelated"]
-        for output, status in [(None, 0), (cases[:-1], 0), (wrong, 0), (cases, 1), (cases, 0)]:
-            with self.subTest(output=output, status=status):
-                code, calls, _ = self.invoke(["--only", "mesa"], [(output, status)])
-                self.assertEqual(code == 0, output == cases and status == 0)
-                for case in cases:
-                    self.assertIn(case, calls[0])
-                self.assertIn("--exact", calls[0])
-                self.assertIn("--ignored", calls[0])
+    def test_mesa_checks_both_packages_independently(self):
+        gles = RUN["MESA_TESTS"]
+        intel = [self.INTEL_GPU]
+        self.assertEqual(len(set(gles)), 7)
+        code, calls, suites = self.invoke(["--only", "mesa"], [(gles, 0), (intel, 0)])
+        self.assertEqual(code, 0)
+        self.assertEqual([row["suite"] for row in suites], ["mesa", "mesa-winceapi"])
+        self.assertEqual([row["passed"] for row in suites], [7, 1])
+        self.assertNotEqual(suites[0]["log"], suites[1]["log"])
+        self.assertEqual(len(calls), 2)
+        for command, package, cases in zip(calls, ["pocket-gles", "pocket-winceapi"], [gles, intel]):
+            self.assertEqual(command[command.index("-p") + 1], package)
+            for flag in ("--locked", "--release", "--lib", "--exact", "--ignored", "--test-threads=1"):
+                self.assertIn(flag, command)
+            self.assertEqual(command[-len(cases):], cases)
+
+    def test_mesa_rejects_missing_or_unsuccessful_cases_in_either_package(self):
+        gles = RUN["MESA_TESTS"]
+        intel = [self.INTEL_GPU]
+        for index, cases in enumerate((gles, intel)):
+            prefix = [(gles, 0)] if index else []
+            wrong = cases[:-1] + ["wrong_module::" + cases[-1].split("::")[-1]]
+            for output, status in [(None, 0), (cases[:-1], 0), (wrong, 0), (cases, 1), (len(cases), 0)]:
+                with self.subTest(index=index, output=output, status=status):
+                    code, calls, suites = self.invoke(["--only", "mesa"], prefix + [(output, status)])
+                    self.assertEqual(code, 1)
+                    self.assertEqual(len(calls), index + 1)
+                    self.assertNotEqual(suites[-1]["exit_code"], 0)
 
 
 if __name__ == "__main__":

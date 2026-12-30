@@ -23,6 +23,16 @@ MESA_TESTS = [
 ]
 
 
+# Keep the original Mesa log name for existing CI consumers.
+MESA_SUITES = {
+    "mesa": ("pocket-gles", MESA_TESTS),
+    "mesa-winceapi": (
+        "pocket-winceapi",
+        ["gles::multisample_tests::intel_multisample_egl_roundtrip_gpu"],
+    ),
+}
+
+
 # These integration binaries otherwise compile to zero tests in the default workspace.
 NATIVE_BINARIES = {"conversions": 2, "scalar_f32": 6, "scalar_f64": 5, "small_copy": 4}
 
@@ -115,17 +125,18 @@ def commands_for(args):
             ], len(cases)
         return
     if args.only == "mesa":
-        yield "mesa", cargo + [
-            "--release",
-            "-p",
-            "pocket-gles",
-            "--lib",
-            "--",
-            "--ignored",
-            "--exact",
-            *serial,
-            *MESA_TESTS,
-        ], len(MESA_TESTS)
+        for name, (package, cases) in MESA_SUITES.items():
+            yield name, cargo + [
+                "--release",
+                "-p",
+                package,
+                "--lib",
+                "--",
+                "--ignored",
+                "--exact",
+                *serial,
+                *cases,
+            ], len(cases)
         return
     if args.guest:
         yield "build-hardware-diag", [
@@ -228,7 +239,7 @@ def main():
                 elif args.only == "frontends":
                     required = FRONTEND_CASES[name]
                 elif args.only == "mesa":
-                    required = [case.rsplit("::", 1)[-1] for case in MESA_TESTS]
+                    required = MESA_SUITES[name][1]
                 passed = checked_count(log, minimum, cases=required)
             except (OSError, ValueError) as exc:
                 code, error = 1, str(exc)

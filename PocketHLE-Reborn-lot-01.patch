@@ -1,0 +1,168 @@
+diff --git a/tools/cargo_checks.py b/tools/cargo_checks.py
+index 57ca61c2..6f6b0b85 100644
+--- a/tools/cargo_checks.py
++++ b/tools/cargo_checks.py
+@@ -33,7 +33,9 @@ def checked_count(log, minimum, binaries=1, cases=()):
+             if match := re.match(r"^test result: ok\. (\d+) passed; 0 failed;", line):
+                 counts.append(int(match[1]))
+             elif missing and (match := re.match(r"^test (\S+) \.\.\. ok$", line)):
+-                missing.discard(match[1].split("::")[-1])
++                # Mesa uses full paths for --exact. Other suites specify leaf names.
++                name = match[1]
++                missing.discard(name if name in missing else name.rsplit("::", 1)[-1])
+     if missing:
+         raise ValueError(f"Missing successful tests: {', '.join(sorted(missing))}")
+     if len(counts) != binaries or min(counts) < minimum:
+diff --git a/tools/hardware-diag/README.md b/tools/hardware-diag/README.md
+index 3e6c9d8a..8ed9090f 100644
+--- a/tools/hardware-diag/README.md
++++ b/tools/hardware-diag/README.md
+@@ -146,9 +146,15 @@ from the repository root to reproduce CI on Ubuntu:
+   links the hook, optimization and translation block tests with assertions enabled.
+ - With Mesa EGL and llvmpipe installed, run
+   `EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe python3 tools/hardware-diag/run.py --only mesa`.
+-  Seven named tests cover display program linking, renderer identity, RGB565
++  The first group (`mesa.log`) runs seven `pocket-gles` tests covering display
++  program linking, renderer identity, RGB565
+   blending and precision, packed colours with odd row widths, and recreation
+-  of shared consumers with deferred readback. The runner checks each test name.
++  of shared consumers with deferred readback. The second group
++  (`mesa-winceapi.log`) runs the Intel 2700G EGL multisample round trip
++  in `pocket-winceapi` on the GPU path. Both groups must pass. Check
++  `results.json` for the two counts (7 and 1). A missing or renamed case
++  fails the run even if Cargo exits successfully. The software round trip
++  stays in the default workspace tests.
+   On physical devices also exercise suspend/resume, rotation, context loss,
+   audio, input and snapshot restore. Record the device, driver and game build.
+ 
+diff --git a/tools/hardware-diag/run.py b/tools/hardware-diag/run.py
+index c40b4240..e82e5c65 100644
+--- a/tools/hardware-diag/run.py
++++ b/tools/hardware-diag/run.py
+@@ -23,6 +23,16 @@ MESA_TESTS = [
+ ]
+ 
+ 
++# Keep the original Mesa log name for existing CI consumers.
++MESA_SUITES = {
++    "mesa": ("pocket-gles", MESA_TESTS),
++    "mesa-winceapi": (
++        "pocket-winceapi",
++        ["gles::multisample_tests::intel_multisample_egl_roundtrip_gpu"],
++    ),
++}
++
++
+ # These integration binaries otherwise compile to zero tests in the default workspace.
+ NATIVE_BINARIES = {"conversions": 2, "scalar_f32": 6, "scalar_f64": 5, "small_copy": 4}
+ 
+@@ -115,17 +125,18 @@ def commands_for(args):
+             ], len(cases)
+         return
+     if args.only == "mesa":
+-        yield "mesa", cargo + [
+-            "--release",
+-            "-p",
+-            "pocket-gles",
+-            "--lib",
+-            "--",
+-            "--ignored",
+-            "--exact",
+-            *serial,
+-            *MESA_TESTS,
+-        ], len(MESA_TESTS)
++        for name, (package, cases) in MESA_SUITES.items():
++            yield name, cargo + [
++                "--release",
++                "-p",
++                package,
++                "--lib",
++                "--",
++                "--ignored",
++                "--exact",
++                *serial,
++                *cases,
++            ], len(cases)
+         return
+     if args.guest:
+         yield "build-hardware-diag", [
+@@ -228,7 +239,7 @@ def main():
+                 elif args.only == "frontends":
+                     required = FRONTEND_CASES[name]
+                 elif args.only == "mesa":
+-                    required = [case.rsplit("::", 1)[-1] for case in MESA_TESTS]
++                    required = MESA_SUITES[name][1]
+                 passed = checked_count(log, minimum, cases=required)
+             except (OSError, ValueError) as exc:
+                 code, error = 1, str(exc)
+diff --git a/tools/hardware-diag/tests/test_runner.py b/tools/hardware-diag/tests/test_runner.py
+index 695b45c9..02dc8ec1 100644
+--- a/tools/hardware-diag/tests/test_runner.py
++++ b/tools/hardware-diag/tests/test_runner.py
+@@ -15,6 +15,8 @@ RUN = runpy.run_path(str(Path(__file__).resolve().parents[1] / "run.py"))
+ 
+ 
+ class RunnerTests(unittest.TestCase):
++    INTEL_GPU = "gles::multisample_tests::intel_multisample_egl_roundtrip_gpu"
++
+     def invoke(self, options, outcomes):
+         calls = []
+         outcomes = iter(outcomes)
+@@ -24,7 +26,8 @@ class RunnerTests(unittest.TestCase):
+             count, code = next(outcomes)
+             if isinstance(count, list):
+                 for case in count:
+-                    stdout.write(f"test module::{case} ... ")
++                    full_name = case if "::" in case else f"module::{case}"
++                    stdout.write(f"test {full_name} ... ")
+                     kwargs["stderr"].write("ALSA lib: cannot find card 0\n")
+                     stdout.write("ok\n")
+                 count = len(count)
+@@ -106,19 +109,34 @@ class RunnerTests(unittest.TestCase):
+         code, calls, _ = self.invoke(["--only", "smoke"], [(None, 0), (None, 1)])
+         self.assertEqual((code, len(calls)), (1, 2))
+ 
+-    def test_mesa_requires_all_cases_and_success(self):
+-        total = len(RUN["MESA_TESTS"])
+-        cases = RUN["MESA_TESTS"]
+-        self.assertEqual(len(set(cases)), total)
+-        wrong = cases[:-1] + ["gpu::tests::unrelated"]
+-        for output, status in [(None, 0), (cases[:-1], 0), (wrong, 0), (cases, 1), (cases, 0)]:
+-            with self.subTest(output=output, status=status):
+-                code, calls, _ = self.invoke(["--only", "mesa"], [(output, status)])
+-                self.assertEqual(code == 0, output == cases and status == 0)
+-                for case in cases:
+-                    self.assertIn(case, calls[0])
+-                self.assertIn("--exact", calls[0])
+-                self.assertIn("--ignored", calls[0])
++    def test_mesa_checks_both_packages_independently(self):
++        gles = RUN["MESA_TESTS"]
++        intel = [self.INTEL_GPU]
++        self.assertEqual(len(set(gles)), 7)
++        code, calls, suites = self.invoke(["--only", "mesa"], [(gles, 0), (intel, 0)])
++        self.assertEqual(code, 0)
++        self.assertEqual([row["suite"] for row in suites], ["mesa", "mesa-winceapi"])
++        self.assertEqual([row["passed"] for row in suites], [7, 1])
++        self.assertNotEqual(suites[0]["log"], suites[1]["log"])
++        self.assertEqual(len(calls), 2)
++        for command, package, cases in zip(calls, ["pocket-gles", "pocket-winceapi"], [gles, intel]):
++            self.assertEqual(command[command.index("-p") + 1], package)
++            for flag in ("--locked", "--release", "--lib", "--exact", "--ignored", "--test-threads=1"):
++                self.assertIn(flag, command)
++            self.assertEqual(command[-len(cases):], cases)
++
++    def test_mesa_rejects_missing_or_unsuccessful_cases_in_either_package(self):
++        gles = RUN["MESA_TESTS"]
++        intel = [self.INTEL_GPU]
++        for index, cases in enumerate((gles, intel)):
++            prefix = [(gles, 0)] if index else []
++            wrong = cases[:-1] + ["wrong_module::" + cases[-1].split("::")[-1]]
++            for output, status in [(None, 0), (cases[:-1], 0), (wrong, 0), (cases, 1), (len(cases), 0)]:
++                with self.subTest(index=index, output=output, status=status):
++                    code, calls, suites = self.invoke(["--only", "mesa"], prefix + [(output, status)])
++                    self.assertEqual(code, 1)
++                    self.assertEqual(len(calls), index + 1)
++                    self.assertNotEqual(suites[-1]["exit_code"], 0)
+ 
+ 
+ if __name__ == "__main__":
