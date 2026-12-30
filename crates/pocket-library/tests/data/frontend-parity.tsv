@@ -1,0 +1,13 @@
+tab	Gizmondo	Gizmondo
+tab	PocketPc	PocketPC/WinMobile
+tab	WindowsCe	WinCE Images
+desktop_tab	Recordings	Recordings
+platform	pocketpc_options	PocketPC/WinMobile
+platform	gizmondo_options	Gizmondo
+info	identity	IDENTITY
+info	executable	EXECUTABLE
+info	dependencies	DEPENDENCIES
+info	graphics	DISPLAY & GRAPHICS
+info	hardware	HARDWARE
+info	game_data	GAME DATA
+info	languages	LANGUAGES

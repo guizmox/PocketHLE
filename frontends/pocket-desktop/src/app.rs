@@ -4,6 +4,7 @@ mod application_files;
 mod async_reply;
 mod cards;
 mod components;
+mod frontend_choices;
 mod import_prompts;
 mod launch;
 mod pointer;
@@ -1671,30 +1672,15 @@ impl PocketLauncher {
         }
         let previous_tab = self.library_tab;
         ui.horizontal(|ui| {
-            crate::controller_ui::selectable_value(
-                ui,
-                &mut self.library_tab,
-                crate::deck_navigation::LibraryTab::Gizmondo,
-                format!("Gizmondo ({})", gizmondo.len()),
-            );
-            crate::controller_ui::selectable_value(
-                ui,
-                &mut self.library_tab,
-                crate::deck_navigation::LibraryTab::PocketPc,
-                format!("PocketPC/WinMobile ({})", pocketpc.len()),
-            );
-            crate::controller_ui::selectable_value(
-                ui,
-                &mut self.library_tab,
-                crate::deck_navigation::LibraryTab::WindowsCe,
-                format!("WinCE Images ({})", wince.len()),
-            );
-            crate::controller_ui::selectable_value(
-                ui,
-                &mut self.library_tab,
-                crate::deck_navigation::LibraryTab::Recordings,
-                "Recordings",
-            );
+            for (tab, label, count) in
+                frontend_choices::library_tabs(gizmondo.len(), pocketpc.len(), wince.len())
+            {
+                let text = match count {
+                    Some(n) => format!("{label} ({n})"),
+                    None => label.to_owned(),
+                };
+                crate::controller_ui::selectable_value(ui, &mut self.library_tab, tab, text);
+            }
         });
         if self.library_tab != previous_tab {
             self.game_menu = None;
@@ -1944,18 +1930,8 @@ impl PocketLauncher {
                     }
                 });
                 ui.add_space(12.0);
-                detail_section(ui, "IDENTITY", &analysis.identity);
-                detail_section(ui, "EXECUTABLE", &analysis.executable);
-                detail_section(ui, "DEPENDENCIES", &analysis.dependencies);
-                detail_section(ui, "DISPLAY & GRAPHICS", &analysis.graphics);
-                if !analysis.hardware.is_empty() {
-                    detail_section(ui, "HARDWARE", &analysis.hardware);
-                }
-                if !analysis.game_data.is_empty() {
-                    detail_section(ui, "GAME DATA", &analysis.game_data);
-                }
-                if !analysis.languages.is_empty() {
-                    detail_section(ui, "LANGUAGES", &analysis.languages);
+                for (title, rows) in frontend_choices::information(&analysis) {
+                    detail_section(ui, title, rows);
                 }
                 if !analysis.evidence.is_empty() {
                     egui::CollapsingHeader::new("Technical details / detection evidence").show(
@@ -2170,10 +2146,7 @@ impl PocketLauncher {
         } else if self.screen.is_platform() {
             ui.horizontal_wrapped(|ui| {
                 ui.heading("Platforms");
-                for (page, label) in [
-                    (Screen::PocketPcOptions, "PocketPC/WinMobile"),
-                    (Screen::GizmondoOptions, "Gizmondo"),
-                ] {
+                for (page, label) in frontend_choices::PLATFORMS {
                     crate::controller_ui::selectable_value(ui, &mut self.screen, page, label);
                 }
                 if crate::controller_ui::button(ui, "Hardware profiles").clicked() {

@@ -324,11 +324,17 @@ class MainActivity : HostKeyActivity() {
         gizmondoTab = savedInstanceState?.getBoolean("gizmondo_tab", true) ?: true
         ceTab = savedInstanceState?.getBoolean("ce_tab", false) ?: false
         val tabs = findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs)
-        tabs.addTab(tabs.newTab().setText("Gizmondo"), gizmondoTab && !ceTab)
-        tabs.addTab(tabs.newTab().setText("PocketPC/WinMobile"), !gizmondoTab && !ceTab)
-        tabs.addTab(tabs.newTab().setText("WinCE Images"), ceTab)
+        val selectedTab = LibraryTab.selected(gizmondoTab, ceTab)
+        for (page in LibraryTab.entries) {
+            tabs.addTab(tabs.newTab().setText(page.label), page == selectedTab)
+        }
         tabs.addOnTabSelectedListener(object : com.google.android.material.tabs.TabLayout.OnTabSelectedListener {
-            override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) { gizmondoTab = tab.position == 0; ceTab = tab.position == 2; showLibraryTab() }
+            override fun onTabSelected(tab: com.google.android.material.tabs.TabLayout.Tab) {
+                val page = LibraryTab.entries[tab.position]
+                gizmondoTab = page == LibraryTab.Gizmondo
+                ceTab = page == LibraryTab.WindowsCe
+                showLibraryTab()
+            }
             override fun onTabUnselected(tab: com.google.android.material.tabs.TabLayout.Tab) {}
             override fun onTabReselected(tab: com.google.android.material.tabs.TabLayout.Tab) {}
         })
@@ -1298,7 +1304,8 @@ class MainActivity : HostKeyActivity() {
                 searchItem?.collapseActionView()
                 ceTab = entries.firstOrNull()?.isWindowsCe ?: false
                 gizmondoTab = entries.firstOrNull()?.isGizmondo ?: true
-                findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs).getTabAt(if (ceTab) 2 else if (gizmondoTab) 0 else 1)?.select()
+                findViewById<com.google.android.material.tabs.TabLayout>(R.id.platform_tabs)
+                    .getTabAt(LibraryTab.selected(gizmondoTab, ceTab).ordinal)?.select()
                 val message = when {
                     entries.any { it.isGizmondoShell } -> "Gizmondo GTShell profile imported."
                     !updated -> "Imported ${entries.size} applications."

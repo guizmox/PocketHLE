@@ -28,12 +28,7 @@ object GameInformation {
         text(metadata.optString("platform"))
         metadata.optString("title_id").takeIf { !metadata.isNull("title_id") && it.isNotBlank() }
             ?.let { text("Title ID: $it") }
-        for ((key, heading) in listOf(
-            "identity" to "IDENTITY", "executable" to "EXECUTABLE",
-            "dependencies" to "DEPENDENCIES",
-            "graphics" to "DISPLAY & GRAPHICS", "hardware" to "HARDWARE",
-            "game_data" to "GAME DATA", "languages" to "LANGUAGES"
-        )) {
+        for ((key, heading) in informationSections) {
             val rows = metadata.optJSONArray(key) ?: continue
             if (rows.length() == 0) continue
             text(heading, true)

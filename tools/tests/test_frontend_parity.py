@@ -1,4 +1,22 @@
-"""Cross-check shared option lists without an Android SDK or a display."""
+"""Cross-check shared option lists without an Android SDK or a display.
+
+Tabs, platforms and information use frontend-parity.tsv. The other eight
+checks still have explicit source dependencies (paths relative to each app).
+
+* Automatic label: pocket-library/src/lib.rs, values/strings.xml.
+* Import: ImportReview in that lib.rs, app/import_review.rs, MainActivity.kt.
+* Menu: app.rs, GameAdapter.kt, values/strings.xml (Android adds Shaders).
+* Frame limits: frame_rate.rs, desktop settings, SettingsActivity.kt and
+  GameSettingsActivity.kt.
+* Emulator: desktop settings and SettingsActivity.kt.
+* Processor: desktop settings, app/import_prompts.rs, JNI lib.rs,
+  MainActivity.kt, GameSettingsActivity.kt and xml/preferences_game.xml.
+* Device/graphics: desktop settings, gpu_profile.rs, JNI lib.rs and
+  GameSettingsActivity.kt.
+* Controls: desktop settings and GameSettingsActivity.kt.
+
+Desktop settings currently span app.rs and app/settings_view.rs.
+"""
 import re
 import unittest
 import xml.etree.ElementTree as ET
@@ -25,27 +43,60 @@ def rust_labels(file, impl):
     return [labels[key] for key in re.findall(r"Self::(\w+)", choices)]
 
 
+DESKTOP = ROOT / "frontends/pocket-desktop/src"
+
+
+def reference(*groups):
+    rows = read(LIB.parent / "tests/data/frontend-parity.tsv").splitlines()
+    return [(key, label) for group, key, label in (row.split("\t") for row in rows)
+            if group in groups]
+
+
 class FrontendParity(unittest.TestCase):
-    desktop = "\n".join(read(ROOT / "frontends/pocket-desktop/src" / part)
-                        for part in ("app.rs", "app/settings_view.rs"))
+    desktop = "\n".join(read(DESKTOP / part) for part in ("app.rs", "app/settings_view.rs"))
     game = read(APP / "GameSettingsActivity.kt")
 
+    # Look for consumers across the launcher, regardless of the owning method.
+    launcher = "\n".join(read(path) for path in
+                         [DESKTOP / "app.rs", *sorted((DESKTOP / "app").rglob("*.rs"))])
+    rust = read(DESKTOP / "app/frontend_choices.rs").partition("#[cfg(test)]")[0]
+    kotlin = read(APP / "FrontendChoices.kt")
+
     def test_library_platform_tabs(self):
-        expected = ["Gizmondo", "PocketPC/WinMobile", "WinCE Images"]
-        android = read(APP / "MainActivity.kt")
-        self.assertEqual(re.findall(r'tabs\.newTab\(\)\.setText\("([^"]+)"', android), expected)
-        library = self.desktop.split("fn ui_library(", 1)[1].split("if self.library_tab !=", 1)[0]
-        self.assertEqual(re.findall(r'format!\("([^"]+) \(\{\}\)"', library), expected)
+        android = re.findall(r'^\s*(\w+)\("([^"]+)"\)', self.kotlin, re.MULTILINE)
+        self.assertEqual(android, reference("tab"))
+        tabs = re.findall(r'LibraryTab::(\w+),\s*"([^"]+)"', self.rust)
+        self.assertEqual(tabs, reference("tab", "desktop_tab"))
+        activity = read(APP / "MainActivity.kt")
+        self.assertRegex(activity, r"in\s+LibraryTab\.entries\s*\)")
+        self.assertIn("tabs.newTab().setText(page.label)", activity)
+        self.assertIn("LibraryTab.entries[tab.position]", activity)
+        self.assertRegex(
+            self.launcher,
+            r"in\s+frontend_choices::library_tabs\(\s*gizmondo\.len\(\),\s*"
+            r"pocketpc\.len\(\),\s*wince\.len\(\),?\s*\)\s*\{",
+        )
+        self.assertRegex(self.launcher, r"selectable_value\(\s*ui,\s*&mut self\.library_tab,")
 
     def test_platform_settings(self):
         root = ET.parse(ANDROID / "res/xml/preferences_global.xml").getroot()
-        title = "{http://schemas.android.com/apk/res/android}title"
-        platforms = next(node for node in root if node.get(title) == "Platforms")
-        labels = [node.get(title) for node in platforms.findall("PreferenceScreen")]
-        self.assertEqual(labels, ["PocketPC/WinMobile", "Gizmondo"])
-        self.assertTrue(set(labels).isdisjoint(node.get(title) for node in root))
-        tabs = self.desktop.split('ui.heading("Platforms")', 1)[1].split("] {", 1)[0]
-        self.assertEqual(labels, strings(tabs))
+        ns = "{http://schemas.android.com/apk/res/android}"
+        platforms = next(node for node in root if node.get(ns + "key") == "platforms")
+        self.assertEqual(platforms.get(ns + "title"), "Platforms")
+        android = [(node.get(ns + "key"), node.get(ns + "title"))
+                   for node in platforms.findall("PreferenceScreen")]
+        self.assertEqual(android, reference("platform"))
+        self.assertTrue({label for _, label in android}.isdisjoint(node.get(ns + "title") for node in root))
+        settings = read(APP / "SettingsActivity.kt")
+        self.assertIn("R.xml.preferences_global", settings)
+        for key, _ in android:
+            self.assertIn(f'PreferenceScreen>("{key}")', settings)
+        screens = {"PocketPcOptions": "pocketpc_options", "GizmondoOptions": "gizmondo_options"}
+        pages = re.findall(r'Screen::(\w+),\s*"([^"]+)"', self.rust)
+        self.assertEqual([(screens[page], label) for page, label in pages], android)
+        self.assertIn('ui.heading("Platforms")', self.launcher)
+        self.assertRegex(self.launcher, r"in\s+frontend_choices::PLATFORMS\s*\{")
+        self.assertIn("selectable_value(ui, &mut self.screen, page, label)", self.launcher)
 
     def test_automatic_screen_label(self):
         resources = ET.parse(ANDROID / "res/values/strings.xml")
@@ -153,10 +204,17 @@ class FrontendParity(unittest.TestCase):
 
     def test_information(self):
         info = read(APP / "GameInformation.kt")
-        desktop = re.findall(r'detail_section\(ui, "(.*?)", &analysis\.(\w+)\)', self.desktop)
-        self.assertEqual(len(desktop), 7)
-        self.assertEqual([(k, v) for v, k in desktop], re.findall(r'"(\w+)" to "([A-Z &]+)"', info))
-        for source in (info, self.desktop):
+        expected = reference("info")
+        self.assertEqual(len(expected), 7)
+        sections = re.findall(r'\("([^"]+)",\s*&data\.(\w+)\)', self.rust)
+        self.assertEqual([(key, title) for title, key in sections], expected)
+        self.assertEqual(re.findall(r'"(\w+)"\s+to\s+"([^"]+)"', self.kotlin), expected)
+        self.assertRegex(info, r"in\s+informationSections\s*\)")
+        self.assertIn("metadata.optJSONArray(key)", info)
+        self.assertIn("text(heading, true)", info)
+        self.assertRegex(self.launcher, r"in\s+frontend_choices::information\([^)]+\)\s*\{")
+        self.assertIn("detail_section(ui, title, rows)", self.launcher)
+        for source in (info, self.launcher):
             self.assertIn("Technical details / detection evidence", source)
 
     def test_controls(self):

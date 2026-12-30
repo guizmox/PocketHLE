@@ -78,6 +78,19 @@ run_gradle_ci() (
 
 if [[ "${GITHUB_ACTIONS:-false}" == true ]]; then
     run_gradle_ci
+    # A successful Gradle task alone does not guarantee JUnit discovered these tests.
+    results="$android_root/frontends/pocket-android/app/build/test-results/testDebugUnitTest"
+    python3 - "$results/TEST-com.pockethle.app.FrontendChoicesTest.xml" <<'PYTHON'
+import sys
+import xml.etree.ElementTree as ET
+
+cases = ET.parse(sys.argv[1]).findall("testcase")
+passed = {case.get("name") for case in cases if not case.findall("skipped")
+          and case.find("failure") is None and case.find("error") is None}
+required = {"renderedChoicesMatchReference", "ceImageTakesPrecedenceWhenRestoringTabs"}
+if required - passed:
+    sys.exit(f"Missing or unsuccessful Android parity tests: {sorted(required - passed)}")
+PYTHON
 else
     "${gradle_command[@]}"
 fi
