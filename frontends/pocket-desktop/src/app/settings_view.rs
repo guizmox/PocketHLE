@@ -1,4 +1,4 @@
-//! Settings widgets receive only the state they can edit.
+//! Launcher settings screens and the widgets shared with per-game settings.
 use super::*;
 pub(super) fn ui_graphics_settings(ui: &mut egui::Ui, draft: &mut LauncherConfig) {
     ui.add_space(10.0);
@@ -478,4 +478,231 @@ pub(super) fn game_controls_grid(
                     }
                 }
             });
+}
+
+impl PocketLauncher {
+    fn ui_misc_settings(&mut self, ui: &mut egui::Ui, draft: &mut LauncherConfig) {
+        let library_root = self.library.root().display().to_string();
+        ui.add_space(10.0);
+        ui.separator();
+        ui.heading("Misc");
+        egui::Grid::new("emulator_misc").num_columns(2).spacing(Vec2::new(12.0, 8.0)).show(ui, |ui| {
+                ui.label("Show FPS on game screen").on_hover_text("Shows a small counter of rendered frames on the game screen. Applies on the next launch.");
+                crate::controller_ui::checkbox(ui, &mut draft.show_fps, "");
+                ui.end_row();
+                ui.label("Show IPS on game screen")
+                    .on_hover_text("Shows changed images per second at the top right. Applies on next launch. Uses CPU pixel readback for OpenGL ES.");
+                crate::controller_ui::checkbox(ui, &mut draft.show_ips, "");
+                ui.end_row();
+                ui.label("Show CPU/GPU/RAM usage")
+                    .on_hover_text("Shows PocketHLE-Reborn CPU and resident RAM usage plus system GPU load at the top left. GPU shows N/A when unavailable. Applies on next launch.");
+                crate::controller_ui::checkbox(ui, &mut draft.show_cpu_gpu, "");
+                ui.end_row();
+                ui.label("Experimental VFP fast mode")
+                    .on_hover_text("Applies on next launch. Can produce incorrect ARM floating-point results or flags.");
+                crate::controller_ui::checkbox(ui, &mut draft.experimental_vfp, "");
+                ui.end_row();
+                ui.label("Library root");
+                const SHOW_CAB_CLEANUP: bool = false;
+                let cleanup_available = !self.library_busy
+                    && self.running_game.is_none()
+                    && self.pending_run.is_none();
+                let cleanup_clicked = ui.vertical(|ui| {
+                    ui.label(library_root);
+                    SHOW_CAB_CLEANUP && ui.add_enabled_ui(cleanup_available, |ui| {
+                        crate::controller_ui::button(ui, "Clean up CAB install files")
+                            .on_hover_text("Move verified duplicate CAB files to a backup folder in the library.")
+                            .clicked()
+                    }).inner
+                }).inner;
+                if cleanup_clicked {
+                    self.library_busy = true;
+                    self.status = "Checking CAB install files…".into();
+                    let root = self.library.root().to_path_buf();
+                    let tx = self.events_tx.clone();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let result = pocket_library::cab_cleanup::run(&root)
+                            .map_err(|error| error.to_string());
+                        let _ = tx.send(UiEvent::CabCleanupFinished(result));
+                        ctx.request_repaint();
+                    });
+                }
+                ui.end_row();
+        });
+    }
+
+    pub(super) fn ui_settings(&mut self, ui: &mut egui::Ui) {
+        let Some(mut draft) = self.config_draft.take() else {
+            return;
+        };
+        let mut save_clicked = false;
+        let mut cancel_clicked = false;
+        let input = self.screen == Screen::InputSettings;
+        if input {
+            ui.horizontal(|ui| {
+                ui.heading("Input");
+                ui.add_enabled_ui(!self.bindings_visual.quick_active(), |ui| {
+                    for (controller, label) in [(false, "Keyboard"), (true, "Controller")] {
+                        if crate::controller_ui::selectable_value(
+                            ui,
+                            &mut self.input_controller,
+                            controller,
+                            label,
+                        )
+                        .changed()
+                        {
+                            self.bindings_visual.clear_live();
+                        }
+                    }
+                });
+            });
+        } else if self.screen.is_platform() {
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("Platforms");
+                for (page, label) in frontend_choices::PLATFORMS {
+                    crate::controller_ui::selectable_value(ui, &mut self.screen, page, label);
+                }
+                if crate::controller_ui::button(ui, "Hardware profiles").clicked() {
+                    self.profile_manager =
+                        Some(profile_manager::Manager::open(self.library.root()));
+                }
+            });
+        }
+        let gizmondo = self.screen == Screen::GizmondoOptions;
+        let pocketpc = self.screen == Screen::PocketPcOptions;
+        let scroll_id = if input {
+            if self.input_controller {
+                "controller_scroll"
+            } else {
+                "keyboard_scroll"
+            }
+        } else if gizmondo {
+            "gizmondo_options_scroll"
+        } else if pocketpc {
+            "pocketpc_options_scroll"
+        } else {
+            "emulator_options_scroll"
+        };
+        ScrollArea::vertical().id_source(scroll_id).auto_shrink([false,false]).show(ui,|ui| {
+        if self.screen == Screen::Settings {
+            ui.heading("Emulator Options");
+        }
+        if input { self.ui_keybindings(ui, &mut draft);save_clicked |= self.bindings_visual.take_quick_save(); } else {
+        if gizmondo {
+        crate::controller_ui::checkbox(ui, &mut draft.gps_enabled, "GPS / host location (GPS1)")
+            .on_hover_text("Allow games to read the host location service where available.");
+        crate::controller_ui::checkbox(ui, &mut draft.telephony_enabled, "Telephony (PAL1)")
+            .on_hover_text("Use SIM and radio status from the host. SMS sends require confirmation. Takes effect on the next launch.");
+        crate::controller_ui::checkbox(ui, &mut draft.gprs_enabled, "GPRS/data")
+            .on_hover_text("Use the PC Internet connection for the Gizmondo data connection. Takes effect on the next launch.");
+        crate::controller_ui::checkbox(ui, &mut draft.bluetooth_enabled, "Bluetooth hardware (Classic / RFCOMM)");
+        crate::controller_ui::checkbox(ui, &mut draft.camera_enabled, "Camera hardware (CAM1)")
+            .on_hover_text("Allow games to use the first Windows webcam. Takes effect on the next launch.");
+        crate::controller_ui::checkbox(ui, &mut draft.gizmondo_real_speed, "Gizmondo Real Hardware Speed Emulation");
+        ui.add(egui::Label::new("Use the Gizmondo hardware profile at native resolution on next launch. Default hardware: 400 MHz S3C2440 CPU and GoForce 4500 GPU.").wrap(true));
+        } else if pocketpc {
+        egui::Grid::new("pocketpc_options_grid").num_columns(2).show(ui, |ui| {
+                ui.label("Tilt input (accelerometer)");
+                crate::controller_ui::ComboBox::from_id_source("pocketpc_tilt_input")
+                    .selected_text(draft.pocketpc_tilt_input.label())
+                    .show_ui(ui, |ui| {
+                        for mode in TiltInput::ALL {
+                            crate::controller_ui::selectable_value(ui, &mut draft.pocketpc_tilt_input, mode, mode.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Default for PocketPC/WinMobile games. Simulated tilt uses direction buttons or the left stick. Applies on the next launch.");
+                ui.end_row();
+        });
+        } else {
+ui_graphics_settings(ui,&mut draft);
+ui_recording_settings(ui,&mut draft);
+self.ui_misc_settings(ui,&mut draft);
+ui_diagnostics_settings(ui,&mut draft);
+        }
+
+        if Self::SHOW_GLOBAL_DEVICE_IDENTITY && self.screen.is_platform() {
+        ui.separator();
+        ui.label("Device identity");
+        ui.label(if gizmondo { "Used instead of the WinCE identity for Gizmondo titles." } else { "Used by WinCE applications outside the Gizmondo profile." });
+        ui.label(if gizmondo { "Device name (Preset ID)" } else { "Device name (Preset ID — ASCII)" });
+        match draft.preset_text(gizmondo) {
+            Ok(mut text) => {
+                if crate::controller_ui::text_edit(ui, &mut text, "").changed() {
+                    if let Err(e) = draft.set_preset_text(gizmondo, &text) { self.status = e; }
+                }
+            }
+            Err(e) => { ui.colored_label(Color32::RED, e); }
+        }
+        let platform = if gizmondo { &mut draft.gizmondo_platform_id } else { &mut draft.device_platform_id };
+        ui.label("Console identifier (Platform ID — hexadecimal)");
+        crate::controller_ui::text_edit(ui, platform, "");
+        ui.label("Device names are encoded automatically. Changes apply at the next launch.");
+        }
+
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if crate::controller_ui::button(ui, "Save").clicked() {
+                save_clicked = true;
+            }
+            if crate::controller_ui::button(ui, "Cancel").clicked() {
+                cancel_clicked = true;
+            }
+        });
+        crate::controller_ui::scroll_focus(ui);
+        });
+        if save_clicked && Self::SHOW_GLOBAL_DEVICE_IDENTITY && self.screen.is_platform() {
+            if draft
+                .preset_text(gizmondo)
+                .map(|s| s.is_empty())
+                .unwrap_or(false)
+            {
+                self.status = "Enter a device name".into();
+                self.config_draft = Some(draft);
+                return;
+            }
+
+            let (preset, platform) = if gizmondo {
+                (&draft.gizmondo_preset_id, &draft.gizmondo_platform_id)
+            } else {
+                (&draft.device_preset_id, &draft.device_platform_id)
+            };
+            if let Err(e) =
+                pocket_core::kernel::device_identity::DeviceIdentity::from_hex(preset, platform)
+            {
+                self.status = e;
+                self.config_draft = Some(draft);
+                return;
+            }
+        }
+        if save_clicked {
+            self.release_all_keys();
+            let previous = std::mem::replace(self.library.config_mut(), draft);
+            if let Err(e) = self.library.save_config() {
+                *self.library.config_mut() = previous;
+                self.status = format!("Could not save settings: {e}");
+            } else {
+                self.runner
+                    .set_missing_api_logging(self.library.config().log_unimplemented_apis);
+                self.status = "Settings saved.".to_string();
+            }
+            self.screen = if self.running_game.is_some() {
+                Screen::Run
+            } else {
+                Screen::Library
+            };
+        } else if cancel_clicked {
+            self.grid.show_preview(false);
+            self.stylus.close_editor();
+            self.screen = if self.running_game.is_some() {
+                Screen::Run
+            } else {
+                Screen::Library
+            };
+        } else {
+            self.config_draft = Some(draft);
+        }
+    }
 }
