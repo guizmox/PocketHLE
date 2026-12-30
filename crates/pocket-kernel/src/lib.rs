@@ -1619,7 +1619,7 @@ pub struct KernelState {
     /// dialog HWND is only returned to the caller once the callback
     /// unwinds, otherwise the caller stores the callback's `BOOL`.
     pub dialog_callbacks: DialogCallbackState,
-    pub active_window: u32,
+    active_window: u32,
     pub window_ids: HashMap<u32, u32>,
     pub serial_ports: HashMap<u32, serial::Port>,
     pub scroll_info: HashMap<(u32, u32), [i32; 5]>,
@@ -2961,6 +2961,40 @@ impl KernelState {
     /// The WinCE API applies its own fallback for GetActiveWindow.
     pub fn active_window(&self) -> u32 {
         self.active_window
+    }
+
+    /// Activate a non-null HWND without changing keyboard focus. The caller
+    /// owns eligibility, panel order, repainting and guest notifications.
+    pub fn activate_preserving_focus(&mut self, hwnd: u32) {
+        if hwnd != 0 {
+            self.active_window = hwnd;
+        }
+    }
+
+    /// SetActiveWindow(NULL) leaves keyboard focus alone.
+    pub fn deactivate_preserving_focus(&mut self) {
+        self.active_window = 0;
+    }
+
+    /// Classic windows and the console take focus on activation.
+    pub fn activate_and_focus_window(&mut self, hwnd: u32) {
+        self.active_window = hwnd;
+        self.controls.focus = hwnd;
+    }
+
+    /// Restore the exact pair saved on dialog entry, even if the owner has
+    /// since disappeared. Do not resolve the GetActiveWindow fallback here.
+    pub fn restore_dialog_owner(&mut self, previous_active: u32, previous_focus: u32) {
+        self.active_window = previous_active;
+        self.controls.focus = previous_focus;
+    }
+
+    /// Return the old focus for WM_KILLFOCUS. WinCE posts both messages
+    /// before it commits the minimized style.
+    pub fn deactivate_for_minimize(&mut self) -> u32 {
+        self.reset_foreground_input();
+        self.deactivate_preserving_focus();
+        std::mem::take(&mut self.controls.focus)
     }
 
     pub fn pocket_pc_minimized(&self) -> bool {
@@ -5518,7 +5552,7 @@ mod tests {
         state.composite_controls();
         assert_eq!(state.framebuffer.cpu().unwrap().pixels, before);
         let hwnd = 0xdead0001;
-        state.active_window = hwnd;
+        state.activate_preserving_focus(hwnd);
         state.window_styles.insert(hwnd, (0x10000000, 0));
         state.window_visibility.insert(hwnd, true);
         state.window_rects.insert(hwnd, (0, 0, 240, 320));
@@ -5790,7 +5824,7 @@ mod tests {
         k.gapi_action_key = gapi::VK_RETURN;
         k.framebuffer.resize(240, 320);
         let (owner, bar) = (0xdead0001, 0xdead0b01);
-        k.active_window = owner;
+        k.activate_preserving_focus(owner);
         k.window_styles.insert(owner, (0x10000000, 0));
         k.window_styles.insert(bar, (0x90000000, 0));
         k.window_visibility.insert(owner, true);
@@ -5898,7 +5932,7 @@ mod tests {
         let k = &mut process.state;
         k.framebuffer.resize(320, 240);
         let (owner, dialog, bar) = (0xdead0001, 0xdead1001, 0xdead0b01);
-        k.active_window = dialog;
+        k.activate_preserving_focus(dialog);
         k.window_styles.insert(owner, (0x1000_0000, 0));
         k.window_styles.insert(dialog, (0x9000_0000, 0));
         k.window_visibility.insert(bar, true);
@@ -5968,7 +6002,7 @@ mod tests {
             26,
         );
         k.gdi.shell_menus.bars.insert(bar, menu);
-        k.active_window = owner;
+        k.activate_preserving_focus(owner);
         k.window_styles.insert(dialog, (0x5000_0000, 0));
         k.controls.panel_mut(dialog).unwrap().w = 50;
         assert_eq!(k.active_shell_bar(), Some(bar));
@@ -6032,9 +6066,9 @@ mod tests {
         k.window_visibility.insert(owner, false);
         assert_eq!(k.active_shell_bar(), None);
         k.window_visibility.insert(owner, true);
-        k.active_window = 0xdead0002;
+        k.activate_preserving_focus(0xdead0002);
         assert_eq!(k.active_shell_bar(), None);
-        k.active_window = owner;
+        k.activate_preserving_focus(owner);
         k.window_visibility.insert(bar, false);
         k.framebuffer.fill(0x001f);
         k.composite_controls();

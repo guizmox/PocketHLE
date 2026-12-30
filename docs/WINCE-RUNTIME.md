@@ -418,22 +418,23 @@ policy. With no stored HWND it returns the main window unless Pocket PC is
 minimized. A focused edit control may belong to a different HWND. Reading
 the active window must never move focus, raise a panel or post a message.
 
-Direct writes still belong to these transitions. The paths below are relative
-to the kernel or to WinCE API's `coredll` directory.
+The field is private to the kernel. Use the same transitions in tests and
+production. None of these operations dispatches callbacks or raises panels.
+WinCE owns message order, guest validation and repainting.
 
-| Owner | Transition |
+| KernelState operation | Caller and effect |
 |---|---|
-| Kernel `initial_state.rs`, `kernel_snapshot_install.rs` | Start at zero or restore the saved HWND without synthesizing events. Capture uses the WinCE record `0x081d`, version 1, one `u32`. |
-| Kernel `console.rs` | Make the newly created console window active. |
-| Kernel `window_cleanup.rs` | Retire file dialogs and control panels, or choose the next visible classic window when the active HWND disappears. |
-| `window_lifecycle.rs` | Activate on creation or show, handle explicit activation, minimize Pocket PC and apply a taskbar request in the owning process. |
-| `classic_window.rs` | Transfer activation and focus, including Pocket PC restore. |
-| `dialogs.rs` | Enter and unwind modal dialogs, restore the previous owner and activate modeless dialogs. |
-| `control_panel.rs`, `file_dialog.rs` | Save the previous active window and activate the system dialog. |
+| `activate_preserving_focus` | Creation, show, taskbar and dialog entry select a nonzero HWND. A file dialog then focuses its list. |
+| `deactivate_preserving_focus` | Explicit null activation leaves the focused control alone. |
+| `activate_and_focus_window` | Classic activation and console creation give the window keyboard focus too. |
+| `restore_dialog_owner` | Modal return, file dialog and control panel cleanup restore the saved pair verbatim, even after owner cleanup. |
+| `deactivate_for_minimize` | Reset input and clear activation and focus. WinCE posts WM_ACTIVATE and WM_KILLFOCUS using the old focus before setting WS_MINIMIZE. |
 
-Tests can seed the raw field to reproduce guest state. In particular,
-`snapshot_v092_tests.rs` keeps the active owner distinct from its focused
-child. The session taskbar and CLI probes observe the raw HWND.
+Rust child modules can still access private fields. Keep direct writes in
+the transitions above, the replacement-window selection in
+`window_cleanup.rs`, initialization in `initial_state.rs` and silent snapshot
+installation in `kernel_snapshot_install.rs`. Capture in `kernel_snapshot.rs`
+keeps record `0x081d`, version 1, one raw `u32` independent of focus.
 
 ## Bitmap transfers and compatibility responses
 

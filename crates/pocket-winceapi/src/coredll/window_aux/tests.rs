@@ -401,7 +401,7 @@ fn gui_thread_exit_retires_window_tree_and_paint_owners_without_destroy_window()
         .or_default()
         .insert(PropertyName::Atom(4), 123);
     k.posted_messages.push_back((child, 15, 0, 0));
-    k.active_window = child;
+    k.activate_preserving_focus(child);
     let dc = k.gdi.create_memory_dc();
     let bitmap = k.gdi.create_compatible_bitmap(8, 8);
     k.gdi.dc_mut(dc).unwrap().selected_bitmap = Some(bitmap);

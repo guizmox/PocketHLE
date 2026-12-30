@@ -1400,7 +1400,7 @@ mod tests {
         assert!(pixels[16..].iter().all(|&value| value == 0));
 
         let popup = 0xdead1000;
-        kernel.active_window = popup;
+        kernel.activate_preserving_focus(popup);
         kernel.window_styles.insert(popup, (0x1000_0000, 8));
         kernel.window_rects.insert(popup, (2, 0, 2, 1));
         kernel.framebuffer.cpu_mut().unwrap().pixels[4..8].fill(0x55);

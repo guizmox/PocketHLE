@@ -314,7 +314,7 @@ fn exercise_modal_exception(mode: u32) {
     k.window_styles.insert(7, (0x10000000, 0));
     k.window_visibility.insert(7, true);
     k.window_rects.insert(7, (0, 0, 240, 320));
-    k.active_window = 7;
+    k.activate_preserving_focus(7);
     call(
         &mut cpu,
         &mut k,

@@ -574,8 +574,7 @@ impl KernelState {
         self.window_aux
             .classic
             .raise(hwnd, false, &self.window_styles);
-        self.active_window = hwnd;
-        self.controls.focus = hwnd;
+        self.activate_and_focus_window(hwnd);
         let dc = self.gdi.create_memory_dc();
         let bitmap = self.gdi.create_compatible_bitmap(1, 1);
         self.gdi.dc_mut(dc).unwrap().selected_bitmap = Some(bitmap);

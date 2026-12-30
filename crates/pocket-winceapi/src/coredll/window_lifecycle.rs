@@ -814,7 +814,7 @@ fn activate_visible_created_window(kernel: &mut KernelState, hwnd: u32) {
             style & (WS_CHILD | WS_VISIBLE) == WS_VISIBLE && ex_style & WS_EX_NOACTIVATE == 0
         })
     {
-        kernel.active_window = hwnd;
+        kernel.activate_preserving_focus(hwnd);
         raise_window_panels(kernel, hwnd);
         kernel.gdi.pending_window_erases.insert(hwnd);
         kernel.invalidate_presentation();
@@ -829,9 +829,7 @@ const SW_RESTORE: u32 = 9;
 const WM_KILLFOCUS: u32 = 8;
 
 fn minimize_pocket_pc(kernel: &mut KernelState, hwnd: u32) {
-    kernel.reset_foreground_input();
-    kernel.active_window = 0;
-    let focus = std::mem::take(&mut kernel.controls.focus);
+    let focus = kernel.deactivate_for_minimize();
     // Deactivate the still-restored window before committing the minimized
     // style. The high word describes its state at the activation transition.
     kernel.posted_messages.push_back((hwnd, WM_ACTIVATE, 0, 0));
@@ -930,7 +928,7 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
                         || (ex & WS_EX_NOACTIVATE == 0 && !matches!(cmd_show, SW_MINIMIZE | 7)))
             });
     if activate {
-        ctx.kernel.active_window = hwnd;
+        ctx.kernel.activate_preserving_focus(hwnd);
         raise_window_panels(ctx.kernel, hwnd);
     }
     if let Some(visible) = ctx.kernel.window_visibility.get_mut(&hwnd) {
@@ -3322,12 +3320,12 @@ fn activate_window(ctx: &mut CallCtx<'_>, hwnd: u32) -> u32 {
     if style.is_some_and(|style| style & 0x4000_0000 != 0) {
         return 0;
     }
-    if hwnd == 0 || ctx.kernel.window_procs.contains_key(&hwnd) {
-        ctx.kernel.active_window = hwnd;
-        if hwnd != 0 {
-            raise_window_panels(ctx.kernel, hwnd);
-            repaint_controls(ctx);
-        }
+    if hwnd == 0 {
+        ctx.kernel.deactivate_preserving_focus();
+    } else if ctx.kernel.window_procs.contains_key(&hwnd) {
+        ctx.kernel.activate_preserving_focus(hwnd);
+        raise_window_panels(ctx.kernel, hwnd);
+        repaint_controls(ctx);
     }
     previous
 }
@@ -3340,7 +3338,7 @@ pub fn activate_taskbar_window(kernel: &mut KernelState, hwnd: u32) -> bool {
     if kernel.window_styles[&hwnd].0 & 0x20000000 != 0 {
         classic_window::show_state(kernel, hwnd, 0xf120);
     }
-    kernel.active_window = hwnd;
+    kernel.activate_preserving_focus(hwnd);
     raise_window_panels(kernel, hwnd);
     kernel.composite_controls();
     true

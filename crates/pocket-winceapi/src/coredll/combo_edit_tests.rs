@@ -10,7 +10,7 @@ fn combo_focus_and_acceptance_notifications_are_ordered_and_sender_owned() {
         let thunk = dummy_thunk();
         let parent = 0xdead1000;
         kernel.window_styles.insert(parent, (0x10000000, 0));
-        kernel.active_window = parent;
+        kernel.activate_preserving_focus(parent);
         let hwnd = kernel.controls.create(
             parent,
             ControlClass::ComboBox,
@@ -90,7 +90,7 @@ fn run_combo_committed_text_reaches_the_edit_and_notifies_its_native_dialog() {
     let mut kernel = fresh_kernel();
     kernel.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
     let parent = 0xdead1000;
-    kernel.active_window = parent;
+    kernel.activate_preserving_focus(parent);
     kernel.window_rects.insert(parent, (0, 0, 240, 200));
     kernel.window_styles.insert(parent, (0x10000000, 0));
     kernel.window_procs.insert(parent, 0x12000);
@@ -196,7 +196,7 @@ fn combo_text_intent_respects_kind_disabled_ancestors_and_active_window() {
     let mut kernel = fresh_kernel();
     kernel.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
     let parent = 0xdead1000;
-    kernel.active_window = parent;
+    kernel.activate_preserving_focus(parent);
     kernel.window_styles.insert(parent, (0x10000000, 0));
     let hwnd = kernel.controls.create(
         parent,
@@ -223,8 +223,8 @@ fn combo_text_intent_respects_kind_disabled_ancestors_and_active_window() {
     kernel.window_visibility.insert(parent, false);
     assert_eq!(kernel.text_input_target(), None);
     kernel.window_visibility.insert(parent, true);
-    kernel.active_window = 0xdead2000;
+    kernel.activate_preserving_focus(0xdead2000);
     assert_eq!(kernel.text_input_target(), None);
-    kernel.active_window = parent;
+    kernel.activate_preserving_focus(parent);
     assert_eq!(kernel.text_input_target(), Some(hwnd));
 }

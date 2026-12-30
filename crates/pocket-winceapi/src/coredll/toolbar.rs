@@ -1013,7 +1013,7 @@ mod tests {
         let (mut cpu, mut k, mut d) = setup();
         let (width, height) = (k.framebuffer.width as i32, k.framebuffer.height as i32);
         k.window_aux.classic.enabled = true;
-        k.active_window = 7;
+        k.activate_preserving_focus(7);
         k.window_styles.insert(7, (0x10000000, 0));
         k.window_visibility.insert(7, true);
         k.window_classes.insert(7, "Frame".into());

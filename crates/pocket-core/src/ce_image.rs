@@ -678,7 +678,7 @@ mod tests {
         child.window_styles.insert(hwnd, (0x12800000, 0));
         child.window_visibility.insert(hwnd, true);
         child.window_titles.insert(hwnd, "Document".into());
-        child.active_window = hwnd;
+        child.activate_preserving_focus(hwnd);
         child.framebuffer.fill(0x07e0);
         child.composite_controls();
         let guest_pixels = child.framebuffer.resident_cpu().unwrap().pixels.clone();

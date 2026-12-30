@@ -596,7 +596,7 @@ fn show_window_raises_an_older_native_window_above_a_newer_peer() {
         kernel.window_procs.insert(hwnd, 0x10000);
         raise_window_panels(&mut kernel, hwnd);
     }
-    kernel.active_window = overlay;
+    kernel.activate_preserving_focus(overlay);
     let pixel = |kernel: &KernelState| {
         let offset = ((5 * kernel.framebuffer.width + 5) * 2) as usize;
         let pixels = &kernel.framebuffer.resident_cpu().unwrap().pixels;
@@ -658,7 +658,7 @@ fn set_window_pos_puts_a_topmost_popup_above_an_existing_native_window() {
         kernel.window_visibility.insert(hwnd, style != 0);
         kernel.window_procs.insert(hwnd, 0x10000);
     }
-    kernel.active_window = browser;
+    kernel.activate_preserving_focus(browser);
     assert_eq!(classic_window::window_at(&kernel, 5, 5), Some(browser));
     let mut ctx = CallCtx {
         cpu: &mut cpu,
@@ -852,7 +852,7 @@ fn default_dialog_proc_delivers_init_once_and_restores_its_caller() {
 fn modeless_child_dialog_client_is_a_pointer_target_without_window_rect() {
     use pocket_kernel::controls::DialogPanel;
     let mut kernel = fresh_kernel();
-    kernel.active_window = FAKE_HWND;
+    kernel.activate_preserving_focus(FAKE_HWND);
     kernel.window_rects.insert(FAKE_HWND, (0, 0, 240, 320));
     kernel.window_procs.insert(FAKE_HWND, 0x4000);
     kernel.window_visibility.insert(FAKE_HWND, true);
@@ -1885,11 +1885,46 @@ fn mixer_cleanup_rejects_null_and_foreign_handles_without_changing_last_error() 
 }
 
 #[test]
+fn modal_return_preserves_the_saved_handle_after_owner_cleanup() {
+    let mut cpu = scanf_cpu();
+    let mut kernel = fresh_kernel();
+    let owner = 0xdead1234;
+    kernel.window_classes.insert(owner, "Owner".into());
+    kernel.activate_preserving_focus(owner);
+    let thunk = thunk_at(0x70000100);
+    cpu.write_mem(0x2000, &[0; 64]).unwrap();
+    cpu.write_reg(ArmReg::R1, 0x2000).unwrap();
+    cpu.write_reg(ArmReg::R2, owner).unwrap();
+    cpu.write_reg(ArmReg::R3, 0x10200).unwrap();
+    let mut ctx = CallCtx {
+        cpu: &mut cpu,
+        kernel: &mut kernel,
+        thunk: &thunk,
+    };
+    assert_eq!(
+        dialog_box_indirect_param_w(&mut ctx).unwrap(),
+        DispatchOutcome::JumpTo(0x10200)
+    );
+    let child = ctx.kernel.modal_dialog.as_ref().unwrap().hwnd;
+    window_lifecycle::discard_window_metadata(&mut ctx, &owner).unwrap();
+    assert!(!ctx.kernel.window_classes.contains_key(&owner));
+    assert_eq!(ctx.kernel.active_window(), child);
+    ctx.kernel.modal_dialog.as_mut().unwrap().result = Some(7);
+    assert_eq!(
+        dialog_box_indirect_param_w(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(7)
+    );
+    assert_eq!(ctx.kernel.active_window(), owner);
+    assert!(!ctx.kernel.window_classes.contains_key(&owner));
+    assert_eq!(ctx.kernel.controls.focus, 0);
+}
+
+#[test]
 fn modal_pump_unwinds_after_destroy_window_without_overriding_end_dialog() {
     for answer in [None, Some(73)] {
         let mut cpu = scanf_cpu();
         let mut kernel = fresh_kernel();
-        kernel.active_window = FAKE_HWND;
+        kernel.activate_preserving_focus(FAKE_HWND);
         let dialog = thunk_at(0x70000100);
         let destroy = thunk_at(0x70000200);
         let mut template = [0u8; 64];
@@ -1955,7 +1990,7 @@ fn modal_dialog_waits_past_legacy_limit_and_restores_original_call_after_answer(
     for answer in [Some(7), None] {
         let mut cpu = scanf_cpu();
         let mut kernel = fresh_kernel();
-        kernel.active_window = FAKE_HWND;
+        kernel.activate_preserving_focus(FAKE_HWND);
         let owner_edit = kernel.controls.create(
             FAKE_HWND,
             ControlClass::Edit,
@@ -1999,7 +2034,7 @@ fn modal_dialog_waits_past_legacy_limit_and_restores_original_call_after_answer(
         // POP {PC} returns to the thunk but leaves LR at the last guest helper.
         ctx.cpu.write_reg(ArmReg::R0, 1).unwrap();
         ctx.cpu.write_reg(ArmReg::Lr, 0x566F8).unwrap();
-        ctx.kernel.active_window = FAKE_MODAL_HWND;
+        ctx.kernel.activate_preserving_focus(FAKE_MODAL_HWND);
         ctx.kernel.controls.focus = 0;
         let modal = ctx.kernel.modal_dialog.as_mut().unwrap();
         modal.result = answer;
@@ -2036,7 +2071,7 @@ fn modal_shell_commands_reach_the_dialog_and_preserve_the_underlying_queue() {
     ] {
         let mut cpu = scanf_cpu();
         let mut kernel = fresh_kernel();
-        kernel.active_window = FAKE_HWND;
+        kernel.activate_preserving_focus(FAKE_HWND);
         let thunk = thunk_at(0x70000100);
         let mut template = [0u8; 64];
         template[..4].copy_from_slice(&0x10000000u32.to_le_bytes());
@@ -2090,7 +2125,7 @@ fn modal_shell_commands_reach_the_dialog_and_preserve_the_underlying_queue() {
                 ..Default::default()
             }],
         );
-        ctx.kernel.active_window = bar;
+        ctx.kernel.activate_preserving_focus(bar);
         ctx.kernel.posted_messages.clear();
         let underlying = (FAKE_HWND, WM_COMMAND, 99, 0);
         ctx.kernel.posted_messages.push_back(underlying);
@@ -3169,7 +3204,7 @@ fn focused_child_does_not_replace_active_dialog() {
         200,
         20,
     );
-    kernel.active_window = dialog;
+    kernel.activate_preserving_focus(dialog);
     kernel.controls.focus = edit;
     kernel.window_procs.insert(edit, 0x10000);
     kernel.window_procs.insert(0xdead1001, 0x20000);
@@ -3204,6 +3239,15 @@ fn focused_child_does_not_replace_active_dialog() {
         get_focus(&mut ctx).unwrap(),
         DispatchOutcome::ReturnedR0(edit)
     );
+    let messages = ctx.kernel.posted_messages.clone();
+    ctx.cpu.write_reg(ArmReg::R0, 0).unwrap();
+    assert_eq!(
+        set_active_window(&mut ctx).unwrap(),
+        DispatchOutcome::ReturnedR0(0xdead1001)
+    );
+    assert_eq!(ctx.kernel.active_window(), 0);
+    assert_eq!(ctx.kernel.controls.focus, edit);
+    assert_eq!(ctx.kernel.posted_messages, messages);
 }
 
 #[test]
@@ -6052,7 +6096,7 @@ fn check_first_show_activation(configure: impl Fn(&mut KernelState)) {
         let mut cpu = StubCpu::new();
         let mut kernel = fresh_kernel();
         configure(&mut kernel);
-        kernel.active_window = 42;
+        kernel.activate_preserving_focus(42);
         kernel.window_procs.insert(FAKE_HWND, 0x10000);
         kernel.window_styles.insert(FAKE_HWND, (0, ex_style));
         kernel.window_visibility.insert(FAKE_HWND, false);
@@ -6628,7 +6672,7 @@ fn worker_window_receives_stylus_input_in_its_own_message_pump() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let thunk = dummy_thunk();
-    kernel.active_window = FAKE_HWND;
+    kernel.activate_preserving_focus(FAKE_HWND);
     kernel.window_threads.insert(FAKE_HWND, 1);
     kernel
         .pending_input
@@ -6764,7 +6808,7 @@ fn classic_worker_moves_input_ahead_of_its_queued_repaint() {
     let mut kernel = fresh_kernel();
     kernel.set_classic_windows(true);
     kernel.current_thread = 1;
-    kernel.active_window = FAKE_HWND;
+    kernel.activate_preserving_focus(FAKE_HWND);
     kernel.window_threads.insert(FAKE_HWND, 1);
     kernel
         .posted_messages
@@ -15676,7 +15720,7 @@ fn classic_worker_keeps_its_turn_for_input_routed_to_its_window() {
     let thunk = dummy_thunk();
     kernel.set_classic_windows(true);
     kernel.current_thread = 1;
-    kernel.active_window = FAKE_HWND;
+    kernel.activate_preserving_focus(FAKE_HWND);
     kernel.window_threads.insert(FAKE_HWND, 1);
     let worker = GuestThread::new(0x10000, 0, 0x20000, 0x1000, 0x30000, 0, 1, [0; 17]);
     kernel.threads.push(worker);
@@ -17598,7 +17642,7 @@ fn activating_position_change_completes_only_pending_pocket_pc_focus() {
             .unwrap();
         let hwnd = FAKE_HWND;
         kernel.gapi_action_key = action;
-        kernel.active_window = hwnd;
+        kernel.activate_preserving_focus(hwnd);
         kernel.window_classes.insert(hwnd, "Main".into());
         kernel.window_rects.insert(hwnd, (0, 0, 120, 160));
         kernel.window_visibility.insert(hwnd, true);

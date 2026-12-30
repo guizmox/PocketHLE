@@ -7,9 +7,9 @@ fn parent(k: &mut KernelState) {
     k.window_rects.insert(0x111, (0, 0, 200, 180));
     k.window_styles.insert(0x111, (0x10cf0000, 0));
     k.window_visibility.insert(0x111, true);
-    k.active_window = 0x111;
+    k.activate_preserving_focus(0x111);
 }
-fn cold(k: &mut KernelState) -> KernelState {
+pub(super) fn cold(k: &mut KernelState) -> KernelState {
     use pocket_snapshot::fields::{FieldSet, Plan};
     let saved = k.capture_snapshot().unwrap();
     let mut bytes = Vec::new();
@@ -1649,7 +1649,7 @@ fn taskbar_routes_a_minimized_explorer_window_through_the_shared_activation() {
     kernel.window_styles.insert(local, (0x10cf_0000, 0));
     kernel.window_rects.insert(local, (0, 0, 200, 180));
     kernel.window_visibility.insert(local, true);
-    kernel.active_window = local;
+    kernel.activate_preserving_focus(local);
     kernel.window_classes.insert(local, "CabinetWClass".into());
     kernel.window_classes.insert(taskbar, "Taskbar".into());
     kernel.shell_registration.taskbar = Some((taskbar, false));
@@ -1690,8 +1690,51 @@ fn pocket_pc_application(k: &mut KernelState) {
     k.window_styles.insert(FAKE_HWND, (0x1000_0000, 0));
     k.window_procs.insert(FAKE_HWND, 0x1234);
     k.synthetic_size_sent = true;
-    k.active_window = FAKE_HWND;
+    k.activate_preserving_focus(FAKE_HWND);
     k.gdi.shell_menus.taskbar_visibility = pocket_kernel::shell_menu::TaskbarVisibility::Shown;
+}
+
+#[test]
+fn pocket_pc_two_minimize_restore_cycles_post_one_pair_per_transition() {
+    let (mut cpu, mut k, mut d) = fixture();
+    pocket_pc_application(&mut k);
+    let visible = [(FAKE_HWND, true)];
+    let raised = [FAKE_HWND];
+    for cycle in 0..2 {
+        for cmd in [6, 6] {
+            assert_eq!(
+                value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, cmd]),
+                1
+            );
+        }
+        assert_eq!(k.window_styles[&FAKE_HWND].0, 0x3000_0000);
+        super::tests::assert_window_state(
+            &k,
+            (0, 0),
+            &visible,
+            &[],
+            &raised[..cycle],
+            &[(FAKE_HWND, WM_ACTIVATE, 0, 0), (FAKE_HWND, 8, 0, 0)],
+        );
+        k.posted_messages.clear();
+        assert_eq!(
+            value(&mut cpu, &mut k, &mut d, "ShowWindow", &[FAKE_HWND, 9]),
+            1
+        );
+        assert_eq!(k.window_styles[&FAKE_HWND].0, 0x1000_0000);
+        super::tests::assert_window_state(
+            &k,
+            (FAKE_HWND, FAKE_HWND),
+            &visible,
+            &[],
+            &raised,
+            &[
+                (FAKE_HWND, WM_ACTIVATE, 1, 0),
+                (FAKE_HWND, WM_SETFOCUS, 0, 0),
+            ],
+        );
+        k.posted_messages.clear();
+    }
 }
 
 #[test]

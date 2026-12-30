@@ -457,7 +457,7 @@ mod memory_tests {
             pocket_kernel::Framebuffer::new(240, 320),
         )
         .unwrap();
-        k.active_window = 7;
+        k.activate_preserving_focus(7);
         k.window_classes.insert(7, "Frame".into());
         k.window_visibility.insert(7, true);
         let info = [32u32, 7, 3, 0, 0, 0, 0, 0];
@@ -622,7 +622,7 @@ mod taskbar_tests {
             pocket_kernel::Framebuffer::new(240, 320),
         )
         .unwrap();
-        k.active_window = 0xdead0001;
+        k.activate_preserving_focus(0xdead0001);
         k.window_rects.insert(k.active_window(), (0, 26, 240, 268));
         k.window_visibility.insert(k.active_window(), true);
         assert_eq!(
@@ -725,7 +725,7 @@ mod fullscreen_dialog_layout_tests {
                 pocket_kernel::Framebuffer::new(width, height),
             )
             .unwrap();
-            k.active_window = 7;
+            k.activate_preserving_focus(7);
             k.window_classes.insert(7, "Dialog".into());
             k.window_styles.insert(7, (0x90000000, 0));
             k.controls.add_panel(DialogPanel {
@@ -1023,7 +1023,7 @@ mod resource_and_focus_tests {
     #[test]
     fn shell_forwarding_tail_calls_the_focused_window_with_three_original_arguments() {
         let (mut cpu, mut kernel, mut dispatcher) = setup();
-        kernel.active_window = 7;
+        kernel.activate_preserving_focus(7);
         kernel.controls.focus = 7;
         kernel.window_classes.insert(7, "Example".into());
         kernel.window_procs.insert(7, 0x123400);

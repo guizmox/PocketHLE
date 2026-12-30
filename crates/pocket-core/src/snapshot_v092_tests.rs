@@ -18,7 +18,7 @@ fn capture() -> Vec<u8> {
     let mut source = ram_guest();
     source.cpu.write_reg(ArmReg::R0, 40).unwrap();
     let state = &mut source.process.as_mut().unwrap().state;
-    state.active_window = OWNER;
+    state.activate_preserving_focus(OWNER);
     state.controls.focus = state.controls.create(
         OWNER,
         ControlClass::Edit,

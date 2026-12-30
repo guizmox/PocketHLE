@@ -560,7 +560,7 @@ fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_owner
     assert_eq!(super::pointer_window_at(&k, 10, 20), Some(icons));
     assert_eq!(k.controls.hit_test(10, 230), Some(icons));
     assert_eq!(super::pointer_window_at(&k, 10, 230), Some(bar));
-    k.active_window = desktop;
+    k.activate_preserving_focus(desktop);
     k.controls.focus = desktop;
     k.pending_input
         .push_back(InputEvent::PointerDown { x: 10, y: 230 });
@@ -591,7 +591,7 @@ fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_owner
     assert_eq!(k.active_window(), bar);
     k.pending_input.push_back(InputEvent::KeyDown { vk: 13 });
     k.controls.focus = desktop;
-    k.active_window = desktop;
+    k.activate_preserving_focus(desktop);
     assert_eq!(super::input_window_thread(&k), 0);
 }
 

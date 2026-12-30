@@ -434,7 +434,7 @@ mod sip_tests {
     fn explicit_sip_toggles_on_custom_windows_but_not_on_gizmondo() {
         let (mut cpu, mut k, mut d) = setup();
         k.gapi_action_key = pocket_kernel::gapi::VK_RETURN;
-        k.active_window = 0x1234;
+        k.activate_preserving_focus(0x1234);
         k.window_classes.insert(0x1234, "CustomGameWindow".into());
         k.window_visibility.insert(0x1234, true);
         call(&mut cpu, &mut k, &mut d, "coredll.dll", "SipShowIM", &[1]);

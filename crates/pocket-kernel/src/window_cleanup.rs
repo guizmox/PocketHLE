@@ -171,8 +171,7 @@ impl KernelState {
         {
             let dialog = self.controls.file_dialog.take().unwrap();
             self.gdi.image_lists.remove(&dialog.image_list);
-            self.active_window = dialog.previous_active;
-            self.controls.focus = dialog.previous_focus;
+            self.restore_dialog_owner(dialog.previous_active, dialog.previous_focus);
         }
 
         if self
@@ -181,8 +180,7 @@ impl KernelState {
             .is_some_and(|p| windows.contains(&p.hwnd))
         {
             let panel = self.control_panel.take().unwrap();
-            self.active_window = panel.previous_active;
-            self.controls.focus = panel.previous_focus;
+            self.restore_dialog_owner(panel.previous_active, panel.previous_focus);
         }
         for &hwnd in windows {
             if let Some(tracking) = self.gdi.shell_menus.tracking.as_mut() {

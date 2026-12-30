@@ -1031,7 +1031,7 @@ fn nested_popup_keyboard_ignores_its_owners_focus_and_keeps_native_child_focus()
     );
     kernel.window_procs.insert(list, 0x2400);
     kernel.controls.focus = list;
-    kernel.active_window = popup;
+    kernel.activate_preserving_focus(popup);
     assert_eq!(input_window(&kernel), popup);
     let thunk = thunk_at(0x70000100);
     let mut ctx = CallCtx {
@@ -1206,7 +1206,7 @@ fn keyboard_messages_keep_the_focused_builtin_child_as_their_target() {
     kernel.window_styles.insert(dialog, (0x50000000, 0));
     kernel.window_parents.insert(dialog, FAKE_HWND);
     kernel.window_visibility.insert(dialog, true);
-    kernel.active_window = FAKE_HWND;
+    kernel.activate_preserving_focus(FAKE_HWND);
     let list = kernel.controls.create(
         dialog,
         ControlClass::ListView,
@@ -2120,7 +2120,7 @@ fn shell_keyboard_routes_text_through_guest_messages_and_done_through_keys() {
         20,
     );
     kernel.controls.focus = edit;
-    kernel.active_window = 0xdead1999;
+    kernel.activate_preserving_focus(0xdead1999);
     cpu.map_region(0x10000, 0x1000, Prot::READ | Prot::WRITE)
         .unwrap();
     let thunk = thunk_at(0x70000100);
@@ -2324,7 +2324,7 @@ fn plain_edit_does_not_eat_parent_shortcuts_before_native_pretranslation() {
     let parent = 0xdead1001;
     kernel.window_classes.insert(parent, "EditParent".into());
     kernel.window_procs.insert(parent, 0x3100);
-    kernel.active_window = parent;
+    kernel.activate_preserving_focus(parent);
     let edit = kernel.controls.create(
         parent,
         ControlClass::Edit,
@@ -2365,7 +2365,7 @@ fn hidden_focused_result_list_keeps_the_visible_page_in_input_routing() {
     let mut kernel = fresh_kernel();
     let sheet = 0xdead1006;
     let page = 0xdead100b;
-    kernel.active_window = sheet;
+    kernel.activate_preserving_focus(sheet);
     kernel.window_procs.insert(sheet, 0x3100);
     kernel.window_procs.insert(page, 0x3200);
     kernel.window_styles.insert(sheet, (0x10000000, 0));
@@ -2400,7 +2400,7 @@ fn modal_return_does_not_send_console_keys_to_the_previous_popup() {
     let mut kernel = fresh_kernel();
     let active = 0xdead1006;
     let old_popup = 0xdead1005;
-    kernel.active_window = active;
+    kernel.activate_preserving_focus(active);
     kernel.window_styles.insert(active, (0x10000000, 0));
     kernel.window_styles.insert(old_popup, (0x90000000, 0));
     kernel.window_parents.insert(old_popup, active);
@@ -2455,7 +2455,7 @@ fn filtered_peek_repairs_foreign_focus_only_when_removing_a_key() {
     kernel.pending_message = None;
     kernel.pending_startup.clear();
     let active = 0xdead1006;
-    kernel.active_window = active;
+    kernel.activate_preserving_focus(active);
     kernel.window_styles.insert(active, (0x10000000, 0));
     let stale = kernel.controls.create(
         0xdead1005,
@@ -2515,7 +2515,7 @@ fn explicit_non_tabstop_focus_is_restored_after_a_modal_return() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let active = 0xdead1006;
-    kernel.active_window = active;
+    kernel.activate_preserving_focus(active);
     kernel.window_styles.insert(active, (0x10000000, 0));
     let target = kernel.controls.create(
         active,
@@ -2744,7 +2744,7 @@ fn activating_a_child_does_not_replace_the_active_modal_dialog() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let dialog = 0xdead1001;
-    kernel.active_window = dialog;
+    kernel.activate_preserving_focus(dialog);
     let child = kernel.controls.create(
         dialog,
         ControlClass::Static,
@@ -2775,7 +2775,7 @@ fn right_button_routes_to_the_child_and_default_context_menu_uses_screen_coordin
     let mut kernel = fresh_kernel();
     let thunk = thunk_at(0x70000100);
     let (parent, child) = (0xdead6100, 0xdead6101);
-    kernel.active_window = parent;
+    kernel.activate_preserving_focus(parent);
     kernel.window_rects.insert(parent, (20, 30, 200, 150));
     kernel.window_styles.insert(parent, (0x10000000, 0));
     kernel.window_procs.insert(parent, 0x3400);
@@ -2876,7 +2876,7 @@ fn modal_native_children_receive_local_input_and_capture_without_owner_leakage()
             caption_help: false,
             ok_pressed: false,
         });
-    kernel.active_window = modal;
+    kernel.activate_preserving_focus(modal);
     kernel.controls.focus = native;
     kernel.window_rects.insert(native, (5, 10, 80, 40));
     kernel.window_styles.insert(native, (0x50000000, 0));
@@ -3263,7 +3263,7 @@ fn native_pointer_uses_hit_window_and_client_origin_instead_of_key_focus() {
             caption_command: Some(1),
             caption_help: false,
         });
-    kernel.active_window = panel;
+    kernel.activate_preserving_focus(panel);
     kernel.window_rects.insert(map, (5, 7, 100, 80));
     kernel.window_styles.insert(map, (0x50000000, 0));
     kernel.window_parents.insert(map, panel);
@@ -3578,7 +3578,7 @@ fn synthetic_paints_skip_hidden_primary_and_child_windows() {
     let mut kernel = fresh_kernel();
     let main = 0xdead1001;
     let child = 0xdead1002;
-    kernel.active_window = FAKE_HWND;
+    kernel.activate_preserving_focus(FAKE_HWND);
     for hwnd in [FAKE_HWND, main, child] {
         kernel.window_procs.insert(hwnd, 0x2300);
         kernel.window_styles.insert(
@@ -3647,9 +3647,18 @@ fn selected_clip_is_copied_and_limits_drawing_until_reset() {
 
 #[test]
 fn nested_modal_has_its_own_window_and_restores_both_callers() {
+    check_nested_modal(false);
+}
+
+#[test]
+fn nested_modal_resumes_from_a_cold_snapshot() {
+    check_nested_modal(true);
+}
+
+fn check_nested_modal(restore: bool) {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
-    kernel.active_window = FAKE_HWND;
+    kernel.activate_preserving_focus(FAKE_HWND);
     let mut template = [0u8; 64];
     template[..4].copy_from_slice(&0x10000000u32.to_le_bytes());
     template[14..16].copy_from_slice(&100i16.to_le_bytes());
@@ -3700,6 +3709,10 @@ fn nested_modal_has_its_own_window_and_restores_both_callers() {
     assert_eq!(ctx.cpu.read_reg(ArmReg::R3).unwrap(), 0x66);
     let inner = ctx.kernel.modal_dialog.as_ref().unwrap().hwnd;
     super::tests::assert_modal_stack(ctx.kernel, &[outer, inner]);
+    if restore {
+        *ctx.kernel = super::window_services_tests::cold(ctx.kernel);
+        super::tests::assert_modal_stack(ctx.kernel, &[outer, inner]);
+    }
     assert_ne!(outer, inner);
     assert!(ctx.kernel.controls.panel(outer).is_some());
     assert!(ctx.kernel.controls.panel(inner).is_some());
@@ -3896,7 +3909,7 @@ fn gizmondo_dialog_idle_does_not_repaint_but_real_invalidations_still_do() {
     // This fixture represents an initialized, visible modeless dialog.
     finish_modeless_dialog_show(&mut ctx, hwnd);
     ctx.kernel.window_procs.insert(hwnd, 0x2300);
-    ctx.kernel.active_window = hwnd;
+    ctx.kernel.activate_preserving_focus(hwnd);
     assert_eq!(synthetic_paint_target(ctx.kernel), 0);
     queue_window_paint(ctx.kernel, hwnd);
     assert!(ctx
@@ -4226,7 +4239,7 @@ fn direct_display_idle_does_not_invalidate_but_explicit_paints_are_delivered() {
     let mut cpu = scanf_cpu();
     let mut kernel = fresh_kernel();
     let hwnd = FAKE_HWND;
-    kernel.active_window = hwnd;
+    kernel.activate_preserving_focus(hwnd);
     kernel.window_procs.insert(hwnd, 0x2300);
     kernel.window_visibility.insert(hwnd, true);
     kernel.fb_mapped = true;
@@ -4329,7 +4342,7 @@ fn classic_combo_popup_escapes_toolbar_clip_and_restores_underlying_native_pixel
     kernel.window_styles.insert(root, (0x10000000, 0));
     kernel.window_rects.insert(root, (0, 0, 320, 200));
     kernel.window_visibility.insert(root, true);
-    kernel.active_window = root;
+    kernel.activate_preserving_focus(root);
     let toolbar = kernel.controls.create(
         root,
         ControlClass::Toolbar,

@@ -449,7 +449,7 @@ fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, Kernel
         status_label,
         overwrite: None,
     };
-    ctx.kernel.active_window = hwnd;
+    ctx.kernel.activate_preserving_focus(hwnd);
     ctx.kernel.controls.focus = list;
     crate::shell_keyboard::sip_show(ctx, false);
     Ok(Some(state))
@@ -833,7 +833,7 @@ mod tests {
             100,
             22,
         );
-        kernel.active_window = previous;
+        kernel.activate_preserving_focus(previous);
         kernel.controls.focus = previous_focus;
         assert!(matches!(
             pump(&mut cpu, &mut kernel, &mut dispatcher),

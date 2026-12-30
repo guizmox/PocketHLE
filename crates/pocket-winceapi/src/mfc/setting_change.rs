@@ -141,7 +141,7 @@ mod tests {
         k.window_styles.insert(hwnd, (0x10000000, 0));
         k.window_visibility.insert(hwnd, true);
         k.window_rects.insert(hwnd, (0, 26, 240, 294));
-        k.active_window = hwnd;
+        k.activate_preserving_focus(hwnd);
         let msg: Vec<_> = [hwnd, 0x1a, 0xe0, 0, 123, 4, 5]
             .into_iter()
             .flat_map(u32::to_le_bytes)

@@ -57,8 +57,8 @@ pub(super) fn finish_modal_window(
     frame: GuestCallFrame,
 ) -> Result<(), KernelError> {
     discard_window_metadata(ctx, &hwnd)?;
-    ctx.kernel.active_window = previous_active;
-    ctx.kernel.controls.focus = previous_focus;
+    ctx.kernel
+        .restore_dialog_owner(previous_active, previous_focus);
     frame.restore(ctx.cpu)?;
     queue_visible_window_paints(ctx.kernel, previous_active);
     repaint_controls(ctx);
@@ -242,7 +242,7 @@ fn begin_modal_dialog(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
                 .window_threads
                 .insert(hwnd, ctx.kernel.current_thread);
         }
-        ctx.kernel.active_window = hwnd;
+        ctx.kernel.activate_preserving_focus(hwnd);
         let parent = ctx.kernel.modal_dialog.take().map(Box::new);
         ctx.kernel.modal_dialog = Some(ModalDialog {
             parent,
@@ -544,8 +544,8 @@ fn close_modal_dialog(ctx: &mut CallCtx<'_>) -> Result<(), KernelError> {
         discard_window_metadata(ctx, &hwnd)?;
     }
     ctx.kernel.modal_dialog = dialog.parent.map(|parent| *parent);
-    ctx.kernel.active_window = dialog.previous_active;
-    ctx.kernel.controls.focus = dialog.previous_focus;
+    ctx.kernel
+        .restore_dialog_owner(dialog.previous_active, dialog.previous_focus);
     repaint_controls(ctx);
     ctx.kernel.framebuffer.mark_dirty();
     Ok(())
@@ -1176,7 +1176,7 @@ pub(super) fn create_dialog_indirect_param_w(
                     .get(&hwnd)
                     .is_some_and(|s| s.0 & 0x4000_0000 == 0)
             {
-                ctx.kernel.active_window = hwnd;
+                ctx.kernel.activate_preserving_focus(hwnd);
             }
             if let Some(panel) = ctx.kernel.controls.panel(hwnd) {
                 // queue_window_size accepts the outer window dimensions and

@@ -618,7 +618,7 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
     let previous_active = ctx.kernel.active_window();
     let previous_focus = ctx.kernel.controls.focus;
     dialogs::register_modal_panel(ctx.kernel, hwnd, frame.args[0], (x, y, w, h), caption, 2);
-    ctx.kernel.active_window = hwnd;
+    ctx.kernel.activate_preserving_focus(hwnd);
 
     let titles = page_titles(index);
     let mut pages = vec![Vec::new(); titles.len()];
@@ -1155,7 +1155,7 @@ mod tests {
     fn owner_tabs_keep_edits_apply_hidden_fields_and_cancel_without_discarding_saved_values() {
         let mut cpu = super::super::tests::scanf_cpu();
         let mut kernel = super::super::tests::fresh_kernel();
-        kernel.active_window = 0x111;
+        kernel.activate_preserving_focus(0x111);
         kernel.controls.focus = 0x222;
         let thunk = super::super::tests::dummy_thunk();
         let mut ctx = CallCtx {
