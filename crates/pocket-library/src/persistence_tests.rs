@@ -48,6 +48,12 @@ fn write_user_state(library: &mut Library, entry: &GameEntry) -> u64 {
     let saves = entry.save_dir(library.root());
     fs::create_dir_all(saves.join("nested")).unwrap();
     fs::write(saves.join("nested/progress.dat"), PROGRESS).unwrap();
+    let sync = library
+        .root()
+        .join(entry.relative_dir())
+        .join("sync/profile");
+    fs::create_dir_all(&sync).unwrap();
+    fs::write(sync.join("library.bin"), b"records").unwrap();
     library.rename_game(&entry.id, NAME).unwrap();
     let mut settings = library.get(&entry.id).unwrap().settings.clone();
     settings.rotation = RotationPref::Cw90;
@@ -58,14 +64,23 @@ fn write_user_state(library: &mut Library, entry: &GameEntry) -> u64 {
     .unwrap()
 }
 
-fn assert_user_state(root: &Path, id: &str, timestamp: u64) {
+fn assert_user_state(root: &Path, id: &str, timestamp: u64) -> Library {
     let library = Library::open(root).unwrap();
     let entry = library.get(id).unwrap();
     let manifest: GameEntry = serde_json::from_slice(
         &fs::read(root.join(entry.relative_dir()).join("game.json")).unwrap(),
     )
     .unwrap();
+    assert_eq!(
+        fs::read(
+            root.join(entry.relative_dir())
+                .join("sync/profile/library.bin")
+        )
+        .unwrap(),
+        b"records"
+    );
     for entry in [entry, &manifest] {
+        assert_eq!(entry.id, id);
         assert_eq!(entry.display_name, NAME);
         assert_eq!(entry.settings.rotation, RotationPref::Cw90);
     }
@@ -80,6 +95,22 @@ fn assert_user_state(root: &Path, id: &str, timestamp: u64) {
     reader.read_to_end(&mut contents).unwrap();
     assert_eq!(saved_at, timestamp);
     assert_eq!(contents, SNAPSHOT);
+    library
+}
+
+// The first open may replay an undo journal. The second must see the same
+// installation without needing any recovery work.
+fn reopen_twice(root: &Path, entry: &GameEntry, timestamp: u64, catalogue: &[u8]) -> Library {
+    let reopen = || {
+        let library = assert_user_state(root, &entry.id, timestamp);
+        assert_eq!(library.games().len(), 1);
+        assert_eq!(fs::read(root.join("library.json")).unwrap(), catalogue);
+        assert!(!root.join(transaction::JOURNAL).try_exists().unwrap());
+        assert_eq!(fs::read_dir(root.join("games")).unwrap().count(), 1);
+        library
+    };
+    drop(reopen());
+    reopen()
 }
 
 #[test]
@@ -175,7 +206,9 @@ fn failed_catalogue_publication_rolls_back_import_and_allows_retry() {
     assert_eq!(fs::read(directory.join("game.json")).unwrap(), manifest);
     assert_eq!(fs::read(root.join("library.json")).unwrap(), catalogue);
     assert_eq!(fs::read(entry.executable_path(&root)).unwrap(), original);
-    assert_user_state(&root, &entry.id, timestamp);
+    assert_eq!(library.get(&entry.id).unwrap().display_name, NAME);
+    drop(library);
+    let mut library = reopen_twice(&root, &entry, timestamp, &catalogue);
 
     let pending = library.prepare_import(&exe).unwrap();
     library.apply_prepared_import(pending, true).unwrap();
@@ -441,7 +474,7 @@ fn interrupted_publication_restores_installation_and_metadata_on_open() {
     let original_catalogue = fs::read(root.join("library.json")).unwrap();
     let mut replacement = original.clone();
     replacement.push(42);
-    fs::write(exe, &replacement).unwrap();
+    fs::write(&exe, &replacement).unwrap();
 
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -453,13 +486,91 @@ fn interrupted_publication_restores_installation_and_metadata_on_open() {
         .unwrap();
     assert_eq!(status.code(), Some(83));
     assert_eq!(fs::read(entry.executable_path(&root)).unwrap(), replacement);
-    assert_user_state(&root, &entry.id, timestamp);
+    drop(library);
+    let mut library = reopen_twice(&root, &entry, timestamp, &original_catalogue);
     assert_eq!(fs::read(entry.executable_path(&root)).unwrap(), original);
-    assert_eq!(
-        fs::read(root.join("library.json")).unwrap(),
-        original_catalogue
-    );
-    assert_eq!(fs::read_dir(root.join("games")).unwrap().count(), 1);
+    let pending = library.prepare_import(&exe).unwrap();
+    library.apply_prepared_import(pending, true).unwrap();
+    assert_eq!(fs::read(entry.executable_path(&root)).unwrap(), replacement);
+    assert_user_state(&root, &entry.id, timestamp);
+}
+
+#[test]
+fn mixed_collection_recovers_at_every_move_boundary_and_retries() {
+    // One replacement (backup + install) and one new installation. Stop
+    // before any rename, between each pair, and just before catalogue write.
+    for completed in 0..=3 {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("library");
+        let mut library = Library::open(&root).unwrap();
+        let original = tests::update_fixture(temp.path(), b"old");
+        let old = library.import_zip(original).unwrap().clone();
+        let archive = tests::collection_fixture(temp.path());
+        let pending = library.prepare_import(&archive).unwrap();
+        let timestamp = write_user_state(&mut library, &old);
+        let catalogue = fs::read(root.join("library.json")).unwrap();
+        let manifest = root.join(old.relative_dir()).join("game.json");
+        let before = fs::read(&manifest).unwrap();
+        let new = pending
+            .entries()
+            .iter()
+            .find(|e| e.id != old.id)
+            .unwrap()
+            .clone();
+        let stage = pending.staging.path();
+        let mut moves = Vec::new();
+        for (index, entry) in pending.entries().iter().enumerate() {
+            if entry.id == old.id {
+                moves.push((
+                    root.join(old.relative_dir()),
+                    stage.join(format!("backup-{index}")),
+                ));
+            }
+            moves.push((
+                stage.join(entry.relative_dir()),
+                root.join(entry.relative_dir()),
+            ));
+        }
+        assert_eq!(moves.len(), 3);
+        {
+            let _lock = library.lock_current_catalogue().unwrap();
+            let undo =
+                transaction::Undo::new(&root, Some(stage), &moves, &[root.join("library.json")])
+                    .unwrap();
+            undo.begin(&root).unwrap();
+            let _ = pending.staging.keep();
+            for (from, to) in moves.iter().take(completed) {
+                fs::rename(from, to).unwrap();
+            }
+        }
+        drop(library);
+        assert!(root.join(transaction::JOURNAL).is_file());
+        let mut library = reopen_twice(&root, &old, timestamp, &catalogue);
+        assert_eq!(fs::read(&manifest).unwrap(), before);
+        assert_eq!(
+            fs::read(old.extracted_dir(&root).join("data.bin")).unwrap(),
+            b"old"
+        );
+        assert!(!root.join(new.relative_dir()).try_exists().unwrap());
+
+        let retry = library.prepare_import(&archive).unwrap();
+        assert_eq!(retry.updates().len(), 1);
+        assert_eq!(retry.updates()[0].id, old.id);
+        library.apply_prepared_import(retry, true).unwrap();
+        let installed = assert_user_state(&root, &old.id, timestamp);
+        assert_eq!(installed.games().len(), 2);
+        for (id, payload) in [
+            (&old.id, b"new".as_slice()),
+            (&new.id, b"colors".as_slice()),
+        ] {
+            let game = installed.get(id).unwrap();
+            assert_eq!(
+                fs::read(game.extracted_dir(&root).join("data.bin")).unwrap(),
+                payload
+            );
+        }
+        assert!(!root.join(transaction::JOURNAL).try_exists().unwrap());
+    }
 }
 
 #[test]
