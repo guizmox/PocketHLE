@@ -54,6 +54,44 @@ EGL 6, native D3DM 3, programmable EGL 6, media 2 and device domain 2.
 [Shared format/compression](../crates/pocket-snapshot/src/lib.rs) ·
 [Managed state](../crates/pocket-netcf/src/runtime_snapshot.rs)
 
+### Full ARM session compatibility fixture
+
+[session-v092.bin](../crates/pocket-core/tests/fixtures/session-v092.bin) is a
+synthetic native session (`PHSECT01`, without the outer slot header), recorded
+from tag `v0.9.2`, commit `8698fa848ace0254b5c21806fe34008eeb0a6c37`, with
+only test scaffolding added. SHA-256 of the committed reference:
+
+```text
+f1980738b2d1ab498abe905d8a6b760ec31fbc6581c44330bbc9f39aed874ff6
+```
+
+The existing WinCE 12 fixtures cover the kernel record stream alone. The new
+fixture also exercises the ARM continuation, a focused edit control distinct
+from the active window, ordered messages, a RAM file and the fixed EGL
+section. It uses no game, mounted host directory or device image. The guest
+resumes at the ADD with R0 = 40 and exits with 42. A replay from the entry
+point would return 5. Managed sessions, external hardware and legacy format
+migration are outside this test.
+
+Run from the repository root with the native Unicorn build prerequisites:
+
+```bash
+cargo test --locked -p pocket-core --features unicorn --lib snapshot::v092:: -- --test-threads=1
+cargo test --locked -p pocket-library --lib snapshot_slot_is_optional_and_replaced_only_on_success
+```
+
+To reproduce the cross-read in **disposable checkouts**, apply only the
+test module declaration and [test harness](../crates/pocket-core/src/snapshot_v092_tests.rs)
+to the original tag, with a copy of the frozen fixture. Use a separate target
+directory for each revision. From the writer checkout, set
+`POCKETHLE_EXPORT_TEST_SESSION` to a new absolute file path for just the
+`snapshot::v092::current_session_resumes` test. It refuses to overwrite an
+existing file. In the disposable reader checkout, copy the output over the
+fixture and run `snapshot::v092::frozen_session_resumes`. Repeat with writer
+and reader exchanged. Check the named tests actually ran. Compare the
+restored behavior, since clocks and map iteration order can change the bytes.
+Never refresh the committed reference as part of a routine test run.
+
 ## Independently versioned WinCE records
 
 WinCE section version 12 stores typed records with stable IDs. See the

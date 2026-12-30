@@ -577,6 +577,10 @@ impl Emulator {
 }
 
 #[cfg(test)]
+#[path = "snapshot_v092_tests.rs"]
+mod v092;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use pocket_cpu::regs::ArmReg;
@@ -1263,6 +1267,7 @@ pub(crate) mod tests {
             .unwrap();
             let mut bytes = Vec::new();
             saved.write(&mut bytes).unwrap();
+            assert_eq!(super::v092::check_layout(&bytes).contains(&0x8006), enabled);
             let saved = SessionSnapshot::read(bytes.as_slice()).unwrap();
             assert_eq!(saved.programmable.is_some(), enabled);
         }
@@ -1425,6 +1430,7 @@ pub(crate) mod tests {
         .unwrap();
         let mut bytes = Vec::new();
         saved.write(&mut bytes).unwrap();
+        assert!(super::v092::check_layout(&bytes).contains(&0x800c));
         let saved = SessionSnapshot::read(bytes.as_slice()).unwrap();
 
         drop(source);
