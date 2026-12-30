@@ -657,16 +657,18 @@ Ignore slope, arithmetic-shift signed 16.16 units and clamp the magnitude.
 Apply the constant in primitive-input space. Native GL calibrates its offset
 step once per renderer and depth format on first use.
 
-### Intel 2700G opaque coplanar tolerance
+### Intel 2700G projected depth
 
-Replay eligible opaque triangles toward the camera by `16 / 65536` with
-color writes only. Reverse the sign for GEQUAL. This approximation doubles
-eligible draws and can expose nearby hidden surfaces.
+Both renderers divide clip Z by W, map the result through the depth range
+and interpolate window depth linearly across triangles. A fragment that
+fails the guest depth test cannot update color. Only an explicit
+`GL_POLYGON_OFFSET_FILL` enables the constant bias described above.
 
-Require default depth range, depth test and writes, LEQUAL or GEQUAL,
-writable color, no explicit offset, logic operation or NV combiner, and
-disabled or standard source-alpha blending. Preserve the guest alpha test
-and restore native state after replay.
+Four-component `GL_FIXED` positions can already contain rounded depths.
+Two vertices with the same W can have different Z values. Reconstructing
+depth from reciprocal W would erase that distinction. If a projected
+decal crosses its backing surface in the submitted data, parts of it
+can remain hidden.
 
 ### NV combiner execution
 

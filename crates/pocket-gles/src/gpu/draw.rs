@@ -690,14 +690,6 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Bias {
-    pub(super) offset_factor: f32,
-    pub(super) offset_units: f32,
-    pub(super) replay_offset_units: f32,
-    pub(super) replay: bool,
-}
-
 impl Renderer {
     pub(super) fn select_attribute_width(
         &mut self,
@@ -726,19 +718,9 @@ impl Renderer {
         self.last_wide_draw = wide_draw;
         Ok((wide_draw, attribute_limit))
     }
-    pub(super) fn draw_bias(&mut self, state: &PipelineState, mode: u32) -> Result<Bias, String> {
+    pub(super) fn draw_bias(&mut self, state: &PipelineState) -> Result<(f32, f32), String> {
         let (offset_factor, mut offset_units) = state.polygon_offset_parameters();
-        let compatibility_pass = (self.combiner.is_none()
-            && matches!(mode, GL_TRIANGLES | GL_TRIANGLE_STRIP | GL_TRIANGLE_FAN))
-        .then(|| state.intel2700g_depth_color_pass())
-        .flatten();
-        let mut replay_offset_units = compatibility_pass
-            .as_ref()
-            .filter(|pass| pass.polygon_offset)
-            .map_or(0., |pass| pass.polygon_offset_parameters().1);
-        if state.intel2700g_depth_bias
-            && ((state.polygon_offset && offset_units != 0.) || replay_offset_units != 0.)
-        {
+        if state.intel2700g_depth_bias && state.polygon_offset && offset_units != 0. {
             let step = match self.depth_bias_step {
                 Some((format, step)) if format == self.depth_format => step,
                 _ => {
@@ -748,54 +730,8 @@ impl Renderer {
                 }
             };
             offset_units /= state.polygon_offset_resolution() * step;
-            replay_offset_units /= state.polygon_offset_resolution() * step;
         }
-        Ok(Bias {
-            offset_factor,
-            offset_units,
-            replay_offset_units,
-            replay: compatibility_pass.is_some(),
-        })
-    }
-    pub(super) unsafe fn replay_depth_color(
-        &mut self,
-        state: &PipelineState,
-        bias: Bias,
-        batch: &Batch,
-    ) {
-        let Bias {
-            offset_factor,
-            offset_units,
-            replay_offset_units,
-            ..
-        } = bias;
-        // Reuse uploaded vertices, indices, textures and shader uniforms.
-        // The nearest unbiased depth from the first pass remains intact.
-        (self.gl.DepthMask)(0);
-        if replay_offset_units != 0. {
-            self.toggle(GL_POLYGON_OFFSET_FILL, true);
-            (self.gl.PolygonOffset)(0., replay_offset_units);
-            self.uniform_1i(self.loc("alphaMode"), 2);
-            self.uniform_1f(self.loc("alphaRef"), 255.);
-        }
-        batch.submit(&self.gl, 0, batch.count);
-        (self.gl.DepthMask)(state.depth_write as u8);
-        if replay_offset_units != 0. {
-            self.toggle(GL_POLYGON_OFFSET_FILL, state.polygon_offset);
-            (self.gl.PolygonOffset)(offset_factor, offset_units);
-            self.uniform_1i(
-                self.loc("alphaMode"),
-                if state.alpha_test {
-                    compare(state.alpha_func) as i32 - GL_NEVER as i32
-                } else {
-                    7
-                },
-            );
-            self.uniform_1f(
-                self.loc("alphaRef"),
-                (state.alpha_ref.clamp(0., 1.) * 255. + 0.5).floor(),
-            );
-        }
+        Ok((offset_factor, offset_units))
     }
     pub(super) unsafe fn setup_feedback(
         &mut self,

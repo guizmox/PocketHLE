@@ -318,16 +318,14 @@ impl Context {
             _ => {}
         }
 
-        let compatibility_pass = self
-            .combiner_programs
-            .active()
-            .is_none()
-            .then(|| self.state.intel2700g_depth_color_pass())
-            .flatten();
-        for pass in std::iter::once(&self.state).chain(compatibility_pass.as_ref()) {
-            raster::topology::visit(mode, verts, |v| {
-                raster::draw_triangle(&mut self.target, pass, &sample, stages, [v[0], v[1], v[2]]);
-            });
-        }
+        raster::topology::visit(mode, verts, |v| {
+            raster::draw_triangle(
+                &mut self.target,
+                &self.state,
+                &sample,
+                stages,
+                [v[0], v[1], v[2]],
+            );
+        });
     }
 }

@@ -5203,6 +5203,73 @@ mod tests {
         assert_eq!(c.assembled_vertices.as_ptr(), ptr);
     }
 
+    fn check_intel_projected_depth(c: &mut Context) {
+        c.driver = GlesDriver::Intel2700G;
+        c.state.intel2700g_depth_bias = true;
+        c.set_vertex_pointer(4, GL_FIXED, 0, BASE);
+        c.set_client_state(GL_VERTEX_ARRAY, true);
+        c.set_capability(GL_DEPTH_TEST, true);
+        c.set_capability(GL_BLEND, true);
+        c.set_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        let draw = |c: &mut Context, z: f32, scale: f32, color| {
+            let mut mem = FakeMem {
+                base: BASE,
+                bytes: Vec::new(),
+            };
+            for (x, y, w) in [(-1., -1., 2.), (1., -1., 4.), (-1., 1., 4.), (1., 1., 8.)] {
+                let w = w * scale;
+                mem.bytes.extend(fixeds(&[x * w, y * w, z * w, w]));
+            }
+            c.current_color = color;
+            c.draw_arrays(&mut mem, GL_TRIANGLE_STRIP, 0, 4);
+            c.sync_gpu();
+            assert_eq!(c.take_error(), GL_NO_ERROR);
+        };
+        let red = [1., 0., 0., 1.];
+        let green = [0., 1., 0., 1.];
+        for (func, sign, clear) in [(GL_LEQUAL, 1., 1.), (GL_GEQUAL, -1., 0.)] {
+            c.set_depth_func(func);
+            c.clear_depth = clear;
+            // The two planes differ by four units of 16.16 window depth.
+            // Moving a hidden primitive earlier or later cannot change the image.
+            let z = -0.5;
+            let behind = z + sign * 8. / 65536.;
+            for far_first in [true, false] {
+                c.clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                if far_first {
+                    draw(c, behind, 1., green);
+                }
+                draw(c, z, 1., red);
+                if !far_first {
+                    draw(c, behind, 1., green);
+                }
+                assert_eq!(pixel(c, 12, 51), [255, 0, 0, 255]);
+                assert_eq!(pixel(c, 51, 12), [255, 0, 0, 255]);
+                // Changing the homogeneous scale preserves Z/W and must tie.
+                for (scale, color) in [(2., green), (0.5, red)] {
+                    draw(c, z, scale, color);
+                    assert_eq!(pixel(c, 12, 51), color.map(|x| (255. * x) as u8));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn software_intel_projected_depth_uses_z_over_w() {
+        check_intel_projected_depth(&mut ctx());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires desktop GL and GLES"]
+    fn native_intel_projected_depth_uses_z_over_w() {
+        for es in [false, true] {
+            let mut c = native_ctx(es);
+            check_intel_projected_depth(&mut c);
+            assert!(c.gpu_active());
+        }
+    }
+
     fn check_goforce_raster(c: &mut Context) {
         let mut mem = FakeMem {
             base: BASE,

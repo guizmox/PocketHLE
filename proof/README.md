@@ -66,6 +66,7 @@ sources and hashes without creating copies.
 | [tank-ace-1944/README.md](tank-ace-1944/README.md) | Tank Ace 1944 rendering proof |
 | [the-mark-windows-mobile/README.md](the-mark-windows-mobile/README.md) | The Mark — Windows Mobile proof |
 | [the-quest-windows-mobile/README.md](the-quest-windows-mobile/README.md) | The Quest — Windows Mobile proof |
+| [thps2-windows-mobile/README.md](thps2-windows-mobile/README.md) | THPS2 — Intel 2700G projected depth and visibility |
 | [tower-bloxx-windows-mobile/README.md](tower-bloxx-windows-mobile/README.md) | Tower Bloxx (Digital Chocolate) — Windows Mobile |
 | [toygolf/README.md](toygolf/README.md) | Toy Golf (Fathammer): boot to main menu |
 | [valien-attack-windows-mobile/README.md](valien-attack-windows-mobile/README.md) | vAlienAttack (Windows Mobile) — compatibility report |

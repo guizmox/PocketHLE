@@ -85,7 +85,6 @@ impl Renderer {
         range: bool,
         wide_draw: bool,
         has_combiner: bool,
-        replay_offset_units: f32,
     ) -> Result<Programs, String> {
         let Inputs {
             target,
@@ -145,7 +144,6 @@ impl Renderer {
             && !state.logic_op
             && affine_texture_coordinates(vertices, stages, transforms, stream);
         let simple_eligible = self.simple_available
-            && replay_offset_units == 0.
             && affine
             && target.rgb565
             && !state.fog
@@ -178,7 +176,6 @@ impl Renderer {
         let untextured = !edited
             && state.coverage.is_none()
             && !has_combiner
-            && replay_offset_units == 0.
             && !simple
             && stages.is_empty()
             && target.rgb565

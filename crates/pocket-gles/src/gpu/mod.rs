@@ -2354,13 +2354,7 @@ impl Renderer {
         let (wide_draw, attribute_limit) = self.select_attribute_width(stages)?;
         self.resize(target.width, target.height)?;
         self.host.make_current()?;
-        let bias = self.draw_bias(state, mode)?;
-        let draw::Bias {
-            offset_factor,
-            offset_units,
-            replay_offset_units,
-            replay,
-        } = bias;
+        let (offset_factor, offset_units) = self.draw_bias(state)?;
         self.scratch.clear();
         let inputs = programs::Inputs {
             target,
@@ -2393,13 +2387,7 @@ impl Renderer {
             affine,
             simple,
             untextured,
-        } = self.select_draw_programs(
-            inputs,
-            range,
-            wide_draw,
-            combiner.is_some(),
-            replay_offset_units,
-        )?;
+        } = self.select_draw_programs(inputs, range, wide_draw, combiner.is_some())?;
         let (layout, point_sizes) = inputs.layout();
         let (draw_mode, flat_direct, direct) = draw::primitive_mode(
             mode,
@@ -2495,9 +2483,6 @@ impl Renderer {
                 }
             } else {
                 batch.submit(&self.gl, 0, batch.count);
-            }
-            if replay {
-                self.replay_depth_color(state, bias, &batch);
             }
             for (index, writes) in feedback_writes.into_iter().enumerate() {
                 if writes {
@@ -7149,8 +7134,8 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
-    #[ignore = "requires native GL/GLES; Intel opaque depth tolerance and state restoration"]
-    fn host_intel_depth_tolerance_preserves_depth_alpha_and_scaling() {
+    #[ignore = "requires native GL/GLES for Intel depth and alpha tests"]
+    fn host_intel_depth_rejects_occluded_color_across_formats_and_scales() {
         for es in [false, true] {
             for format in [0x81a5, 0x81a6] {
                 for scale in [1, 2] {
@@ -7195,28 +7180,20 @@ mod tests {
                             )
                             .unwrap();
                             let sign = if reversed { -1. } else { 1. };
-                            // The color replay can expose the slightly separated decal,
-                            // but cannot move stored depth or accumulate the tolerance.
-                            // A half-transparent overlay must blend only once.
+                            // Hidden layers must not affect color or depth.
+                            // An equal depth passes and blends once.
                             for (z, color, expected) in [
                                 (0., [0., 0., 1., 1.], [0, 0, 255]),
-                                (sign * 0.0003, [1., 0., 0., 1.], [255, 0, 0]),
-                                (sign * 0.0007, [0., 1., 0., 1.], [255, 0, 0]),
-                                (sign * 0.0003, [0., 1., 0., 0.5], [255, 0, 0]),
+                                (sign * 0.0003, [1., 0., 0., 1.], [0, 0, 255]),
+                                (sign * 0.0007, [0., 1., 0., 1.], [0, 0, 255]),
+                                (sign * 0.0003, [0., 1., 0., 0.5], [0, 0, 255]),
+                                (0., [1., 0., 0., 1.], [255, 0, 0]),
                                 (0., [0., 1., 0., 0.5], [128, 128, 0]),
                             ] {
                                 let vertices = triangle(color, z);
                                 raster::draw_triangle(
                                     &mut cpu,
                                     &state,
-                                    &|_, _, _| None,
-                                    &[],
-                                    vertices,
-                                );
-                                let pass = state.intel2700g_depth_color_pass().unwrap();
-                                raster::draw_triangle(
-                                    &mut cpu,
-                                    &pass,
                                     &|_, _, _| None,
                                     &[],
                                     vertices,
@@ -7243,8 +7220,7 @@ mod tests {
                                 }
                                 assert_eq!(cpu.depth[16 * 32 + 16], 0.5);
                             }
-                            // The extra pass must restore depth writes, alpha testing,
-                            // polygon offset and uniform state before an ordinary draw.
+                            // Switching profiles leaves the same depth and blend state.
                             state.intel2700g_depth_bias = false;
                             let nearer = triangle([0., 0., 1., 0.5], -sign * 0.01);
                             let hidden = triangle([1., 1., 1., 1.], -sign * 0.005);
