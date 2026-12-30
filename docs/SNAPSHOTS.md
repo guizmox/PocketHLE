@@ -82,8 +82,14 @@ cargo test --locked -p pocket-library --lib snapshot_slot_is_optional_and_replac
 
 To reproduce the cross-read in **disposable checkouts**, apply only the
 test module declaration and [test harness](../crates/pocket-core/src/snapshot_v092_tests.rs)
-to the original tag, with a copy of the frozen fixture. Use a separate target
-directory for each revision. From the writer checkout, set
+to the original tag, with a copy of the frozen fixture. In the **v0.9.2
+test harness only**, replace `state.activate_preserving_focus(OWNER);` with
+`state.active_window = OWNER;` and `state.active_window()` with
+`state.active_window`. That revision predates the kernel accessors.
+Leave both implementations of the reader and writer untouched.
+
+Use a separate target directory for each revision.
+From the writer checkout, set
 `POCKETHLE_EXPORT_TEST_SESSION` to a new absolute file path for just the
 `snapshot::v092::current_session_resumes` test. It refuses to overwrite an
 existing file. In the disposable reader checkout, copy the output over the

@@ -334,6 +334,7 @@ mod tests {
                 set_driver(profile);
                 set_egl_surface_format(format);
                 assert_eq!(Config::handles(), handles, "{profile:?} {format:?}");
+                let mut parked = Vec::new();
                 for (handle, id, bits, samples, types) in [
                     (
                         CONFIG_HANDLE,
@@ -365,8 +366,35 @@ mod tests {
                                 "{profile:?} {format:?} {handle:#x} {key:#x}"
                             );
                         }
+                        // One resolved pixel and one pixel per sample. Use the
+                        // independent expectations above, not the descriptor.
+                        let rest = 4 * 1024 * 1024 - (1 + samples as u32);
+                        let fits = |pixels| {
+                            within_surface_budget(
+                                [(pixels, 1, CONFIG_HANDLE), (1, 1, handle)].into_iter(),
+                            )
+                        };
+                        assert!(fits(rest));
+                        assert!(!fits(rest + 1));
+                        let image = allocate_surface(4, 4, None, handle);
+                        assert_ne!(image, EGL_NO_SURFACE);
+                        parked.push((image, handle, bits, samples));
                     }
                 }
+                let saved = capture_egl_session().unwrap();
+                reset_for_session();
+                saved.restore().unwrap();
+                assert_eq!(Config::handles(), handles);
+                SURFACES.with(|slot| {
+                    let display = slot.borrow();
+                    for (id, handle, bits, samples) in parked {
+                        let image = &display.images[&id];
+                        let buffers = image.buffers.as_ref().unwrap();
+                        assert_eq!(image.config, handle);
+                        assert_eq!(buffers.target.rgb565, bits == 16);
+                        assert_eq!(buffers.sample_count(), samples as u32);
+                    }
+                });
             }
         }
         reset_for_session();

@@ -285,6 +285,51 @@ python -m pip install -r tools/requirements-markdown-links.txt
 python tools/check-markdown-links.py
 ```
 
+### Focused regression checks
+
+Start with the [source map](AGENTS.md#where-to-trace-a-regression). From the
+workspace root, run the group for the path you changed. Check the names and
+the number of passing tests in each group. A filter that matches zero tests
+can exit successfully.
+
+```sh
+# Launcher choices, filters and return from a game
+python3 tools/check-jni.py
+python3 tools/tests/test_frontend_parity.py
+cargo test --locked -p pocket-desktop --bin pockethle-gui -- --test-threads=1 library_view:: frontend_choices:: launcher_return_tests::
+
+# Concurrent writers, interrupted moves, reopening and retry
+cargo test --locked -p pocket-library --lib -- --test-threads=1 import_review::tests:: persistence_tests:: snapshot_slot_is_optional
+
+# Guest window transitions, including cold restore
+cargo test --locked -p pocket-winceapi --lib -- --test-threads=1 nested_modal_ explicit_non_tabstop_focus modal_return_preserves pocket_pc_two_minimize taskbar_switch_raises first_show_activates
+
+# EGL storage and the full ARM session fixture
+cargo test --locked -p pocket-winceapi --lib -- --test-threads=1 gles::egl_config:: gles::snapshot:: gles::multisample_tests::
+cargo test --locked -p pocket-core --features unicorn --lib -- --test-threads=1 snapshot::v092:: frozen_wince12_process
+```
+
+For the import race, expect exactly one winner. After reopening, the
+installed bytes must belong to that writer. If recovery fails, compare
+the catalogue, manifest, save and snapshot slot before retrying on a fresh
+copy. Reverting source code cannot undo a write to an installation.
+
+On Linux, run the separate Mesa group to exercise the ignored GPU paths.
+The launcher checks seven renderer cases and the Intel EGL round trip in
+separate test binaries. Inspect both logs in `target/hardware-diag/`.
+
+```sh
+python3 tools/hardware-diag/tests/test_runner.py
+EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+  python3 tools/hardware-diag/run.py --only mesa
+```
+
+For a rollback rehearsal, use a disposable worktree and a temporary library.
+Record both revisions and keep a snapshot from each. Follow the
+[cross-reader procedure](SNAPSHOTS.md#full-arm-session-compatibility-fixture)
+in both directions. Check that the restored guest reaches exit code 42.
+Record device-only tests separately from host checks.
+
 ### Display shader checks
 
 On Linux with EGL, desktop OpenGL and OpenGL ES 3, run the presenter tests

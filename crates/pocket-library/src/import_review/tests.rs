@@ -147,3 +147,43 @@ fn another_handle_installing_during_review_wins() {
         b"installed"
     );
 }
+
+#[test]
+fn concurrent_prepared_imports_publish_only_the_winners_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let payloads = [b"blue", b"gold"];
+    // The fixture reuses one ZIP path. Finish both independent reviews before racing.
+    let imports = payloads.map(|payload| {
+        let library = Library::open(&root).unwrap();
+        let pending = library
+            .prepare_import(update_fixture(dir.path(), payload))
+            .unwrap();
+        assert_eq!(pending.next_review(), ImportReview::Ready);
+        (library, pending)
+    });
+    let staging = imports.each_ref().map(|(_, p)| p.staging.path().to_owned());
+    let start = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let writers = imports.map(|(mut library, pending)| {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                library.apply_prepared_import(pending, false)
+            })
+        });
+        writers.map(|writer| writer.join().unwrap())
+    });
+    let winner = match results {
+        [Ok(_), Err(LibraryError::CatalogueChanged)] => 0,
+        [Err(LibraryError::CatalogueChanged), Ok(_)] => 1,
+        other => panic!("expected one import and one conflict, got {other:?}"),
+    };
+    for path in staging {
+        assert!(!path.try_exists().unwrap());
+    }
+    let reopened = Library::open(&root).unwrap();
+    assert_eq!(reopened.games().len(), 1);
+    let data = reopened.games()[0].extracted_dir(&root).join("data.bin");
+    assert_eq!(fs::read(data).unwrap(), payloads[winner]);
+}

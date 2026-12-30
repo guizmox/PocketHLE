@@ -727,6 +727,20 @@ file is under a subdirectory. Find the root across `bin/`, `resources/GUI/`
 and other descendants to preserve installation paths and resource enumeration.
 `nested_install_subdirectories_share_their_true_root` pins the contract.
 
+### Where to trace a regression
+
+Use the [focused checks](BUILD.md#focused-regression-checks) for these paths.
+Source paths below are relative to each package's `src/` directory.
+
+| Symptom | Start here | What to check first |
+|---|---|---|
+| A tab or the selected game changes after filtering | `pocket-desktop/app/library_view.rs` and `app/frontend_choices.rs` | Compare the selected game ID with the visible IDs. For tab order, compare both frontends with `pocket-library/tests/data/frontend-parity.tsv`. Follow game exit in `runner.rs`. |
+| An import prompt is missing | `pocket-library/import_review.rs` | Follow `prepare_import`, `next_review` and `apply_prepared_import`. Inspect the staged entries before confirming. Cancelling must leave the installation intact. |
+| An import loses a race or stops mid-update | `pocket-library/import_publish.rs` and `catalogue.rs` | Trace `lock_current_catalogue` before the moves. A stale writer gets `CatalogueChanged`. On a copy, inspect the undo journal before opening the library, since opening can run `transaction::recover`. |
+| A modal dialog returns focus to the wrong control | `pocket-winceapi/coredll/dialogs.rs` | Compare the pair saved in `begin_modal_dialog` with the pair passed to `KernelState::restore_dialog_owner` on exit. The active HWND and the focused child can differ. Check [activation rules](WINCE-RUNTIME.md#active-window-and-keyboard-focus) before changing message order. |
+| A saved display fails to resume | `pocket-winceapi/gles/egl_config.rs` and `gles/snapshot.rs` | Compare the saved handle and sample planes with `SurfaceSpec::lookup`. Display-local IDs can repeat. Validation must work while a different display is active. |
+| An ARM session resumes at the wrong instruction | `pocket-core/snapshot_v092_tests.rs` and `snapshot.rs` | Verify section versions, the saved PC, the owner/focus pair and the guest exit code. Keep the [frozen fixture](SNAPSHOTS.md#full-arm-session-compatibility-fixture) unchanged. |
+
 ## 15. Image and thread memory lifetimes
 
 See the [runtime lifecycle rules](WINCE-RUNTIME.md#image-and-thread-lifetimes) for
