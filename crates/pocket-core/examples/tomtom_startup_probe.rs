@@ -165,7 +165,10 @@ fn main() -> anyhow::Result<()> {
                 });
             eprintln!(
                 "MAPDIAG CLICK DONE windows={:?} active={:x} wndproc={:x} procs={:?}",
-                state.window_rects, state.active_window, state.wnd_proc, state.window_procs
+                state.window_rects,
+                state.active_window(),
+                state.wnd_proc,
+                state.window_procs
             );
         }
         if last.elapsed() >= Duration::from_secs(2) {

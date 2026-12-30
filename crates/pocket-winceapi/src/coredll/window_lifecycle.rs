@@ -915,7 +915,7 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
             *style &= !0x1000_0000;
         }
     }
-    let previous = ctx.kernel.active_window;
+    let previous = ctx.kernel.active_window();
     let notify_activation =
         ctx.kernel.ce_version.is_some() || (hwnd == FAKE_HWND && ctx.kernel.is_gizmondo());
     let activate = show
@@ -1065,7 +1065,7 @@ fn finish_position_change(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcom
             _ => false,
         };
         if next
-            && ctx.kernel.active_window == hwnd
+            && ctx.kernel.active_window() == hwnd
             && ctx.kernel.pocket_pc_main_window(hwnd)
             && ctx.kernel.window_styles.get(&hwnd).is_some_and(|s| s.1 & WS_EX_NOACTIVATE == 0)
             // WINDOWPOS starts at frame word 2. Its seventh word is flags.
@@ -3179,8 +3179,8 @@ pub(super) fn get_desktop_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 }
 
 pub(super) fn active_window(kernel: &KernelState) -> u32 {
-    if kernel.active_window != 0 || kernel.pocket_pc_minimized() {
-        kernel.active_window
+    if kernel.active_window() != 0 || kernel.pocket_pc_minimized() {
+        kernel.active_window()
     } else {
         FAKE_HWND
     }
@@ -3227,7 +3227,7 @@ pub(crate) fn focus_belongs_to_window(kernel: &KernelState, focus: u32, active: 
 }
 
 pub(super) fn focus_belongs_to_active(kernel: &KernelState, focus: u32) -> bool {
-    focus_belongs_to_window(kernel, focus, kernel.active_window)
+    focus_belongs_to_window(kernel, focus, kernel.active_window())
 }
 /// PostKeybdMessage explicitly addresses the active guest window. Its
 /// characters take the same queue as other posted WinCE messages.

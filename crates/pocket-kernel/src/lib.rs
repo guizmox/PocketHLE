@@ -2957,6 +2957,12 @@ impl KernelState {
             && self.is_taskbar_application_window(hwnd)
     }
 
+    /// Raw active HWND, independent of keyboard focus. Zero is preserved here.
+    /// The WinCE API applies its own fallback for GetActiveWindow.
+    pub fn active_window(&self) -> u32 {
+        self.active_window
+    }
+
     pub fn pocket_pc_minimized(&self) -> bool {
         self.active_window == 0
             && self

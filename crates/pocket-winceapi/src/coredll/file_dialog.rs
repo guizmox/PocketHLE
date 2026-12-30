@@ -432,7 +432,7 @@ fn begin(ctx: &mut CallCtx<'_>, save: bool) -> Result<Option<FileDialog>, Kernel
         frame: capture_callback_frame(ctx)?,
         ofn,
         hwnd,
-        previous_active: ctx.kernel.active_window,
+        previous_active: ctx.kernel.active_window(),
         previous_focus: ctx.kernel.controls.focus,
         directory,
         entries: Vec::new(),
@@ -967,7 +967,7 @@ mod tests {
         assert!(children
             .iter()
             .all(|h| !kernel.window_threads.contains_key(h) && kernel.controls.get(*h).is_none()));
-        assert_eq!(kernel.active_window, previous);
+        assert_eq!(kernel.active_window(), previous);
         assert_eq!(kernel.controls.focus, previous_focus);
         assert_eq!(kernel.vfs.default_dir(), "\\");
         assert_eq!(

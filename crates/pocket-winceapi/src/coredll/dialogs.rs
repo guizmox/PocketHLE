@@ -205,7 +205,7 @@ fn begin_modal_dialog(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutcome>, 
             // park forever on a dialog that can never call `EndDialog`.
             return Ok(Some(DispatchOutcome::ReturnedR0(1)));
         }
-        let previous_active = ctx.kernel.active_window;
+        let previous_active = ctx.kernel.active_window();
         let previous_focus = ctx.kernel.controls.focus;
         // Each nested dialog owns its panel, children and procedure. Reusing
         // the outer handle overwrites both its controls and its continuation.

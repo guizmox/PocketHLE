@@ -155,10 +155,10 @@ pub fn register(d: &mut WinCeDispatcher) {
 fn sh_full_screen(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let hwnd = ctx.arg_u32(0)?;
     let flags = ctx.arg_u32(1)?;
-    let active = if ctx.kernel.active_window == 0 {
+    let active = if ctx.kernel.active_window() == 0 {
         0xdead0001
     } else {
-        ctx.kernel.active_window
+        ctx.kernel.active_window()
     };
     let known = hwnd == 0xdead0001
         || ctx.kernel.window_rects.contains_key(&hwnd)
@@ -623,8 +623,8 @@ mod taskbar_tests {
         )
         .unwrap();
         k.active_window = 0xdead0001;
-        k.window_rects.insert(k.active_window, (0, 26, 240, 268));
-        k.window_visibility.insert(k.active_window, true);
+        k.window_rects.insert(k.active_window(), (0, 26, 240, 268));
+        k.window_visibility.insert(k.active_window(), true);
         assert_eq!(
             call(
                 &mut cpu,

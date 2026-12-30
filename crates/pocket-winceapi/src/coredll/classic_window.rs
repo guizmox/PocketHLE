@@ -91,7 +91,7 @@ pub(super) fn activate(kernel: &mut KernelState, hwnd: u32) {
     if kernel.posted_messages.len() > 253 {
         return;
     }
-    let old = kernel.active_window;
+    let old = kernel.active_window();
     if old != hwnd {
         let previous_focus = kernel.controls.focus;
         if old != 0 && kernel.window_procs.contains_key(&old) {
@@ -259,7 +259,7 @@ pub(super) fn take_input(
         || ctx
             .kernel
             .controls
-            .panel(ctx.kernel.active_window)
+            .panel(ctx.kernel.active_window())
             .is_some()
     {
         return None;

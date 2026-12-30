@@ -45,7 +45,7 @@ impl Taskbar {
             self.completed.insert(source, (owner, handle));
             false
         });
-        self.processes.insert(pid, (state.active_window, windows));
+        self.processes.insert(pid, (state.active_window(), windows));
 
         let registration = state.shell_registration.taskbar.map(|(hwnd, _)| hwnd);
         let ce6_or_later = state.is_ce6_or_later_image();

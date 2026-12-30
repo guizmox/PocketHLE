@@ -308,7 +308,7 @@ fn show_prompt(ctx: &mut CallCtx<'_>, f: Frame) -> Result<DispatchOutcome, Kerne
         .flat_map(u16::to_le_bytes)
         .collect();
     ctx.cpu.write_mem(buffer + 608, &title)?;
-    let owner = ctx.kernel.active_window;
+    let owner = ctx.kernel.active_window();
     let flags = f.arg(ctx, 3)?;
     for (off, v) in [
         (0, 76),

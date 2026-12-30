@@ -410,6 +410,31 @@ the sender with failure. Combined message/object waits use the shared
 readiness predicate. Ordinary object waits leave pending sends in the
 GUI queue.
 
+### Active window and keyboard focus
+
+Use `KernelState::active_window()` to read the stored HWND, including zero.
+The WinCE helper in `coredll/window_lifecycle.rs` applies a separate guest
+policy. With no stored HWND it returns the main window unless Pocket PC is
+minimized. A focused edit control may belong to a different HWND. Reading
+the active window must never move focus, raise a panel or post a message.
+
+Direct writes still belong to these transitions. The paths below are relative
+to the kernel or to WinCE API's `coredll` directory.
+
+| Owner | Transition |
+|---|---|
+| Kernel `initial_state.rs`, `kernel_snapshot_install.rs` | Start at zero or restore the saved HWND without synthesizing events. Capture uses the WinCE record `0x081d`, version 1, one `u32`. |
+| Kernel `console.rs` | Make the newly created console window active. |
+| Kernel `window_cleanup.rs` | Retire file dialogs and control panels, or choose the next visible classic window when the active HWND disappears. |
+| `window_lifecycle.rs` | Activate on creation or show, handle explicit activation, minimize Pocket PC and apply a taskbar request in the owning process. |
+| `classic_window.rs` | Transfer activation and focus, including Pocket PC restore. |
+| `dialogs.rs` | Enter and unwind modal dialogs, restore the previous owner and activate modeless dialogs. |
+| `control_panel.rs`, `file_dialog.rs` | Save the previous active window and activate the system dialog. |
+
+Tests can seed the raw field to reproduce guest state. In particular,
+`snapshot_v092_tests.rs` keeps the active owner distinct from its focused
+child. The session taskbar and CLI probes observe the raw HWND.
+
 ## Bitmap transfers and compatibility responses
 
 `SetDIBits` and `GetDIBits` transfer partial or full scan lines between an

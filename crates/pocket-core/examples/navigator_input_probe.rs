@@ -92,7 +92,7 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                     if let Some(path) = line.strip_prefix("dump ") {
-                        let mut details = format!("active={:x} focus={:x}\ncontrols={:#?}\n", state.active_window, state.controls.focus, state.controls);
+                        let mut details = format!("active={:x} focus={:x}\ncontrols={:#?}\n", state.active_window(), state.controls.focus, state.controls);
                         details.push_str(&format!("list_frames={:?}\ncolor_frames={:?}\nposted={:?}\n",state.gdi.list_paint_frames,state.gdi.control_color_frames,state.posted_messages));
                         let mut windows: Vec<_> = state.window_dcs.iter().collect();
                         windows.sort_by_key(|(h, _)| **h);
@@ -113,7 +113,7 @@ fn main() -> anyhow::Result<()> {
                     if *line == "windows" {
                         log::info!(
                             "active={:x} focus={:x} controls={:#?}",
-                            state.active_window,
+                            state.active_window(),
                             state.controls.focus,
                             state.controls
                         );
@@ -162,7 +162,7 @@ fn main() -> anyhow::Result<()> {
         "requested_stop={stopped} modules={} framebuffer={} active=0x{:08x}",
         state.loaded_modules().len(),
         state.framebuffer.frame_counter,
-        state.active_window
+        state.active_window()
     );
     state.framebuffer.write_ppm(out)?;
     if legacy {

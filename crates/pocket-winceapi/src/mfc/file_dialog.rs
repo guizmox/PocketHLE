@@ -85,7 +85,7 @@ fn modal(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let owner = if parent != 0 {
         word(ctx, parent + 0x20)?
     } else {
-        ctx.kernel.active_window
+        ctx.kernel.active_window()
     };
     put(ctx, object + OFN + 4, owner)?;
     let service = if word(ctx, object + OPEN)? != 0 {

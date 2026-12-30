@@ -615,7 +615,7 @@ fn begin(ctx: &mut CallCtx<'_>, index: usize, info: Applet) -> Result<ControlPan
     let (x, y) = ((sw - w) / 2, (sh - h) / 2);
     let instance = module(ctx);
     let caption = label(ctx, instance, info.string + 2, info.name)?;
-    let previous_active = ctx.kernel.active_window;
+    let previous_active = ctx.kernel.active_window();
     let previous_focus = ctx.kernel.controls.focus;
     dialogs::register_modal_panel(ctx.kernel, hwnd, frame.args[0], (x, y, w, h), caption, 2);
     ctx.kernel.active_window = hwnd;
@@ -1230,7 +1230,7 @@ mod tests {
         ctx.kernel.controls.get_mut(notes).unwrap().text = "Unsaved notes".into();
         let tab = state.tab;
         finish(&mut ctx, state).unwrap();
-        assert_eq!(ctx.kernel.active_window, 0x111);
+        assert_eq!(ctx.kernel.active_window(), 0x111);
         assert_eq!(ctx.kernel.controls.focus, 0x222);
         assert!(ctx.kernel.controls.get(tab).is_none());
         assert!(ctx.kernel.controls.get(notes).is_none());

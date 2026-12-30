@@ -59,7 +59,7 @@ fn assert_resume(bytes: &[u8]) {
     assert_eq!(restored.point.pc, 0x11004);
     assert_eq!(destination.cpu.read_reg(ArmReg::R0).unwrap(), 40);
     let state = &mut destination.process.as_mut().unwrap().state;
-    assert_eq!(state.active_window, OWNER);
+    assert_eq!(state.active_window(), OWNER);
     assert_ne!(state.controls.focus, OWNER);
     let child = state.controls.get(state.controls.focus).unwrap();
     assert_eq!(

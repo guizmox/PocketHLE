@@ -446,7 +446,7 @@ fn gui_thread_exit_retires_window_tree_and_paint_owners_without_destroy_window()
     assert!(!k.window_classes.contains_key(&child));
     assert!(k.window_classes.contains_key(&0x112));
     assert!(k.control_panel.is_none());
-    assert_eq!(k.active_window, 0x112);
+    assert_eq!(k.active_window(), 0x112);
     assert!(k.window_aux.properties.is_empty());
     assert!(!k.posted_messages.iter().any(|m| m.0 == child));
     assert!(k.gdi.dc(dc).is_none());

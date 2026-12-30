@@ -167,7 +167,7 @@ fn main() -> anyhow::Result<()> {
             stage += 1;
             last = Instant::now();
             if std::env::var_os("POCKETHLE_PROBE_WINDOWS").is_some() {
-                eprintln!("WINDOWS active={:08x} focus={:08x} direct={:08x} rects={:?} styles={:?} parents={:?} visible={:?} procs={:?}", state.active_window, state.controls.focus, state.controls.direct_surface_hwnd, state.window_rects, state.window_styles, state.window_parents, state.window_visibility, state.window_procs);
+                eprintln!("WINDOWS active={:08x} focus={:08x} direct={:08x} rects={:?} styles={:?} parents={:?} visible={:?} procs={:?}", state.active_window(), state.controls.focus, state.controls.direct_surface_hwnd, state.window_rects, state.window_styles, state.window_parents, state.window_visibility, state.window_procs);
             }
             eprintln!(
                 "PROGRESS {:?} frame={} windows={} threads={}",

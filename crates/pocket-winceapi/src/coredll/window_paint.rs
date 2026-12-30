@@ -200,7 +200,7 @@ fn window_class_brush_paint(
 pub(super) fn erase_window_background(ctx: &mut CallCtx<'_>) {
     ctx.kernel.window_background_erase_pending = false;
     let paint =
-        window_class_brush_paint(ctx, ctx.kernel.active_window, GDI_SCREEN_DC).or_else(|| {
+        window_class_brush_paint(ctx, ctx.kernel.active_window(), GDI_SCREEN_DC).or_else(|| {
             ctx.kernel
                 .window_background
                 .map(|color| pocket_kernel::gdi::BrushPaint::Solid(colorref_to_rgb565(color)))

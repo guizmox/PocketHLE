@@ -578,7 +578,7 @@ fn present_guest_video(
     }
     // A native topmost popup can cover just part of the renderer's window.
     // Keep its pixels intact even when another decoded frame arrives.
-    let foreground = kernel.active_window;
+    let foreground = kernel.active_window();
     let occlusion = if foreground != owner
         && foreground != movie.notify
         && kernel

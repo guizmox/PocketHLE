@@ -81,7 +81,7 @@ fn choose(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let data = dialog_template();
     ctx.cpu.write_mem(p + DIALOG, &data)?;
     let proc = super::callbacks::service(ctx, PROC)?;
-    let parent = ctx.kernel.active_window;
+    let parent = ctx.kernel.active_window();
     f.call_service(
         ctx,
         2,

@@ -57,7 +57,7 @@ fn edit_target(ctx: &CallCtx<'_>) -> u32 {
         }
         // Explicit PocketPC SIP requests also work for custom WM_CHAR windows.
         // EDIT controls retain their stricter enabled/read-only/visibility rules.
-        for hwnd in [focus, ctx.kernel.active_window] {
+        for hwnd in [focus, ctx.kernel.active_window()] {
             if hwnd != 0
                 && ctx
                     .kernel
@@ -198,7 +198,7 @@ pub(crate) fn message(
                         .controls
                         .get(target)
                         .map(|c| c.parent)
-                        .unwrap_or(ctx.kernel.active_window);
+                        .unwrap_or(ctx.kernel.active_window());
                     post(ctx, active, 0x200, 0, 0);
                 }
                 0x30..=0x39 | 0x41..=0x5a | 0xbd | 0xbe => post(
@@ -228,7 +228,7 @@ fn notify(ctx: &mut CallCtx<'_>) {
         .modal_dialog
         .as_ref()
         .map(|d| d.hwnd)
-        .unwrap_or(ctx.kernel.active_window);
+        .unwrap_or(ctx.kernel.active_window());
     post(ctx, owner, 0x1a, 0xe0, 0);
 }
 pub(crate) fn sip_show(ctx: &mut CallCtx<'_>, show: bool) {

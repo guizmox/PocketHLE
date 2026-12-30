@@ -53,7 +53,7 @@ pub(super) fn refresh_nonclient(kernel: &mut KernelState, hwnd: u32) {
         metrics,
         windowing::FrameContent {
             title,
-            active: kernel.active_window == hwnd,
+            active: kernel.active_window() == hwnd,
             pressed: None,
             face: Some(&font),
             icon: kernel.window_icon(hwnd),

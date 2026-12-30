@@ -1159,7 +1159,7 @@ impl pocket_core::kernel::FrameHook for LiveInputHook {
             }
             if line == "windows" {
                 log::info!("window snapshot: active=0x{:08x} focus=0x{:08x} classes={:?} parents={:?} styles={:?} rects={:?} controls={:#?}",
-                                    state.active_window, state.controls.focus, state.window_classes,
+                                    state.active_window(), state.controls.focus, state.window_classes,
                                     state.window_parents, state.window_styles, state.window_rects, state.controls);
                 continue;
             }

@@ -567,7 +567,7 @@ fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_owner
     assert_eq!(super::input_window_thread(&k), 1);
     // Merely selecting a recipient must not consume input or change focus.
     assert_eq!(k.pending_input.len(), 1);
-    assert_eq!(k.active_window, desktop);
+    assert_eq!(k.active_window(), desktop);
     k.controls.pointer_capture.insert(0, desktop);
     assert_eq!(super::input_window_thread(&k), 0);
     k.controls.pointer_capture.clear();
@@ -588,7 +588,7 @@ fn pointer_input_wakes_the_window_owner_without_moving_keyboard_or_capture_owner
         super::next_host_input_message(&mut ctx),
         Some((bar, WM_LBUTTONDOWN, 1, (16 << 16) | 10))
     );
-    assert_eq!(k.active_window, bar);
+    assert_eq!(k.active_window(), bar);
     k.pending_input.push_back(InputEvent::KeyDown { vk: 13 });
     k.controls.focus = desktop;
     k.active_window = desktop;

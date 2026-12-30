@@ -554,7 +554,7 @@ pub(crate) fn service_input(ctx: &mut CallCtx<'_>) -> Result<Option<DispatchOutc
     };
     if let Some(hwnd) = hwnd {
         if ctx.kernel.modal.is_none()
-            && ctx.kernel.active_window == hwnd
+            && ctx.kernel.active_window() == hwnd
             && window_is_visible(ctx.kernel, hwnd)
         {
             for _ in 0..64 {

@@ -53,7 +53,7 @@ pub(super) fn controls_take_input(
     if let Some(panel) = ctx
         .kernel
         .controls
-        .panel(ctx.kernel.active_window)
+        .panel(ctx.kernel.active_window())
         .filter(|panel| {
             panel.visible
                 && (!panel.uses_navigation_bar() || ctx.kernel.pocket_pc_taskbar_visible())
@@ -1436,12 +1436,12 @@ pub(super) fn restore_active_dialog_focus(kernel: &mut KernelState) {
 }
 
 pub(super) fn active_dialog_focus(kernel: &KernelState) -> Option<u32> {
-    if kernel.active_window == 0 || focus_belongs_to_active(kernel, kernel.controls.focus) {
+    if kernel.active_window() == 0 || focus_belongs_to_active(kernel, kernel.controls.focus) {
         return None;
     }
     if let Some(target) = kernel
         .window_extra
-        .get(&(kernel.active_window, -1201))
+        .get(&(kernel.active_window(), -1201))
         .copied()
     {
         if focus_belongs_to_active(kernel, target)
@@ -1456,7 +1456,7 @@ pub(super) fn active_dialog_focus(kernel: &KernelState) -> Option<u32> {
     }
     kernel
         .controls
-        .children_of(kernel.active_window)
+        .children_of(kernel.active_window())
         .into_iter()
         .find(|h| {
             kernel.controls.get(*h).is_some_and(|c| {

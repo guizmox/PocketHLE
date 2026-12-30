@@ -2763,8 +2763,10 @@ fn activating_a_child_does_not_replace_the_active_modal_dialog() {
         kernel: &mut kernel,
         thunk: &thunk,
     };
+    super::tests::assert_window_state(ctx.kernel, (dialog, 0), &[], &[], &[], &[]);
     assert_eq!(call(&mut ctx, set_active_window, &[child]), 0);
-    assert_eq!(ctx.kernel.active_window, dialog);
+    super::tests::assert_window_state(ctx.kernel, (dialog, 0), &[], &[], &[], &[]);
+    assert_eq!(ctx.kernel.active_window(), dialog);
 }
 
 #[test]
@@ -3659,6 +3661,7 @@ fn nested_modal_has_its_own_window_and_restores_both_callers() {
         kernel: &mut kernel,
         thunk: &thunk,
     };
+    super::tests::assert_modal_stack(ctx.kernel, &[]);
     for (reg, value) in [
         (ArmReg::R0, 0x10000),
         (ArmReg::R1, 0x2000),
@@ -3675,6 +3678,7 @@ fn nested_modal_has_its_own_window_and_restores_both_callers() {
         DispatchOutcome::JumpTo(0x2300)
     );
     let outer = ctx.kernel.modal_dialog.as_ref().unwrap().hwnd;
+    super::tests::assert_modal_stack(ctx.kernel, &[outer]);
     assert_eq!(ctx.cpu.read_reg(ArmReg::R3).unwrap(), 0x55);
     ctx.kernel.modal_dialog.as_mut().unwrap().dispatched = Some(77);
     for (reg, value) in [
@@ -3695,6 +3699,7 @@ fn nested_modal_has_its_own_window_and_restores_both_callers() {
     assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_INITDIALOG);
     assert_eq!(ctx.cpu.read_reg(ArmReg::R3).unwrap(), 0x66);
     let inner = ctx.kernel.modal_dialog.as_ref().unwrap().hwnd;
+    super::tests::assert_modal_stack(ctx.kernel, &[outer, inner]);
     assert_ne!(outer, inner);
     assert!(ctx.kernel.controls.panel(outer).is_some());
     assert!(ctx.kernel.controls.panel(inner).is_some());
@@ -3719,7 +3724,8 @@ fn nested_modal_has_its_own_window_and_restores_both_callers() {
     );
     assert_eq!(ctx.cpu.read_reg(ArmReg::Sp).unwrap(), 0x1700);
     assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x4444);
-    assert_eq!(ctx.kernel.active_window, outer);
+    super::tests::assert_modal_stack(ctx.kernel, &[outer]);
+    assert_eq!(ctx.kernel.active_window(), outer);
     assert!(ctx.kernel.controls.panel(inner).is_none());
     assert!(ctx.kernel.controls.panel(outer).is_some());
     assert_eq!(ctx.kernel.modal_dialog.as_ref().unwrap().hwnd, outer);
@@ -3731,7 +3737,8 @@ fn nested_modal_has_its_own_window_and_restores_both_callers() {
     assert_eq!(ctx.cpu.read_reg(ArmReg::Sp).unwrap(), 0x1800);
     assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x3333);
     assert!(ctx.kernel.modal_dialog.is_none());
-    assert_eq!(ctx.kernel.active_window, FAKE_HWND);
+    super::tests::assert_modal_stack(ctx.kernel, &[]);
+    assert_eq!(ctx.kernel.active_window(), FAKE_HWND);
 }
 
 #[test]

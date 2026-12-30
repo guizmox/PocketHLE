@@ -666,7 +666,7 @@ fn set_window_pos_puts_a_topmost_popup_above_an_existing_native_window() {
         thunk: &thunk,
     };
     apply_window_pos_values(&mut ctx, [popup, u32::MAX, 0, 0, 20, 20, 0x40]);
-    assert_eq!(ctx.kernel.active_window, popup);
+    assert_eq!(ctx.kernel.active_window(), popup);
     assert_eq!(classic_window::window_at(ctx.kernel, 5, 5), Some(popup));
     ctx.kernel.present_window_surfaces();
     let offset = ((5 * ctx.kernel.framebuffer.width + 5) * 2) as usize;
@@ -1906,11 +1906,13 @@ fn modal_pump_unwinds_after_destroy_window_without_overriding_end_dialog() {
             kernel: &mut kernel,
             thunk: &dialog,
         };
+        assert_modal_stack(ctx.kernel, &[]);
         assert_eq!(
             dialog_box_indirect_param_w(&mut ctx).unwrap(),
             DispatchOutcome::JumpTo(0x10200)
         );
         let hwnd = ctx.kernel.modal_dialog.as_ref().unwrap().hwnd;
+        assert_modal_stack(ctx.kernel, &[hwnd]);
         if let Some(value) = answer {
             ctx.cpu.write_reg(ArmReg::R0, hwnd).unwrap();
             ctx.cpu.write_reg(ArmReg::R1, value).unwrap();
@@ -1934,6 +1936,7 @@ fn modal_pump_unwinds_after_destroy_window_without_overriding_end_dialog() {
             DispatchOutcome::ReturnedR0(1)
         );
         assert!(!ctx.kernel.window_classes.contains_key(&hwnd));
+        assert_modal_stack(ctx.kernel, &[]);
         ctx.thunk = &dialog;
         assert_eq!(
             dialog_box_indirect_param_w(&mut ctx).unwrap(),
@@ -1941,7 +1944,8 @@ fn modal_pump_unwinds_after_destroy_window_without_overriding_end_dialog() {
         );
         assert!(ctx.kernel.modal_dialog.is_none());
         assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x10400);
-        assert_eq!(ctx.kernel.active_window, FAKE_HWND);
+        assert_modal_stack(ctx.kernel, &[]);
+        assert_eq!(ctx.kernel.active_window(), FAKE_HWND);
         assert!(ctx.kernel.controls.panel(hwnd).is_none());
     }
 }
@@ -2016,7 +2020,7 @@ fn modal_dialog_waits_past_legacy_limit_and_restores_original_call_after_answer(
         assert_eq!(ctx.cpu.read_reg(ArmReg::Lr).unwrap(), 0x10400);
         assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), 0x2000);
         assert!(ctx.kernel.modal_dialog.is_none());
-        assert_eq!(ctx.kernel.active_window, FAKE_HWND);
+        assert_eq!(ctx.kernel.active_window(), FAKE_HWND);
         assert_eq!(ctx.kernel.controls.focus, owner_edit);
     }
 }
@@ -5962,13 +5966,59 @@ fn hidden_main_window_waits_for_explicit_show_before_sizing_and_focus() {
         DispatchOutcome::JumpTo(0x10000)
     );
     assert_eq!(ctx.cpu.read_reg(ArmReg::R1).unwrap(), WM_SIZE);
-    assert_eq!(ctx.kernel.active_window, FAKE_HWND);
+    assert_eq!(ctx.kernel.active_window(), FAKE_HWND);
     assert!(ctx
         .kernel
         .pending_startup
         .iter()
         .map(|m| m.0)
         .eq([WM_SHOWWINDOW, WM_SETFOCUS]));
+}
+
+// Observed before the active HWND reader was introduced. Check complete
+// queues, including the absence of duplicate or unexpected notifications.
+#[track_caller]
+pub(super) fn assert_window_state(
+    k: &KernelState,
+    active_and_focus: (u32, u32),
+    visibility: &[(u32, bool)],
+    panels: &[u32],
+    z_order: &[u32],
+    posted: &[(u32, u32, u32, u32)],
+) {
+    assert_eq!((k.active_window(), k.controls.focus), active_and_focus);
+    assert_eq!(k.window_visibility.len(), visibility.len());
+    for &(hwnd, visible) in visibility {
+        assert_eq!(k.window_visibility.get(&hwnd), Some(&visible));
+    }
+    assert_eq!(k.controls.panel_handles().collect::<Vec<_>>(), panels);
+    for &hwnd in panels {
+        assert!(k.controls.panel(hwnd).unwrap().visible);
+    }
+    assert_eq!(k.window_aux.classic.z_order.as_slice(), z_order);
+    assert_eq!(
+        k.posted_messages.iter().copied().collect::<Vec<_>>(),
+        posted
+    );
+}
+
+#[track_caller]
+pub(super) fn assert_modal_stack(k: &KernelState, panels: &[u32]) {
+    let active = panels.last().copied().unwrap_or(FAKE_HWND);
+    let visible = panels.iter().map(|&h| (h, true)).collect::<Vec<_>>();
+    let paints = panels
+        .iter()
+        .map(|&h| (h, WM_PAINT, 0, 0))
+        .collect::<Vec<_>>();
+    assert_window_state(k, (active, 0), &visible, panels, &[], &paints);
+}
+
+#[test]
+fn active_window_fallback_does_not_change_the_stored_handle() {
+    let k = fresh_kernel();
+    assert_eq!(k.active_window(), 0);
+    assert_eq!(active_window(&k), FAKE_HWND);
+    assert_eq!(k.active_window(), 0);
 }
 
 #[test]
@@ -6012,6 +6062,8 @@ fn check_first_show_activation(configure: impl Fn(&mut KernelState)) {
             kernel: &mut kernel,
             thunk: &thunk,
         };
+        assert_window_state(ctx.kernel, (42, 0), &[(FAKE_HWND, false)], &[], &[], &[]);
+        assert!(ctx.kernel.pending_startup.is_empty());
         ctx.cpu.write_reg(ArmReg::R0, FAKE_HWND).unwrap();
         ctx.cpu.write_reg(ArmReg::R1, cmd).unwrap();
         assert_eq!(
@@ -6027,20 +6079,25 @@ fn check_first_show_activation(configure: impl Fn(&mut KernelState)) {
         if activates {
             expected.extend([(WM_ACTIVATE, 1, 42), (WM_SETFOCUS, 0, 0)]);
         }
-        assert_eq!(
-            ctx.kernel.active_window,
-            if activates { FAKE_HWND } else { 42 }
-        );
         assert_eq!(ctx.kernel.pending_startup, expected);
+        let check_shown = |k: &KernelState| {
+            let z_order: &[u32] = if activates { &[FAKE_HWND] } else { &[] };
+            assert_window_state(
+                k,
+                (if activates { FAKE_HWND } else { 42 }, 0),
+                &[(FAKE_HWND, true)],
+                &[],
+                z_order,
+                &[(FAKE_HWND, WM_PAINT, 0, 0)],
+            );
+        };
+        check_shown(ctx.kernel);
         ctx.kernel.pending_startup.clear();
         ctx.cpu.write_reg(ArmReg::R0, FAKE_HWND).unwrap();
         ctx.cpu.write_reg(ArmReg::R1, cmd).unwrap();
         show_window(&mut ctx).unwrap();
+        check_shown(ctx.kernel);
         assert!(ctx.kernel.pending_startup.is_empty());
-        assert_eq!(
-            ctx.kernel.active_window,
-            if activates { FAKE_HWND } else { 42 }
-        );
     }
 }
 
