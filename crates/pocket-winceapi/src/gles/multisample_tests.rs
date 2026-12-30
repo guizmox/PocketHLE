@@ -87,6 +87,26 @@ impl Guest {
 }
 
 #[test]
+fn pbuffer_dimension_boundaries_are_independent_of_plane_budget() {
+    let _guard = guard();
+    for (profile, limit) in [(GlesDriver::Generic, 1024), (GlesDriver::Intel2700G, 2048)] {
+        let mut g = Guest::new(false);
+        set_driver(profile);
+        for (w, h) in [(limit, 1), (1, limit)] {
+            assert_ne!(g.pbuffer(CONFIG_HANDLE, w, h), EGL_NO_SURFACE);
+            assert_eq!(g.call(egl_get_error, &[]), EGL_SUCCESS);
+        }
+        for (w, h) in [(limit + 1, 1), (1, limit + 1)] {
+            assert_eq!(g.pbuffer(CONFIG_HANDLE, w, h), EGL_NO_SURFACE);
+            assert_eq!(g.call(egl_get_error, &[]), EGL_BAD_ALLOC);
+        }
+        assert_eq!(g.pbuffer(0xdead, 1, 1), EGL_NO_SURFACE);
+        assert_eq!(g.call(egl_get_error, &[]), EGL_BAD_CONFIG);
+    }
+    reset_for_session();
+}
+
+#[test]
 fn intel_distinguishes_unmatched_samples_invalid_attributes_and_oversized_pbuffers() {
     let _guard = guard();
     let mut g = Guest::new(false);

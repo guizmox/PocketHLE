@@ -8,6 +8,7 @@
 pub use pocket_gles::context::timing;
 mod color_capture;
 mod egl_config;
+use egl_config::SurfaceSpec;
 mod snapshot;
 pub use snapshot::{capture_egl_session, EglSessionSnapshot};
 mod egl_context;
@@ -203,7 +204,7 @@ fn within_surface_budget(mut images: impl Iterator<Item = (u32, u32, u32)>) -> b
         .try_fold(4 * 1024 * 1024u32, |remaining, (w, h, config)| {
             remaining.checked_sub(
                 w.checked_mul(h)?
-                    .checked_mul(1 + egl_config::samples(config))?,
+                    .checked_mul(1 + SurfaceSpec::lookup(config)?.samples)?,
             )
         })
         .is_some()
@@ -287,26 +288,24 @@ impl EglSurfaces {
         {
             return None;
         }
-        let count = egl_config::samples(config);
+        let spec = SurfaceSpec::lookup(config)?;
+        let count = spec.samples;
         let create = || {
             if count != 0 {
                 return SurfaceBuffers::new_multisample(width, height, count);
             }
-            if egl_config::rgb565(config) {
+            if spec.rgb565() {
                 return Some(SurfaceBuffers::new_rgb565(width, height));
             }
             let mut buffers = SurfaceBuffers::new(width, height);
-            if config == CONFIG_RGBA_COLOR_PBUFFER {
+            if spec.pbuffer_only() {
                 buffers.target.depth.clear();
             }
             Some(buffers)
         };
         let buffers = if self.active == handle {
             with_ctx(|c| {
-                if count == 0
-                    && c.sample_count() == 0
-                    && c.target.rgb565 == egl_config::rgb565(config)
-                {
+                if count == 0 && c.sample_count() == 0 && c.target.rgb565 == spec.rgb565() {
                     c.target.resize(width, height);
                 } else {
                     c.exchange_surface(&mut create()?);
@@ -2596,19 +2595,17 @@ fn egl_choose_config(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
             let mut matched = Vec::new();
             // Filter first, then apply EGL configuration ordering before truncation.
             for &handle in egl_config::Config::handles() {
-                if egl_config::Config::from_handle(handle)
-                    .unwrap()
-                    .matches(&pairs)?
-                {
-                    matched.push(handle);
+                let config =
+                    egl_config::Config::from_handle(handle).ok_or(pocket_gles::EGL_BAD_CONFIG)?;
+                if config.matches(&pairs)? {
+                    matched.push(config);
                 }
             }
-            matched.sort_by_key(|&handle| {
-                egl_config::Config::from_handle(handle)
-                    .unwrap()
-                    .sort_key(&pairs)
-            });
-            Ok(matched)
+            matched.sort_by_key(|config| config.sort_key(&pairs));
+            Ok(matched
+                .into_iter()
+                .map(|config| config.spec.handle)
+                .collect::<Vec<_>>())
         });
     match matched {
         Ok(matched) => egl_config_output(ctx, configs, size, num, &matched),
@@ -2620,14 +2617,11 @@ fn egl_choose_config(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
 }
 
 fn egl_get_config_attrib(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if !egl_surface_args(ctx)? {
+    let Some(config) = egl_surface_args(ctx)? else {
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
-    }
+    };
     let (attribute, out) = (ctx.arg_u32(2)?, ctx.arg_u32(3)?);
-    let Some(value) = egl_config::Config::from_handle(ctx.arg_u32(1)?)
-        .unwrap()
-        .attribute(attribute)
-    else {
+    let Some(value) = config.attribute(attribute) else {
         set_egl_error(pocket_gles::EGL_BAD_ATTRIBUTE);
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
     };
@@ -2643,10 +2637,10 @@ fn egl_get_config_attrib(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kerne
 /// surface is sized from the kernel framebuffer, which is what the
 /// frontend actually shows.
 fn egl_create_window_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if !egl_surface_args(ctx)? {
+    let Some(selected) = egl_surface_args(ctx)? else {
         return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
-    }
-    if ctx.arg_u32(1)? == CONFIG_RGBA_COLOR_PBUFFER {
+    };
+    if selected.surface_types() & pocket_gles::EGL_WINDOW_BIT == 0 {
         set_egl_error(pocket_gles::EGL_BAD_MATCH);
         return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
     }
@@ -2678,17 +2672,8 @@ fn egl_create_window_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
         });
         return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
     }
-    let config = ctx.arg_u32(1)?;
-    if egl_config::Config::from_handle(config)
-        .unwrap()
-        .attribute(pocket_gles::EGL_SURFACE_TYPE)
-        .unwrap()
-        & pocket_gles::EGL_WINDOW_BIT as i32
-        == 0
-    {
-        set_egl_error(pocket_gles::EGL_BAD_MATCH);
-        return Ok(DispatchOutcome::ReturnedR0(EGL_NO_SURFACE));
-    }
+    let spec = selected.spec;
+    let config = spec.handle;
     let goforce = with_ctx(|c| c.driver.is_gizmondo());
     let (w, h) = (ctx.kernel.framebuffer.width, ctx.kernel.framebuffer.height);
     let handle = SURFACES.with(|s| {
@@ -2731,20 +2716,16 @@ fn egl_create_window_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     if handle != 0 {
         log::info!(
             "eglCreateWindowSurface() -> {w}×{h} {}",
-            if egl_config::rgb565(config) {
-                "RGB565"
-            } else {
-                "RGBA8888"
-            }
+            if spec.rgb565() { "RGB565" } else { "RGBA8888" }
         );
     }
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
 
 fn egl_create_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if !egl_surface_args(ctx)? {
+    let Some(selected) = egl_surface_args(ctx)? else {
         return Ok(DispatchOutcome::ReturnedR0(0));
-    }
+    };
     // EGL 1.1 recognizes no context creation attributes. The dated GoForce
     // driver applies the same empty-list check before checking share_context.
     let attribs = ctx.arg_u32(3)?;
@@ -2753,7 +2734,7 @@ fn egl_create_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     let share = ctx.arg_u32(2)?;
-    let config = ctx.arg_u32(1)?;
+    let config = selected.spec.handle;
     let handle = SURFACES.with(|s| {
         let mut s = s.borrow_mut();
         let h = s.create_context(share);
@@ -2784,23 +2765,27 @@ fn egl_query_context(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
     }
     let config = SURFACES.with(|s| s.borrow().contexts[&handle].config);
-    let id = egl_config::Config::id(config);
+    let Some(spec) = SurfaceSpec::lookup(config) else {
+        set_egl_error(pocket_gles::EGL_BAD_CONFIG);
+        return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
+    };
+    let id = spec.id;
     ctx.cpu.write_mem(out, &id.to_le_bytes())?;
     Ok(DispatchOutcome::ReturnedR0(EGL_TRUE))
 }
 
-fn egl_surface_args(ctx: &mut CallCtx<'_>) -> Result<bool, KernelError> {
+fn egl_surface_args(ctx: &mut CallCtx<'_>) -> Result<Option<egl_config::Config>, KernelError> {
     if !egl_config_display(ctx)? {
-        return Ok(false);
+        return Ok(None);
     }
-    if egl_config::Config::from_handle(ctx.arg_u32(1)?).is_none() {
+    let config = egl_config::Config::from_handle(ctx.arg_u32(1)?);
+    if config.is_none() {
         set_egl_error(pocket_gles::EGL_BAD_CONFIG);
-        return Ok(false);
     }
-    Ok(true)
+    Ok(config)
 }
 fn allocate_surface(width: u32, height: u32, pixmap: Option<u32>, config: u32) -> u32 {
-    let limit = egl_config::pbuffer_limit();
+    let limit = egl_config::pbuffer_limit(driver());
     if width > limit || height > limit {
         set_egl_error(pocket_gles::EGL_BAD_ALLOC);
         return EGL_NO_SURFACE;
@@ -2819,9 +2804,9 @@ fn allocate_surface(width: u32, height: u32, pixmap: Option<u32>, config: u32) -
     })
 }
 fn egl_create_pbuffer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if !egl_surface_args(ctx)? {
+    let Some(selected) = egl_surface_args(ctx)? else {
         return Ok(DispatchOutcome::ReturnedR0(0));
-    }
+    };
     let address = ctx.arg_u32(2)?;
     let Some(pairs) = egl_config::read_pairs(ctx, address)? else {
         set_egl_error(pocket_gles::EGL_BAD_ATTRIBUTE);
@@ -2854,11 +2839,11 @@ fn egl_create_pbuffer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
     if largest {
-        let limit = egl_config::pbuffer_limit() as i32;
+        let limit = egl_config::pbuffer_limit(driver()) as i32;
         w = w.min(limit);
         h = h.min(limit);
     }
-    let handle = allocate_surface(w as u32, h as u32, None, ctx.arg_u32(1)?);
+    let handle = allocate_surface(w as u32, h as u32, None, selected.spec.handle);
     if handle != 0 {
         SURFACES.with(|s| {
             let mut s = s.borrow_mut();
@@ -2870,10 +2855,10 @@ fn egl_create_pbuffer(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
 fn egl_create_pixmap(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    if !egl_surface_args(ctx)? {
+    let Some(selected) = egl_surface_args(ctx)? else {
         return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    if driver() == GlesDriver::Intel2700G || ctx.arg_u32(1)? != CONFIG_HANDLE {
+    };
+    if selected.surface_types() & pocket_gles::EGL_PIXMAP_BIT == 0 {
         set_egl_error(pocket_gles::EGL_BAD_MATCH);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -2900,7 +2885,7 @@ fn egl_create_pixmap(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
     let (w, h) = (bm.width, bm.height);
-    let handle = allocate_surface(w, h, Some(bitmap), ctx.arg_u32(1)?);
+    let handle = allocate_surface(w, h, Some(bitmap), selected.spec.handle);
     if handle != 0 {
         if let Some(pixels) = crate::coredll::snapshot_bitmap_pixels(ctx, bitmap) {
             SURFACES.with(|s| {
@@ -3167,7 +3152,13 @@ fn egl_query_surface(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
     let value: i32 = match attribute {
         pocket_gles::EGL_WIDTH => w as i32,
         pocket_gles::EGL_HEIGHT => h as i32,
-        EGL_CONFIG_ID => egl_config::Config::id(config),
+        EGL_CONFIG_ID => match SurfaceSpec::lookup(config) {
+            Some(spec) => spec.id,
+            None => {
+                set_egl_error(pocket_gles::EGL_BAD_CONFIG);
+                return Ok(DispatchOutcome::ReturnedR0(EGL_FALSE));
+            }
+        },
         pocket_gles::EGL_LARGEST_PBUFFER => largest as i32,
         0x3080 | 0x3081 => 0x305c, // NO_TEXTURE
         0x3082 => mipmap as i32,

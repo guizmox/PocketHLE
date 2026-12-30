@@ -491,12 +491,23 @@ integer conversion use CPU expansion. Higher-density images retain RGBA.
 <details>
 <summary>Surface formats, GLES 2.0, textures and driver-specific behavior</summary>
 
-| GLES 1.x catalog | Available formats |
-| --- | --- |
-| Generic Auto | RGB565 and RGBA8888 windows and pbuffers. Only RGB565 supports native GDI pixmaps. |
-| Intel Auto | RGB565 windows and pbuffers, single-sample by default or 2× or 4× MSAA on request |
-| Gizmondo GoForce 4500 | RGB565 only, readback alpha 255 |
-| PocketPC/WinMobile forced format | Only compatible configurations of the requested format, possibly none |
+| GLES 1.x profile | Auto | Forced RGB565 | Forced RGBA8888 | Max pbuffer side |
+| --- | --- | --- | --- | --- |
+| Generic and Companion | RGB565, RGBA8888 | RGB565 | RGBA8888 | 1024 |
+| Gizmondo GoForce 4500 | RGB565 | RGB565 | RGB565 | 1024 |
+| GoForce 5500 | RGB565, RGBA8888, color pbuffer | RGB565 | RGBA8888, color pbuffer | 1024 |
+| Intel 2700G | RGB565 (single, 2×, 4×) | RGB565 (single, 2×, 4×) | RGBA8888 | 2048 |
+
+RGB565 and RGBA8888 support windows and pbuffers. Only non-Intel RGB565
+also supports native GDI pixmaps. Gizmondo readback alpha remains 255.
+The GoForce 5500 color pbuffer is an extra depthless RGBA8888 configuration.
+The shared budget is 4,194,304 pixels, counting the resolved image and
+every sample plane. A 4× image therefore costs five times its area.
+
+Use the stored handle for allocation and snapshot validation. Display-local
+IDs 2 and 3 identify Intel 2× and 4× configurations in RGB565 mode, but
+also identify RGBA8888 and the color pbuffer in other catalogs. A parked
+image need not be available on the current display.
 
 Fix the catalog before the first `eglInitialize`. Preserve it across
 reinitialization and parent suspension. Filter requests before sorting

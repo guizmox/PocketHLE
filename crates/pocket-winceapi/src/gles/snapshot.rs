@@ -271,7 +271,8 @@ impl EglSessionSnapshot {
             || !valid_alignment(self.pack)
             || !valid_alignment(self.unpack)
             || self.contexts.iter().any(|(&id, context)| {
-                !self.groups.contains_key(&context.group)
+                SurfaceSpec::lookup(context.config).is_none()
+                    || !self.groups.contains_key(&context.group)
                     || !valid_alignment(context.pack)
                     || !valid_alignment(context.unpack)
                     || (id == self.loaded) != context.state.is_none()
@@ -280,13 +281,16 @@ impl EglSessionSnapshot {
             || !within_surface_budget(self.images.values().map(|i| (i.width, i.height, i.config)))
             || (self.active == 0 && self.loaded_surface.sample_count() != 0)
             || self.images.iter().any(|(&id, image)| {
+                let Some(spec) = SurfaceSpec::lookup(image.config) else {
+                    return true;
+                };
                 let surface = match (&image.buffers, id == self.active) {
                     (None, true) => &self.loaded_surface,
                     (Some(parked), false) => parked,
                     _ => return true,
                 };
                 surface.dimensions() != (image.width, image.height)
-                    || surface.sample_count() != egl_config::samples(image.config)
+                    || surface.sample_count() != spec.samples
                     || (surface.sample_count() != 0 && image.pixmap.is_some())
             })
             || self.threads.values().any(|thread| {
@@ -313,7 +317,13 @@ mod tests {
         let parked = allocate_surface(4, 4, None, egl_config::CONFIG_MSAA_2X);
         assert_ne!(parked, EGL_NO_SURFACE);
         let mut state = capture_egl_session().unwrap();
-        state.validate().unwrap();
+        // The live display no longer offers Intel handles. Validation must
+        // still describe the saved planes without borrowing SURFACES again.
+        set_driver(GlesDriver::Generic);
+        SURFACES.with(|slot| {
+            let _borrow = slot.borrow_mut();
+            state.validate().unwrap();
+        });
         state.images.get_mut(&parked).unwrap().config = egl_config::CONFIG_MSAA_4X;
         assert!(state.validate().is_err());
         state.images.get_mut(&parked).unwrap().config = egl_config::CONFIG_MSAA_2X;
@@ -323,9 +333,34 @@ mod tests {
     }
 
     #[test]
+    fn unknown_handles_cannot_masquerade_as_single_sample_images() {
+        let _guard = super::super::tests::guard();
+        reset_for_test(8, 8);
+        let parked = allocate_surface(4, 4, None, CONFIG_HANDLE);
+        let mut state = capture_egl_session().unwrap();
+        state.validate().unwrap();
+        for handle in [parked, SURFACE_HANDLE] {
+            let saved = state.images[&handle].config;
+            state.images.get_mut(&handle).unwrap().config = 0xdead;
+            assert!(state.validate().is_err());
+            state.images.get_mut(&handle).unwrap().config = saved;
+        }
+        state.contexts.values_mut().next().unwrap().config = 0xdead;
+        assert!(state.validate().is_err());
+        reset_for_session();
+    }
+
+    #[test]
     fn budget_counts_resolved_color_and_each_sample_plane() {
         let msaa = (1024, 1024, egl_config::CONFIG_MSAA_2X);
         let single = (1024, 1024, CONFIG_HANDLE);
+        let four = (1024, 512, egl_config::CONFIG_MSAA_4X);
+        let half = (1024, 512, CONFIG_RGBA_HANDLE);
+        assert!(within_surface_budget([four, single, half].into_iter()));
+        assert!(!within_surface_budget(
+            [four, single, half, (1, 1, CONFIG_HANDLE)].into_iter()
+        ));
+        assert!(!within_surface_budget([(1, 1, 0xdead)].into_iter()));
         assert!(within_surface_budget([msaa, single].into_iter()));
         assert!(!within_surface_budget(
             [msaa, single, (1, 1, CONFIG_HANDLE)].into_iter()

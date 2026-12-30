@@ -15,8 +15,8 @@ const SLOW_CONFIG: i32 = 0x3050;
 const NON_CONFORMANT_CONFIG: i32 = 0x3051;
 const TRANSPARENT_RGB: i32 = 0x3052;
 
-pub(super) fn pbuffer_limit() -> u32 {
-    if driver() == GlesDriver::Intel2700G {
+pub(super) fn pbuffer_limit(profile: GlesDriver) -> u32 {
+    if profile == GlesDriver::Intel2700G {
         2048
     } else {
         1024
@@ -27,22 +27,57 @@ pub(super) const CONFIG_MSAA_2X: u32 = 0x4547_0007;
 pub(super) const CONFIG_MSAA_4X: u32 = 0x4547_0008;
 const INTEL_CONFIGS: &[u32] = &[CONFIG_HANDLE, CONFIG_MSAA_2X, CONFIG_MSAA_4X];
 
-pub(super) fn samples(config: u32) -> u32 {
-    match config {
-        CONFIG_MSAA_2X => 2,
-        CONFIG_MSAA_4X => 4,
-        _ => 0,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Rgb565,
+    Rgba8888,
+    ColorPbuffer,
+}
+
+/// Persistent handles identify storage even when the image is parked.
+/// EGL IDs are display-local: RGBA and Intel MSAA reuse IDs 2 and 3.
+pub(super) struct SurfaceSpec {
+    pub(super) handle: u32,
+    pub(super) id: i32,
+    pub(super) samples: u32,
+    format: Format,
+}
+
+impl SurfaceSpec {
+    // Pure lookup: preparation can hold a mutable SURFACES borrow and a
+    // snapshot need not belong to the currently installed display.
+    pub(super) fn lookup(handle: u32) -> Option<Self> {
+        let (id, format, samples) = match handle {
+            CONFIG_HANDLE => (1, Format::Rgb565, 0),
+            CONFIG_RGBA_HANDLE => (2, Format::Rgba8888, 0),
+            CONFIG_RGBA_COLOR_PBUFFER => (3, Format::ColorPbuffer, 0),
+            CONFIG_MSAA_2X => (2, Format::Rgb565, 2),
+            CONFIG_MSAA_4X => (3, Format::Rgb565, 4),
+            _ => return None,
+        };
+        Some(Self {
+            handle,
+            id,
+            samples,
+            format,
+        })
+    }
+
+    pub(super) fn rgb565(&self) -> bool {
+        self.format == Format::Rgb565
+    }
+
+    pub(super) fn pbuffer_only(&self) -> bool {
+        self.format == Format::ColorPbuffer
     }
 }
 
-pub(super) fn rgb565(config: u32) -> bool {
-    matches!(config, CONFIG_HANDLE | CONFIG_MSAA_2X | CONFIG_MSAA_4X)
-}
-
 pub(super) struct Config {
-    handle: u32,
+    pub(super) spec: SurfaceSpec,
+    profile: GlesDriver,
     depth: i32,
 }
+
 impl Config {
     pub(super) fn handles() -> &'static [u32] {
         let format = SURFACES.with(|s| s.borrow().effective_surface_format());
@@ -64,25 +99,28 @@ impl Config {
     }
 
     pub(super) fn from_handle(handle: u32) -> Option<Self> {
-        Self::handles().contains(&handle).then(|| Self {
-            handle,
+        if !Self::handles().contains(&handle) {
+            return None;
+        }
+        Some(Self {
+            spec: SurfaceSpec::lookup(handle)?,
+            profile: driver(),
             depth: with_ctx(|c| c.state.depth_bits() as i32),
         })
     }
 
-    // IDs are display-local. The RGB565 and RGBA variants sharing the
-    // same ID are never exposed together.
-    pub(super) fn id(handle: u32) -> i32 {
-        match handle {
-            CONFIG_RGBA_COLOR_PBUFFER | CONFIG_MSAA_4X => 3,
-            CONFIG_RGBA_HANDLE | CONFIG_MSAA_2X => 2,
-            _ => 1,
+    pub(super) fn surface_types(&self) -> u32 {
+        if self.spec.pbuffer_only() {
+            EGL_PBUFFER_BIT
+        } else if self.spec.rgb565() && self.profile != GlesDriver::Intel2700G {
+            EGL_WINDOW_BIT | EGL_PBUFFER_BIT | EGL_PIXMAP_BIT
+        } else {
+            EGL_WINDOW_BIT | EGL_PBUFFER_BIT
         }
     }
 
     pub(super) fn attribute(&self, key: u32) -> Option<i32> {
-        let rgba = !rgb565(self.handle);
-        let pbuffer_only = self.handle == CONFIG_RGBA_COLOR_PBUFFER;
+        let rgba = !self.spec.rgb565();
         Some(match key {
             EGL_BUFFER_SIZE => {
                 if rgba {
@@ -113,30 +151,24 @@ impl Config {
                 }
             }
             EGL_STENCIL_SIZE => 0,
-            EGL_SAMPLES => samples(self.handle) as i32,
-            EGL_SAMPLE_BUFFERS => i32::from(samples(self.handle) > 0),
+            EGL_SAMPLES => self.spec.samples as i32,
+            EGL_SAMPLE_BUFFERS => i32::from(self.spec.samples > 0),
             EGL_DEPTH_SIZE => {
-                if pbuffer_only {
+                if self.spec.pbuffer_only() {
                     0
                 } else {
                     self.depth
                 }
             }
-            EGL_SURFACE_TYPE if driver() == GlesDriver::Intel2700G => {
-                (EGL_WINDOW_BIT | EGL_PBUFFER_BIT) as i32
-            }
-            EGL_SURFACE_TYPE if pbuffer_only => EGL_PBUFFER_BIT as i32,
-            EGL_SURFACE_TYPE => {
-                (EGL_WINDOW_BIT | EGL_PBUFFER_BIT | if rgba { 0 } else { EGL_PIXMAP_BIT }) as i32
-            }
-            EGL_CONFIG_ID => Self::id(self.handle),
+            EGL_SURFACE_TYPE => self.surface_types() as i32,
+            EGL_CONFIG_ID => self.spec.id,
             EGL_RENDERABLE_TYPE => 1,
             EGL_CONFIG_CAVEAT | EGL_TRANSPARENT_TYPE => EGL_NONE as i32,
             EGL_NATIVE_RENDERABLE | BIND_TO_TEXTURE_RGB | BIND_TO_TEXTURE_RGBA => EGL_FALSE as i32,
             EGL_LEVEL | EGL_NATIVE_VISUAL_ID | EGL_NATIVE_VISUAL_TYPE => 0,
             TRANSPARENT_RED | TRANSPARENT_GREEN | TRANSPARENT_BLUE => 0,
-            EGL_MAX_PBUFFER_WIDTH | EGL_MAX_PBUFFER_HEIGHT => pbuffer_limit() as i32,
-            EGL_MAX_PBUFFER_PIXELS => pbuffer_limit().pow(2) as i32,
+            EGL_MAX_PBUFFER_WIDTH | EGL_MAX_PBUFFER_HEIGHT => pbuffer_limit(self.profile) as i32,
+            EGL_MAX_PBUFFER_PIXELS => pbuffer_limit(self.profile).pow(2) as i32,
             // The modeled LCD always observes the existing one-refresh pacing.
             MIN_SWAP_INTERVAL | MAX_SWAP_INTERVAL => 1,
             _ => return None,
@@ -156,8 +188,8 @@ impl Config {
         (
             std::cmp::Reverse(color_bits),
             self.attribute(EGL_BUFFER_SIZE).unwrap(),
-            samples(self.handle),
-            Self::id(self.handle),
+            self.spec.samples,
+            self.spec.id,
         )
     }
 
@@ -198,8 +230,8 @@ impl Config {
         // The X51v EGL 1.0 driver tests CONFIG_ID alongside all requested
         // attributes. Later EGL implementations let an explicit ID override them.
         if let Some(&id) = attrs.get(&EGL_CONFIG_ID).filter(|&&v| v != DONT_CARE) {
-            if driver() != GlesDriver::Intel2700G {
-                return Ok(id == Self::id(self.handle));
+            if self.profile != GlesDriver::Intel2700G {
+                return Ok(id == self.spec.id);
             }
         }
         attrs.entry(EGL_LEVEL).or_insert(0);
@@ -275,6 +307,72 @@ pub(super) fn read_pairs(
 mod tests {
     use super::*;
     #[test]
+    fn catalog_by_driver_and_requested_format() {
+        use GlesDriver::*;
+        let _guard = super::super::tests::guard();
+        let rgb = &[CONFIG_HANDLE][..];
+        let rgba = &[CONFIG_RGBA_HANDLE][..];
+        let both = &[CONFIG_HANDLE, CONFIG_RGBA_HANDLE][..];
+        let intel = &[CONFIG_HANDLE, CONFIG_MSAA_2X, CONFIG_MSAA_4X][..];
+        let ar11 = &[CONFIG_HANDLE, CONFIG_RGBA_HANDLE, CONFIG_RGBA_COLOR_PBUFFER][..];
+        for (profile, expected, limit) in [
+            (Generic, [both, rgb, rgba], 1024),
+            (Companion, [both, rgb, rgba], 1024),
+            (Gizmondo, [rgb, rgb, rgb], 1024),
+            (GoForce5500, [ar11, rgb, &ar11[1..]], 1024),
+            (Intel2700G, [intel, intel, rgba], 2048),
+        ] {
+            for (format, handles) in [
+                EglSurfaceFormat::Auto,
+                EglSurfaceFormat::Rgb565Only,
+                EglSurfaceFormat::Rgba8888Only,
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                reset_for_session();
+                set_driver(profile);
+                set_egl_surface_format(format);
+                assert_eq!(Config::handles(), handles, "{profile:?} {format:?}");
+                for (handle, id, bits, samples, types) in [
+                    (
+                        CONFIG_HANDLE,
+                        1,
+                        16,
+                        0,
+                        if profile == Intel2700G { 5 } else { 7 },
+                    ),
+                    (CONFIG_RGBA_HANDLE, 2, 32, 0, 5),
+                    (CONFIG_RGBA_COLOR_PBUFFER, 3, 32, 0, 1),
+                    (CONFIG_MSAA_2X, 2, 16, 2, 5),
+                    (CONFIG_MSAA_4X, 3, 16, 4, 5),
+                ] {
+                    let config = Config::from_handle(handle);
+                    assert_eq!(config.is_some(), handles.contains(&handle));
+                    if let Some(c) = config {
+                        for (key, value) in [
+                            (EGL_CONFIG_ID, id),
+                            (EGL_BUFFER_SIZE, bits),
+                            (EGL_SAMPLES, samples),
+                            (EGL_SURFACE_TYPE, types),
+                            (EGL_MAX_PBUFFER_WIDTH, limit),
+                            (EGL_MAX_PBUFFER_HEIGHT, limit),
+                            (EGL_MAX_PBUFFER_PIXELS, limit * limit),
+                        ] {
+                            assert_eq!(
+                                c.attribute(key),
+                                Some(value),
+                                "{profile:?} {format:?} {handle:#x} {key:#x}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        reset_for_session();
+    }
+
+    #[test]
     fn goforce_4500_offers_only_rgb565_for_stuntcar_request() {
         let _g = super::super::tests::guard();
         reset_for_test(8, 8);
@@ -313,7 +411,7 @@ mod tests {
         set_egl_surface_format(EglSurfaceFormat::Rgba8888Only);
         assert_eq!(Config::handles(), &[CONFIG_RGBA_HANDLE]);
         assert!(Config::from_handle(CONFIG_MSAA_2X).is_none());
-        assert_eq!(samples(CONFIG_RGBA_HANDLE), 0);
+        assert_eq!(SurfaceSpec::lookup(CONFIG_RGBA_HANDLE).unwrap().samples, 0);
 
         let parent = suspend();
         reset_for_session();
@@ -351,7 +449,7 @@ mod tests {
             configs
                 .iter()
                 .filter(|c| c.matches(&[(key, min)]).unwrap())
-                .map(|c| c.handle)
+                .map(|c| c.spec.handle)
                 .collect::<Vec<_>>()
         };
         assert_eq!(matches(EGL_SAMPLES, 0), INTEL_CONFIGS);
@@ -395,7 +493,8 @@ mod tests {
     fn matching_uses_minimum_exact_mask_and_dont_care_rules() {
         let c = Config {
             depth: 16,
-            handle: CONFIG_HANDLE,
+            spec: SurfaceSpec::lookup(CONFIG_HANDLE).unwrap(),
+            profile: GlesDriver::Generic,
         };
         for (pairs, want) in [
             (vec![], true),
@@ -430,7 +529,8 @@ mod tests {
         assert_eq!(
             Config {
                 depth: 24,
-                handle: CONFIG_HANDLE,
+                spec: SurfaceSpec::lookup(CONFIG_HANDLE).unwrap(),
+                profile: GlesDriver::Generic,
             }
             .matches(&[(EGL_DEPTH_SIZE, 24)]),
             Ok(true)
@@ -441,7 +541,8 @@ mod tests {
     fn id_override_and_query_only_attributes_follow_selection_rules() {
         let c = Config {
             depth: 16,
-            handle: CONFIG_HANDLE,
+            spec: SurfaceSpec::lookup(CONFIG_HANDLE).unwrap(),
+            profile: GlesDriver::Generic,
         };
         assert_eq!(
             c.matches(&[(EGL_CONFIG_ID, 1), (EGL_STENCIL_SIZE, 8)]),
@@ -463,7 +564,8 @@ mod tests {
     fn invalid_names_values_and_level_dont_care_are_errors() {
         let c = Config {
             depth: 16,
-            handle: CONFIG_HANDLE,
+            spec: SurfaceSpec::lookup(CONFIG_HANDLE).unwrap(),
+            profile: GlesDriver::Generic,
         };
         for pair in [
             (0xdead, 0),
