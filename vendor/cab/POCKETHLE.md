@@ -14,3 +14,9 @@ Upstream then rejects the whole cabinet for a loss of 4 to 12 bytes.
 the behavior of libmspack's MSZIP repair mode. It applies only when the
 compressed size and the declared output size are both exactly one full frame
 and the stream has no end marker. Every other size mismatch remains an error.
+
+## Explicit elided lifetimes
+
+Five signatures name the borrowed lifetime (`FileReader<'_, R>` and similar).
+CI denies Rust warnings, and `mismatched_lifetime_syntaxes` rejects the upstream
+spelling. The types are unchanged.
