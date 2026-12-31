@@ -1500,26 +1500,9 @@ impl PocketLauncher {
         crate::controller_ui::page_scope(ui, "about_page", |ui| {
             ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(format!("PocketHLE-Reborn v{}", env!("CARGO_PKG_VERSION")));
-                crate::controller_ui::hyperlink_to(
-                    ui,
-                    "PocketHLE-Reborn fork — guizmox",
-                    pocket_library::updates::REPOSITORY_URL,
-                );
-                crate::controller_ui::hyperlink_to(
-                    ui,
-                    "Original PocketHLE project — j92580498-max",
-                    "https://github.com/j92580498-max/PocketHLE",
-                );
-                crate::controller_ui::hyperlink_to(
-                    ui,
-                    "Former repository of the Reborn fork",
-                    "https://github.com/guizmox/PocketHLE",
-                );
-                crate::controller_ui::hyperlink_to(
-                    ui,
-                    "GTShell support + WinCE initial implementation — Katamaran21",
-                    "https://github.com/Katamaran21/PocketHLE-GTShell",
-                );
+                for &(label, url) in pocket_library::ABOUT_LINKS {
+                    crate::controller_ui::hyperlink_to(ui, label, url);
+                }
                 ui.label("Windows and Linux share this desktop frontend.");
                 ui.separator();
                 ui.strong("Thanks");

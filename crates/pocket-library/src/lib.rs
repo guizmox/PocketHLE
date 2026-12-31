@@ -77,6 +77,23 @@ pub mod updates;
 
 pub use keybindings::{GuestButton, KeyBinding, KeyBindings};
 
+/// Project links and attribution in display order for both About screens.
+pub const ABOUT_LINKS: &[(&str, &str)] = &[
+    ("PocketHLE-Reborn fork — guizmox", updates::REPOSITORY_URL),
+    (
+        "Original PocketHLE and compatibility fixes (PR #4) — j92580498-max",
+        "https://github.com/j92580498-max/PocketHLE",
+    ),
+    (
+        "Former repository of the Reborn fork",
+        "https://github.com/guizmox/PocketHLE",
+    ),
+    (
+        "GTShell support + WinCE initial implementation — Katamaran21",
+        "https://github.com/Katamaran21/PocketHLE-GTShell",
+    ),
+];
+
 /// Community credits shared by the desktop and Android About screens.
 pub const SPECIAL_THANKS: &[&str] = &[
     "Nekomo",

@@ -87,22 +87,19 @@ pub extern "system" fn Java_com_pockethle_app_NativeBridge_libraryBackup<'local>
 }
 
 fn about_banner() -> String {
-    format!(
-        concat!(
-            "PocketHLE-Reborn v{} (Android)\n",
-            "PocketHLE-Reborn fork — guizmox\n",
-            "https://github.com/guizmox/PocketHLE-Reborn\n\n",
-            "Original PocketHLE project — j92580498-max\n",
-            "https://github.com/j92580498-max/PocketHLE\n\n",
-            "Former repository of the Reborn fork\n",
-            "https://github.com/guizmox/PocketHLE\n\n",
-            "GTShell support + WinCE initial implementation — Katamaran21\n",
-            "https://github.com/Katamaran21/PocketHLE-GTShell\n\n",
-            "Thanks\n{}"
-        ),
-        env!("CARGO_PKG_VERSION"),
-        pocket_library::SPECIAL_THANKS.join("\n")
-    )
+    let mut banner = format!(
+        "PocketHLE-Reborn v{} (Android)\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    for &(label, url) in pocket_library::ABOUT_LINKS {
+        banner.push_str(label);
+        banner.push('\n');
+        banner.push_str(url);
+        banner.push_str("\n\n");
+    }
+    banner.push_str("Thanks\n");
+    banner.push_str(&pocket_library::SPECIAL_THANKS.join("\n"));
+    banner
 }
 
 #[no_mangle]
