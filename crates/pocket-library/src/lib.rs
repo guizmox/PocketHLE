@@ -2846,27 +2846,17 @@ impl Library {
         &mut self,
         zip_path: impl AsRef<Path>,
     ) -> Result<Vec<GameEntry>, LibraryError> {
-        let zip_path = zip_path.as_ref();
-        if let Some(pending) = gizmondo_profile::prepare(self, zip_path)? {
-            return self.apply_prepared_import(pending, true);
-        }
-        self.import_zip_single(zip_path)
-    }
-
-    fn import_zip_single(
-        &mut self,
-        zip_path: impl AsRef<Path>,
-    ) -> Result<Vec<GameEntry>, LibraryError> {
-        let source = zip_path.as_ref();
-        self.import_archive_single(source, |dest| archive_path::extract_zip(source, dest))
+        let pending = self.prepare_import(zip_path)?;
+        self.apply_prepared_import(pending, true)
     }
 
     /// Import SD-card files without interpreting or changing their contents.
     /// Encrypted EXEs are recognised during selection and decoded by pocket-pe
     /// only when loaded, including EXEs subsequently launched by a demo menu.
     pub fn import_vhd(&mut self, path: impl AsRef<Path>) -> Result<&GameEntry, LibraryError> {
-        let entries = self
-            .import_archive_single(path.as_ref(), |dest| Ok(vhd::extract(path.as_ref(), dest)?))?;
+        let archive =
+            archive_path::StagedArchive::new(self, |dest| Ok(vhd::extract(path.as_ref(), dest)?))?;
+        let entries = self.import_archive_single(path.as_ref(), archive)?;
         let id = &entries.first().ok_or(LibraryError::NoExecutable)?.id;
         self.get(id).ok_or(LibraryError::NoExecutable)
     }
@@ -2874,7 +2864,7 @@ impl Library {
     fn import_archive_single(
         &mut self,
         source_path: &Path,
-        extract: impl FnOnce(&Path) -> Result<Vec<PathBuf>, LibraryError>,
+        archive: archive_path::StagedArchive,
     ) -> Result<Vec<GameEntry>, LibraryError> {
         let is_vhd = source_path
             .extension()
@@ -2888,19 +2878,12 @@ impl Library {
             return Err(LibraryError::InvalidId(source_name));
         }
 
-        // Classify before publishing any library entry. Own game trees move
-        // into their final extracted directory; no archive-named placeholder.
-        let staging = tempfile::Builder::new()
-            .prefix(".gzga-import-")
-            .tempdir_in(self.root.join("games"))?;
+        let archive_path::StagedArchive {
+            staging,
+            extracted_dir,
+            mut written,
+        } = archive;
         let game_dir = staging.path().join("single");
-        let extracted_dir = game_dir.join("extracted");
-        fs::create_dir_all(&extracted_dir)?;
-
-        let mut written = extract(&extracted_dir)?;
-        if written.is_empty() {
-            return Err(LibraryError::NoExecutable);
-        }
         // Strip only sole enclosing folders; retain a GZGA boundary so its
         // identity and the demo-card/GZGA priority are not lost.
         let mut content_root = extracted_dir.clone();
@@ -2942,53 +2925,6 @@ impl Library {
         } else {
             demo_card_launcher(&written, &extracted_dir)
         };
-
-        // ZIPs that are really just installer wrappers around a CAB —
-        // recurse so we get the proper PocketPC display metadata
-        // instead of a stem-derived placeholder.
-        let nested_cabs: Vec<PathBuf> = written
-            .iter()
-            .filter(|p| {
-                p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("cab"))
-            })
-            .cloned()
-            .collect();
-        if !is_vhd
-            && demo_launcher.is_none()
-            && gzga_collection_root(&written, &extracted_dir).is_none()
-            && !nested_cabs.is_empty()
-        {
-            let main_cab = nested_cabs
-                .iter()
-                .find(|path| {
-                    let stem = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
-                    !stem.contains("res") && !stem.contains("resource")
-                })
-                .cloned()
-                .unwrap_or_else(|| nested_cabs[0].clone());
-            log::info!(
-                "zip {} contains nested cabinets; importing {} with its companion cabinets",
-                source_path.display(),
-                main_cab.display(),
-            );
-            let nested_dir = staging.path().join("nested-cabs");
-            fs::create_dir_all(&nested_dir)?;
-            let staged_main =
-                nested_dir.join(main_cab.file_name().ok_or(LibraryError::NoExecutable)?);
-            for cab in &nested_cabs {
-                let name = cab.file_name().ok_or(LibraryError::NoExecutable)?;
-                pocket_host_fs::copy_data(cab, nested_dir.join(name))?;
-            }
-            return self
-                .import_cab(&staged_main)
-                .map(|entry| vec![entry.clone()]);
-        }
 
         // Find the largest ARM PE inside the extraction. Satellite
         // libraries are skipped: a resource-only DLL can easily be the
@@ -3253,67 +3189,13 @@ impl Library {
 
     /// Import a RAR archive containing a Pocket PC game.
     ///
-    /// RAR extraction is kept in the shared library so Android, desktop,
-    /// and CLI imports use the same behavior. The archive is unpacked into
-    /// the normal per-game directory, then the largest ARM PE executable is
-    /// selected just like for ZIP imports.
+    /// Use the same review rules as ZIP. Call prepare_import to choose
+    /// between multiple installer cabinets.
     pub fn import_rar(&mut self, rar_path: impl AsRef<Path>) -> Result<&GameEntry, LibraryError> {
-        let rar_path = rar_path.as_ref();
-        let source_name = rar_path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unknown.rar".to_string());
-        let id = archive_id(rar_path);
-        if id.is_empty() {
-            return Err(LibraryError::InvalidId(source_name));
-        }
-
-        let staging = tempfile::Builder::new()
-            .prefix(".rar-import-")
-            .tempdir_in(self.root.join("games"))?;
-        let game_dir = staging.path().join("games").join(&id);
-        let extracted_dir = game_dir.join("extracted");
-        fs::create_dir_all(&extracted_dir)?;
-
-        let written = archive_path::extract_rar(rar_path, &extracted_dir)?;
-        if written.is_empty() {
-            return Err(LibraryError::NoExecutable);
-        }
-        let (exe_abs, _) = written
-            .iter()
-            .filter(|path| is_guest_exe(path))
-            .filter_map(|path| {
-                fs::metadata(path)
-                    .ok()
-                    .map(|meta| (path.clone(), meta.len()))
-            })
-            .max_by_key(|(_, size)| *size)
-            .ok_or(LibraryError::NoExecutable)?;
-        let executable = exe_abs
-            .strip_prefix(&game_dir)
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|_| exe_abs.clone());
-        let entry = GameEntry {
-            platform: None,
-            id: id.clone(),
-            display_name: pretty_id(&id),
-            provider: None,
-            executable,
-            source_cab: source_name,
-            install_dir: None,
-            install_dirs: Vec::new(),
-            save_prefix: None,
-            registry: Vec::new(),
-            imported_at: now_unix_seconds(),
-            settings: GameSettings {
-                cpu_backend: self.config.default_cpu_backend,
-                ..GameSettings::default()
-            },
-            icon: extract_icon_png(&game_dir, &exe_abs),
-            companions: record_extracted_libraries(&extracted_dir, &game_dir),
-        };
-
-        self.publish_direct_import(staging, entry, game_dir)
+        let pending = self.prepare_import(rar_path)?;
+        let entries = self.apply_prepared_import(pending, true)?;
+        let id = &entries.first().ok_or(LibraryError::NoExecutable)?.id;
+        self.get(id).ok_or(LibraryError::NoExecutable)
     }
 
     /// Import by extension without an interactive update prompt.
@@ -3904,76 +3786,6 @@ const IMAGE_FILE_MACHINE_ARMNT: u16 = 0x01c4;
 const IMAGE_FILE_MACHINE_MIPS_R3000: u16 = 0x0162;
 const IMAGE_FILE_MACHINE_MIPS_R4000: u16 = 0x0166;
 
-// A desktop distribution containing CABs plus desktop setup metadata must
-// expose all architectures. Portable game ZIPs retain the ordinary ZIP route.
-fn is_desktop_cab_bundle(path: &Path) -> Result<bool, LibraryError> {
-    use std::io::Read;
-    let mut archive = zip::ZipArchive::new(fs::File::open(path)?)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if archive.len() > 4096 {
-        return Ok(false);
-    }
-    // InstallShield sets include arbitrary support files, unlike loose CE CAB
-    // bundles. Recognize a real header/volume pair before the strict loose-file
-    // classifier; filenames alone are not evidence of this container format.
-    let mut is_headers = Vec::new();
-    for index in 0..archive.len() {
-        let mut entry = archive.by_index(index)?;
-        if entry.is_dir() || !entry.name()?.to_ascii_lowercase().ends_with(".hdr") {
-            continue;
-        }
-        let mut signature = [0u8; 4];
-        if entry.read(&mut signature)? == 4 && signature == *b"ISc(" {
-            is_headers.push(entry.name()?.into_owned());
-        }
-    }
-    for header in is_headers {
-        let volume = format!("{}.cab", &header[..header.len() - 4]);
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index)?;
-            if entry.name()?.eq_ignore_ascii_case(&volume) {
-                let mut signature = [0u8; 4];
-                if entry.read(&mut signature)? == 4 && signature == *b"ISc(" {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    let mut cabinets = 0;
-    for index in 0..archive.len() {
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if entry.is_dir() {
-            continue;
-        }
-        let name = entry.name()?.to_ascii_lowercase();
-        if name.ends_with(".cab") {
-            cabinets += 1;
-            continue;
-        }
-        if name.ends_with(".ini") || name.ends_with(".txt") {
-            continue;
-        }
-        if name.ends_with(".exe") {
-            let mut header = Vec::new();
-            (&mut entry).take(65536).read_to_end(&mut header)?;
-            if header.starts_with(b"MZ") && header.len() >= 64 {
-                let pe = u32::from_le_bytes(header[60..64].try_into().unwrap()) as usize;
-                if let Some(coff) = header.get(pe..pe.saturating_add(24)) {
-                    if coff.starts_with(b"PE\0\0")
-                        && u16::from_le_bytes([coff[4], coff[5]]) == 0x14c
-                    {
-                        continue;
-                    }
-                }
-            }
-        }
-        return Ok(false);
-    }
-    Ok(cabinets > 0)
-}
-
 /// WCELOAD publishes the package's installation directory under its
 /// provider/application identity. This is installer state, not a game default.
 pub fn register_cab_install_dir(
@@ -4100,6 +3912,14 @@ fn stage_installer_cabinets(
     let Some(cabinets) = cabinets else {
         return Ok(None);
     };
+    stage_cabinet_choices(cabinets, staging, target).map(Some)
+}
+
+fn stage_cabinet_choices(
+    cabinets: Vec<installer::Cabinet>,
+    staging: &Path,
+    target: &Library,
+) -> Result<Vec<InstallerCabinetChoice>, LibraryError> {
     let mut choices = Vec::new();
     let mut neutral_resources = Vec::new();
     let mut install_dirs = Vec::new();
@@ -4193,7 +4013,7 @@ fn stage_installer_cabinets(
             ));
         }
     }
-    Ok(Some(choices))
+    Ok(choices)
 }
 
 fn import_installer_choice(
@@ -6306,7 +6126,18 @@ mod tests {
                 zip.write_all(bytes).unwrap();
             }
             zip.finish().unwrap();
-            assert_eq!(is_desktop_cab_bundle(&path).unwrap(), valid);
+            let library = Library::open(root.path().join("library")).unwrap();
+            let error = library.prepare_import(&path).err().unwrap();
+            assert!(
+                matches!(error, LibraryError::InvalidInstaller { .. }),
+                "{error}"
+            );
+            assert_eq!(
+                error.to_string().contains("missing its .hdr"),
+                !valid,
+                "{error}"
+            );
+            assert!(library.games().is_empty());
         }
     }
 

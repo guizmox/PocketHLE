@@ -8,10 +8,19 @@ const INSTALLER_CLSID: u128 = 0x000c1084_0000_0000_c000_000000000046;
 const MAX_ROOT_ENTRIES: usize = 4096;
 const MAX_COMPONENTS: usize = 256;
 
-pub(super) fn extract(bytes: &[u8], budget: &mut usize, out: &mut Vec<Cabinet>) -> Result<()> {
+pub(super) fn extract(
+    bytes: &[u8],
+    depth: usize,
+    source: &str,
+    budget: &mut usize,
+    out: &mut Vec<Cabinet>,
+) -> Result<bool> {
     let mut file = cfb::CompoundFile::open(Cursor::new(bytes))
         .map_err(|e| format!("Invalid Windows Installer container: {e}"))?;
     if file.root_entry().clsid().as_u128() != INSTALLER_CLSID {
+        if depth > 0 && !source.to_ascii_lowercase().ends_with(".msi") {
+            return Ok(false);
+        }
         return Err("Compound file is not a Windows Installer package".into());
     }
     let entries: Vec<_> = file
@@ -21,6 +30,7 @@ pub(super) fn extract(bytes: &[u8], budget: &mut usize, out: &mut Vec<Cabinet>) 
     if entries.len() > MAX_ROOT_ENTRIES {
         return Err("Too many Windows Installer entries".into());
     }
+    let mut media = Vec::new();
     for entry in entries {
         // Table streams and nested storages are not embedded media.
         if !entry.is_stream() || entry.name().starts_with('\u{4840}') || entry.len() < 4 {
@@ -33,16 +43,33 @@ pub(super) fn extract(bytes: &[u8], budget: &mut usize, out: &mut Vec<Cabinet>) 
         if let Some(data) = read_cabinet(&mut stream, entry.len(), budget)
             .map_err(|e| format!("Reading MSI stream {name:?}: {e}"))?
         {
-            cabinet_layer(&data, CabinetSource::MsiStream(&name), 1, budget, out)
-                .map_err(|e| format!("MSI cabinet {name:?}: {e}"))?;
+            cabinet_layer(
+                &data,
+                CabinetSource::MsiStream(&name),
+                depth + 1,
+                budget,
+                &mut media,
+            )
+            .map_err(|e| format!("MSI cabinet {name:?}: {e}"))?;
         }
     }
-    if out.is_empty() {
+    if media.is_empty() {
         return Err(
             "MSI contains no embedded Pocket PC cabinet. External media are not supported.".into(),
         );
     }
-    Ok(())
+    // Validate each package independently, even after a valid sibling.
+    super::qualify_names(&mut media, depth, source);
+    for cabinet in media {
+        if out.iter().any(|other| other.bytes == cabinet.bytes) {
+            continue;
+        }
+        if out.len() >= super::MAX_CABINETS {
+            return Err("Too many embedded cabinets".into());
+        }
+        out.push(cabinet);
+    }
+    Ok(true)
 }
 
 /// MSI File keys can hide a CAB even when a sibling has a .cab extension.

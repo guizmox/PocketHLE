@@ -187,10 +187,10 @@ fn large_streams_use_the_shared_decoding_budget() {
     let bytes = package(&[("Payload", &padded)]);
     let mut out = Vec::new();
     let mut budget = padded.len() + cab.len() - 1;
-    assert!(extract(&bytes, &mut budget, &mut out).is_err());
+    assert!(extract(&bytes, 0, "package", &mut budget, &mut out).is_err());
     assert!(out.is_empty());
     let mut budget = padded.len() + cab.len();
-    extract(&bytes, &mut budget, &mut out).unwrap();
+    extract(&bytes, 0, "package", &mut budget, &mut out).unwrap();
     assert_eq!(budget, 0);
     assert_eq!(out[0].bytes, cab);
 }
@@ -204,4 +204,159 @@ fn duplicate_component_keys_do_not_hide_a_second_member() {
     assert!(installer::extract(&data)
         .unwrap_err()
         .contains("Duplicate MSI component key"));
+}
+
+fn zipped(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for &(name, data) in entries {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn nested_variants_require_a_choice_and_cancel_preserves_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let alpha = mobile(root, "Alpha");
+    let beta = mobile(root, "Beta");
+    let gamma = mobile(root, "Gamma");
+    let inner = zipped(&[("setup.msi", &package(&[("Data", &gamma)]))]);
+    let path = root.join("bundle.zip");
+    fs::write(
+        &path,
+        zipped(&[
+            ("one/game.cab", &alpha),
+            ("two/game.cab", &beta),
+            ("renamed.bin", &alpha),
+            ("nested.zip", &inner),
+            ("notes.txt", b"Distribution"),
+        ]),
+    )
+    .unwrap();
+    let mut library = Library::open(root.join("library")).unwrap();
+    assert!(library.import_zip_entries(&path).is_err());
+    assert!(library.games().is_empty());
+    let mut pending = library.prepare_import(&path).unwrap();
+    assert_eq!(pending.next_review(), ImportReview::Cabinet);
+    assert_eq!(pending.cabinet_choices().len(), 3);
+    assert!(pending
+        .cabinet_choices()
+        .iter()
+        .any(|c| c.name == "nested.zip/setup.msi/Data"));
+    let first = &pending.cabinet_choices()[0];
+    let failed_index = first.index;
+    fs::remove_file(&first.path).unwrap();
+    assert!(pending.choose_cabinet(failed_index).is_err());
+    assert_eq!(pending.next_review(), ImportReview::Cabinet);
+    assert!(pending.entries().is_empty());
+    let beta_index = pending
+        .cabinet_choices()
+        .iter()
+        .find(|c| c.name == "two/game.cab")
+        .unwrap()
+        .index;
+    pending.choose_cabinet(beta_index).unwrap();
+    let games = library.apply_prepared_import(pending, false).unwrap();
+    assert_eq!(games[0].display_name, "Beta");
+    let saves = games[0].save_dir(library.root());
+    fs::create_dir_all(&saves).unwrap();
+    fs::write(saves.join("progress"), b"keep").unwrap();
+    let mut update = library.prepare_import(&path).unwrap();
+    update.choose_cabinet(beta_index).unwrap();
+    assert_eq!(update.next_review(), ImportReview::Update);
+    drop(update);
+    assert_eq!(fs::read(saves.join("progress")).unwrap(), b"keep");
+    assert_eq!(
+        fs::read_dir(library.root().join("games")).unwrap().count(),
+        1
+    );
+}
+
+#[test]
+fn rar_recognizes_an_extensionless_msi_and_ignores_a_document() {
+    use rars::{rar15_40, ArchiveVersion, FeatureSet};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data = package(&[("Data", &mobile(root, "Racer"))]);
+    let doc = cfb::CompoundFile::create(Cursor::new(Vec::new()))
+        .unwrap()
+        .into_inner()
+        .into_inner();
+    let files = [
+        (b"setup.bin".as_slice(), data),
+        (b"readme.doc".as_slice(), doc),
+    ];
+    let entries: Vec<_> = files
+        .iter()
+        .map(|(name, data)| rar15_40::StoredEntry {
+            name,
+            data,
+            file_time: 0,
+            file_attr: 0x20,
+            host_os: 3,
+            password: None,
+            file_comment: None,
+        })
+        .collect();
+    let bytes = rar15_40::write_stored_archive(
+        &entries,
+        rar15_40::WriterOptions::new(ArchiveVersion::Rar15, FeatureSet::store_only()),
+    )
+    .unwrap();
+    let source = root.join("bundle.rar");
+    fs::write(&source, bytes).unwrap();
+    let mut library = Library::open(root.join("library")).unwrap();
+    assert_eq!(library.import_rar(&source).unwrap().display_name, "Racer");
+}
+
+#[test]
+fn malformed_siblings_and_excess_depth_abort_the_entire_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let library = Library::open(root.join("library")).unwrap();
+    let alpha = mobile(root, "Alpha");
+    let mut nested = package(&[("Data", &alpha)]);
+    for _ in 1..installer::DEPTH {
+        nested = zipped(&[("next.zip", &nested)]);
+    }
+    let path = root.join("bundle.zip");
+    for (bad, expected) in [
+        (package(&[("Other", b"none")]), "no embedded"),
+        (nested, "nesting limit"),
+        (b"MSCF".to_vec(), "Truncated cabinet"),
+        (b"PK\x03\x04".to_vec(), "Invalid nested ZIP"),
+        (
+            zipped(&[("broken.msi", b"invalid")]),
+            "Invalid Windows Installer signature",
+        ),
+    ] {
+        fs::write(&path, zipped(&[("good.bin", &alpha), ("late.bin", &bad)])).unwrap();
+        let err = library.prepare_import(&path).err().unwrap();
+        assert!(err.to_string().contains(expected), "{err}");
+        assert_eq!(
+            fs::read_dir(library.root().join("games")).unwrap().count(),
+            0
+        );
+    }
+}
+
+#[test]
+fn portable_game_takes_priority_over_unrelated_cabinets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let exe = root.join("game.exe");
+    write_stub_pe(&exe, pocket_pe::machine::ARM, 0x0102);
+    let path = root.join("portable.zip");
+    fs::write(
+        &path,
+        zipped(&[("data.cab", b"MSCF"), ("game.exe", &fs::read(exe).unwrap())]),
+    )
+    .unwrap();
+    let library = Library::open(root.join("library")).unwrap();
+    let pending = library.prepare_import(path).unwrap();
+    assert!(pending.cabinet_choices().is_empty());
+    assert!(pending.entries()[0].executable.ends_with("game.exe"));
 }

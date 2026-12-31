@@ -3,13 +3,21 @@
 //! transfer to Library::publish_staged_imports.
 
 use super::{
-    extract_icon_png, gizmondo_profile, import_installer_choice, is_desktop_cab_bundle,
-    is_gizmondo_game, launch_executables_in, save_data, sniff_pe, stage_installer_cabinets,
-    windows_ce, write_json, GameEntry, GamePlatform, ImportExecutableChoice, ImportReview,
-    InstallerCabinetChoice, Library, LibraryError, PreparedImport,
+    archive_path, extract_icon_png, gizmondo_profile, import_installer_choice, installer,
+    is_gizmondo_game, is_guest_exe, launch_executables_in, save_data, sniff_pe,
+    stage_cabinet_choices, stage_installer_cabinets, windows_ce, write_json, GameEntry,
+    GamePlatform, ImportExecutableChoice, ImportReview, InstallerCabinetChoice, Library,
+    LibraryError, PreparedImport,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
+
+// The catalogue transaction validator checks the staging directory name.
+fn pending_directory(root: &Path) -> std::io::Result<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(".pending-import-")
+        .tempdir_in(root.join("games"))
+}
 
 impl PreparedImport {
     pub fn next_review(&self) -> ImportReview {
@@ -65,7 +73,9 @@ impl PreparedImport {
             .find(|c| c.index == index)
             .ok_or_else(|| LibraryError::InvalidId("Unknown installer cabinet selection".into()))?;
         let target = Library::open_with_profile(&self.target_root, self.profile)?;
-        let mut provisional = Library::open_with_profile(self.staging.path(), self.profile)?;
+        // A failed attempt must leave the original choices available for retry.
+        let selected = pending_directory(&self.target_root)?;
+        let mut provisional = Library::open_with_profile(selected.path(), self.profile)?;
         provisional.config = target.config.clone();
         import_installer_choice(&mut provisional, choice)?;
         let entries = provisional.games().to_vec();
@@ -75,8 +85,8 @@ impl PreparedImport {
                 updates.push(previous);
             }
         }
-        self.executable_choices =
-            import_executable_choices(self.staging.path(), &entries, &updates);
+        self.executable_choices = import_executable_choices(selected.path(), &entries, &updates);
+        self.staging = selected;
         self.entries = entries;
         self.updates = updates;
         self.cabinet_choices.clear();
@@ -170,9 +180,7 @@ impl Library {
         if let Some(pending) = windows_ce::prepare(self, path)? {
             return Ok(pending);
         }
-        let staging = tempfile::Builder::new()
-            .prefix(".pending-import-")
-            .tempdir_in(self.root.join("games"))?;
+        let staging = pending_directory(&self.root)?;
         let mut provisional = Library::open_with_profile(staging.path(), self.profile)?;
         provisional.config = self.config.clone();
         let mut signature = Vec::with_capacity(8);
@@ -190,14 +198,36 @@ impl Library {
                 reason: "Invalid Windows Installer file signature".into(),
             });
         }
-        let installer_cabinets = if signature.starts_with(b"MSCF")
+        let rar_source = signature.starts_with(b"Rar!") || ext == "rar";
+        let installer_cabinets = if zip_source || rar_source {
+            let extract = if zip_source {
+                archive_path::extract_zip
+            } else {
+                archive_path::extract_rar
+            };
+            let archive =
+                archive_path::StagedArchive::new(&provisional, |dest| extract(path, dest))?;
+            if archive.written.iter().any(|file| is_guest_exe(file)) {
+                provisional.import_archive_single(path, archive)?;
+                None
+            } else {
+                let cabinets = installer::extract_members(&archive.extracted_dir, &archive.written)
+                    .map_err(|reason| LibraryError::InvalidInstaller {
+                        path: path.to_owned(),
+                        reason,
+                    })?;
+                if cabinets.is_empty() {
+                    return Err(LibraryError::NoExecutable);
+                }
+                Some(stage_cabinet_choices(cabinets, staging.path(), self)?)
+            }
+        } else if signature.starts_with(b"MSCF")
             || compound
             || (signature.starts_with(b"MZ")
                 && !sniff_pe(path)
                     .ok()
                     .flatten()
                     .is_some_and(|pe| pe.is_supported_guest()))
-            || (zip_source && is_desktop_cab_bundle(path)?)
         {
             stage_installer_cabinets(path, staging.path(), self)?
         } else {
@@ -215,27 +245,21 @@ impl Library {
                 staging,
             });
         }
-        let _imported = if let Some(choices) = installer_cabinets {
+        let portable_zip = zip_source && installer_cabinets.is_none();
+        if let Some(choices) = installer_cabinets {
             let choice = choices
                 .first()
                 .ok_or_else(|| LibraryError::NoPocketPcCab(path.display().to_string()))?;
-            vec![import_installer_choice(&mut provisional, choice)?]
-        } else if zip_source {
-            provisional.import_zip_single(path)?
-        } else {
-            let entry = if signature.starts_with(b"MSCF") || ext == "cab" {
-                provisional.import_cab(path)?
+            import_installer_choice(&mut provisional, choice)?;
+        } else if !zip_source && !rar_source {
+            if signature.starts_with(b"MSCF") || ext == "cab" {
+                provisional.import_cab(path)?;
             } else if ext == "vhd" {
-                provisional.import_vhd(path)?
-            } else if signature.starts_with(b"Rar!") || ext == "rar" {
-                provisional.import_rar(path)?
+                provisional.import_vhd(path)?;
             } else {
-                provisional.import_exe(path)?
-            };
-            vec![entry.clone()]
-        };
-        // Nested installers/RAR wrappers may import more than the first entry
-        // returned by their compatibility API. Publish every prepared game.
+                provisional.import_exe(path)?;
+            }
+        }
         let entries = provisional.games().to_vec();
         let mut updates = Vec::new();
         for entry in &entries {
@@ -252,7 +276,7 @@ impl Library {
             staging,
             target_root: self.root.clone(),
             profile: self.profile,
-            zip_source,
+            zip_source: portable_zip,
             entries,
             updates,
             cabinet_choices: Vec::new(),

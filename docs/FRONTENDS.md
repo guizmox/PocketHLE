@@ -203,6 +203,21 @@ per desktop cabinet. It rejects over-budget scans instead of offering a
 partial choice. A single supported variant follows the usual import flow.
 For multiple variants, the CLI directs the user to the graphical selector.
 
+For ZIP and RAR bundles, a launchable guest executable in the outer archive
+takes priority over installer files. Otherwise the importer inspects the
+staged members together, preserving directory names for InstallShield volumes.
+Identical cabinets appear once. Distinct cabinets with the same filename in
+different directories remain separate choices. The installer scan accepts up
+to 4,096 outer files, six levels below the outer archive and 32 distinct
+cabinets. Its 256 MiB decoding budget includes outer file contents and nested
+decoding. These limits apply to installer detection after archive extraction.
+
+Selecting a cabinet prepares a private installation. If selection fails,
+you can try another candidate. Cancelling an update leaves the current game
+and its saves in place. For a single unambiguous installer, `pockethle run`
+can use a temporary library for an MSI or a ZIP/RAR bundle. Use the graphical
+importer when the package requires a choice.
+
 Ordinary ZIP and RAR game imports and the CLI use the same staged extraction
 in `pocket_library::archive_path`. Both slash styles separate directories.
 Repeated separators and single-dot components are normalized. Trailing NUL

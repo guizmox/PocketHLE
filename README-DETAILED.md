@@ -134,7 +134,10 @@ The Pocket PC importer supports these installer and archive families:
   available, use the graphical importer to select one. The importer reads the
   embedded cabinets without running Windows Installer actions. External media,
   patches and transforms are unsupported.
-* ZIP and ZIP self-extracting archives, plus supported RAR 3 self-extracting archives.
+* ZIP and RAR bundles containing supported installers, including nested MSI files
+  and renamed CABs. A playable guest executable in the outer archive takes
+  priority. For multiple distinct CAB variants, choose one in **Import**.
+* ZIP self-extracting archives and supported RAR 3 self-extracting archives.
 * InstallShield 5 and 6–13 cabinet sets, including supported InstallShield 5
   CabWiz INF layouts without a prebuilt CE CAB. If a set contains a second
   Windows installer instead of a CE CAB, PocketHLE-Reborn can inspect it recursively.

@@ -6,6 +6,36 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+/// Keep the extracted tree private until classification has completed.
+/// Portable games can transfer the tree directly to the publisher.
+pub(super) struct StagedArchive {
+    pub staging: tempfile::TempDir,
+    pub extracted_dir: PathBuf,
+    pub written: Vec<PathBuf>,
+}
+
+impl StagedArchive {
+    pub fn new(
+        library: &crate::Library,
+        extract: impl FnOnce(&Path) -> Result<Vec<PathBuf>, LibraryError>,
+    ) -> Result<Self, LibraryError> {
+        let staging = tempfile::Builder::new()
+            .prefix(".archive-import-")
+            .tempdir_in(library.root.join("games"))?;
+        let extracted_dir = staging.path().join("single/extracted");
+        fs::create_dir_all(&extracted_dir)?;
+        let written = extract(&extracted_dir)?;
+        if written.is_empty() {
+            return Err(LibraryError::NoExecutable);
+        }
+        Ok(Self {
+            staging,
+            extracted_dir,
+            written,
+        })
+    }
+}
+
 pub(crate) fn is_device_name(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")

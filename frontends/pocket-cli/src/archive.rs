@@ -84,6 +84,7 @@ pub fn prepare(path: &Path) -> Result<Launcher> {
         ArchiveKind::Zip => prepare_zip(path),
         ArchiveKind::Rar => prepare_rar(path),
         ArchiveKind::InstallShieldSfx => prepare_installshield_sfx(path),
+        ArchiveKind::Msi => prepare_imported(path),
         ArchiveKind::Pe => Ok(Launcher {
             exe: path.to_path_buf(),
             mount_dir: None,
@@ -104,6 +105,7 @@ enum ArchiveKind {
     Zip,
     Rar,
     InstallShieldSfx,
+    Msi,
     Pe,
 }
 
@@ -117,6 +119,7 @@ impl ArchiveKind {
             return Self::InstallShieldSfx;
         }
         match ext.as_deref() {
+            Some("msi") => Self::Msi,
             Some("cab") => Self::Cab,
             Some("zip") => Self::Zip,
             Some("rar") => Self::Rar,
@@ -743,6 +746,48 @@ fn archive_launcher(
     }
 }
 
+/// Install the package into a temporary library, exactly like the graphical
+/// launchers, and describe the result for a direct run.
+fn prepare_imported(path: &Path) -> Result<Launcher> {
+    let tmp = TempDir::with_prefix("pockethle-import-")?;
+    let mut library = pocket_library::Library::open(tmp.path())?;
+    let pending = library.prepare_import(path)?;
+    anyhow::ensure!(
+        pending.cabinet_choices().is_empty(),
+        "This installer contains multiple CABs. Select one in the graphical importer."
+    );
+    anyhow::ensure!(
+        pending.executable_choices().is_empty(),
+        "This package has multiple executables. Select one in the graphical importer."
+    );
+    let entries = library.apply_prepared_import(pending, false)?;
+    let [entry] = entries.as_slice() else {
+        return Err(anyhow!(
+            "Expected one launchable game in {}",
+            path.display()
+        ));
+    };
+    let root = tmp.path();
+    let exe = entry.launch_path(root);
+    let extracted = entry.extracted_dir(root);
+    let mut extra_mounts = entry.install_mounts(root);
+    let paths = entry.guest_launch_paths(root);
+    if let Some(paths) = &paths {
+        extra_mounts.insert(0, (paths.install_prefix.clone(), extracted.clone()));
+    }
+    Ok(Launcher {
+        origin: format!("{} -> {}", path.display(), exe.display()),
+        exe,
+        mount_dir: Some(extracted),
+        extra_mounts,
+        guest_exe_path: paths.as_ref().map(|paths| paths.module_path.clone()),
+        registry: entry.registry.clone(),
+        save_prefix: paths.map(|paths| paths.save_prefix),
+        native_screen: None,
+        _tempdir: Some(tmp),
+    })
+}
+
 fn prepare_rar(path: &Path) -> Result<Launcher> {
     let tmp = TempDir::with_prefix("pockethle-rar-")
         .with_context(|| format!("creating temp dir for {}", path.display()))?;
@@ -751,8 +796,10 @@ fn prepare_rar(path: &Path) -> Result<Launcher> {
     if written.is_empty() {
         return Err(anyhow!("{} contains no files", path.display()));
     }
-    let exe_path = pick_entrypoint_pe(written.iter().map(PathBuf::as_path))
-        .with_context(|| format!("no launchable PE found in RAR {}", path.display()))?;
+    let Ok(exe_path) = pick_entrypoint_pe(written.iter().map(PathBuf::as_path)) else {
+        drop(tmp);
+        return prepare_imported(path);
+    };
     let origin = format!("RAR {} -> {}", path.display(), exe_path.display());
     Ok(archive_launcher(tmp, &written, exe_path, origin))
 }
@@ -766,27 +813,10 @@ fn prepare_zip(path: &Path) -> Result<Launcher> {
         return Err(anyhow!("{} contains no files", path.display()));
     }
 
-    // Pocket PC titles are sometimes shipped as a `.zip` whose only
-    // entry is itself a `.cab` (or the desktop ActiveSync installer
-    // bundles the .cab next to the desktop wrapper). Recurse into
-    // any nested `.cab` so the user-facing UX is still
-    // "pockethle run game.zip".
-    if let Some(nested_cab) = written
-        .iter()
-        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("cab"))
-    {
-        log::info!(
-            "zip contains nested cab {}, recursing",
-            nested_cab.display()
-        );
-        let mut inner = prepare_cab(nested_cab)?;
-        inner.origin = format!("ZIP {} -> {}", path.display(), inner.origin);
-        // Keep the ZIP's tempdir alive as long as the CAB tempdir is
-        // alive: stash both by piggy-backing on the inner launcher's
-        // origin and making the outer tmpdir the new owner.
-        inner._tempdir = Some(merge_tempdirs(tmp, inner._tempdir));
-        return Ok(inner);
-    }
+    let Ok(exe_path) = pick_entrypoint_pe(written.iter().map(PathBuf::as_path)) else {
+        drop(tmp);
+        return prepare_imported(path);
+    };
 
     // Visit each original payload once, even when siblings share a directory.
     for nested in &written {
@@ -797,14 +827,6 @@ fn prepare_zip(path: &Path) -> Result<Launcher> {
             extract_payload(nested)?;
         }
     }
-
-    let exe_path = pick_entrypoint_pe(written.iter().map(PathBuf::as_path)).with_context(|| {
-        format!(
-            "no launchable PE found in {}: {} contains no supported game entry point",
-            path.display(),
-            path.file_name().unwrap_or_default().to_string_lossy(),
-        )
-    })?;
 
     let origin = format!("ZIP {} -> {}", path.display(), exe_path.display());
     Ok(archive_launcher(tmp, &written, exe_path, origin))
@@ -1079,6 +1101,26 @@ mod tests {
         }
         zip.finish().unwrap();
         path
+    }
+
+    #[test]
+    fn run_preserves_portable_games_and_reports_nested_installer_errors() {
+        let dir = TempDir::new().unwrap();
+        let portable = zip_with(
+            dir.path(),
+            "portable.zip",
+            &[("broken.cab", b"MSCF"), ("game.exe", &arm_pe_image())],
+        );
+        assert!(prepare(&portable).unwrap().exe.ends_with("game.exe"));
+        let broken = zip_with(dir.path(), "broken.zip", &[("renamed.bin", b"MSCF")]);
+        let error = prepare(&broken).err().unwrap().to_string();
+        assert!(
+            error.contains("renamed.bin") && error.contains("Truncated cabinet"),
+            "{error}"
+        );
+        let msi = dir.path().join("broken.MSI");
+        std::fs::write(&msi, b"broken").unwrap();
+        assert!(prepare(&msi).is_err());
     }
 
     #[test]

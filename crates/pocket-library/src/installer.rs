@@ -14,6 +14,7 @@ mod wise;
 
 pub(crate) const COMPOUND_MAGIC: &[u8; 8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 pub(super) const LIMIT: usize = 256 * 1024 * 1024;
+const MAX_CABINETS: usize = 32;
 const DEPTH: usize = 6;
 type Result<T> = std::result::Result<T, String>;
 
@@ -70,15 +71,42 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<Option<Vec<Cabinet>>> {
     }
     let mut out = Vec::new();
     let mut budget = LIMIT;
-    if bytes.starts_with(COMPOUND_MAGIC) {
-        msi::extract(bytes, &mut budget, &mut out)?;
-    } else if !layer(bytes, "payload", 0, &mut budget, &mut out)? {
+    if !layer(bytes, "payload", 0, &mut budget, &mut out)? {
         return Ok(None);
     }
     if out.is_empty() {
         return Err("Recognized installer contains no supported PocketPC cabinet".into());
     }
     Ok(Some(out))
+}
+
+/// Reuse the validated outer extraction. Keep relative names for matching
+/// InstallShield volumes and distinguishing identically named CABs.
+pub(super) fn extract_members(
+    root: &std::path::Path,
+    files: &[std::path::PathBuf],
+) -> Result<Vec<Cabinet>> {
+    if files.len() > 4096 {
+        return Err("Too many installer archive entries".into());
+    }
+    let mut budget = LIMIT;
+    let mut entries = Vec::new();
+    for path in files {
+        let name = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut data = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(budget as u64 + 1).read_to_end(&mut data))
+            .map_err(|e| format!("Reading {name:?}: {e}"))?;
+        charge(data.len(), &mut budget)?;
+        entries.push((name, data));
+    }
+    let mut out = Vec::new();
+    archive_layers(entries, 0, &mut budget, &mut out)?;
+    Ok(out)
 }
 
 /// PackageForTheWeb stores a length-prefixed descriptor after the PE sections.
@@ -117,6 +145,9 @@ fn layer(
     if depth > DEPTH {
         return Err("Installer nesting limit exceeded".into());
     }
+    if b.starts_with(COMPOUND_MAGIC) {
+        return msi::extract(b, depth, name, budget, out);
+    }
     if b.starts_with(b"ISc(") {
         return Err("InstallShield CAB detected: this archive format is not supported yet".into());
     }
@@ -125,7 +156,16 @@ fn layer(
     }
     // ZIP supports self-extracting executables; its central directory supplies
     // offsets and sizes. Never extract archive paths onto the host filesystem.
-    if let Ok(mut zip) = zip::ZipArchive::new(Cursor::new(b)) {
+    let zip = zip::ZipArchive::new(Cursor::new(b));
+    if let Err(error) = &zip {
+        if b.starts_with(b"PK\x03\x04") {
+            return Err(format!("Invalid nested ZIP: {error}"));
+        }
+    }
+    if let Ok(mut zip) = zip {
+        if zip.has_duplicate_names() {
+            return Err("Duplicate ZIP path in central directory".into());
+        }
         if zip.len() > 4096 {
             return Err("Too many installer archive entries".into());
         }
@@ -144,14 +184,21 @@ fn layer(
                 .take(*budget as u64 + 1)
                 .read_to_end(&mut data)
                 .map_err(|e| e.to_string())?;
+            if data.len() as u64 != entry.size() {
+                return Err(format!("Invalid ZIP entry size for {child_name:?}"));
+            }
             charge(data.len(), budget)?;
             entries.push((child_name, data));
         }
+        let start = out.len();
         archive_layers(entries, depth, budget, out)?;
+        qualify_names(&mut out[start..], depth, name);
         return Ok(true);
     }
     if let Some(entries) = rar::extract(b, budget)? {
+        let start = out.len();
         archive_layers(entries, depth, budget, out)?;
+        qualify_names(&mut out[start..], depth, name);
         return Ok(true);
     }
     if let Some(entries) = inno::extract(b, budget)? {
@@ -176,6 +223,9 @@ fn cabinet_layer(
     budget: &mut usize,
     out: &mut Vec<Cabinet>,
 ) -> Result<bool> {
+    if depth > DEPTH {
+        return Err("Installer nesting limit exceeded".into());
+    }
     let size = u32_at(b, 8).ok_or("Truncated cabinet")?;
     if size < 36 || size > b.len() || u32_at(b, 16).is_none_or(|p| p >= size) {
         return Err("Invalid cabinet bounds".into());
@@ -234,7 +284,7 @@ fn cabinet_layer(
         }
     }
     if !out.iter().any(|c| c.bytes == b[..size]) {
-        if out.len() >= 32 {
+        if out.len() >= MAX_CABINETS {
             return Err("Too many embedded cabinets".into());
         }
         charge(size, budget)?;
@@ -428,6 +478,15 @@ fn pe_layer(
     Ok(recognized)
 }
 
+/// Qualify only newly decoded choices, after matching local volume names.
+fn qualify_names(cabinets: &mut [Cabinet], depth: usize, source: &str) {
+    if depth > 0 {
+        for cabinet in cabinets {
+            cabinet.name = format!("{source}/{}", cabinet.name);
+        }
+    }
+}
+
 fn archive_layers(
     entries: Vec<(String, Vec<u8>)>,
     depth: usize,
@@ -441,7 +500,15 @@ fn archive_layers(
     }
     for (child_name, data) in entries {
         if !data.starts_with(b"ISc(") {
-            layer(&data, &child_name, depth + 1, budget, out)?;
+            if child_name.to_ascii_lowercase().ends_with(".msi")
+                && !data.starts_with(COMPOUND_MAGIC)
+            {
+                return Err(format!(
+                    "Invalid Windows Installer signature for {child_name:?}"
+                ));
+            }
+            layer(&data, &child_name, depth + 1, budget, out)
+                .map_err(|e| format!("Installer member {child_name:?}: {e}"))?;
         }
     }
     Ok(())
