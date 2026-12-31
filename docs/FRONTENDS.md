@@ -307,6 +307,27 @@ estimate, a positive `CEUX/HI_RES_AWARE` flag selects VGA (480×640).
 Otherwise the default is QVGA (240×320). An explicit resolution bypasses
 the estimate. Gizmondo keeps its own display rules.
 
+### Child processes in native CLI runs
+
+With `pockethle run`, a native Pocket PC launcher can start another
+executable through `CreateProcessW`. Each child has its own CPU, thread
+and slice budget. It inherits the mounted guest paths, screen size and
+graphics settings. A child waits until the caller has published its
+handles. If the caller exits first, the CLI cancels that pending start.
+Already released children can outlive their launcher.
+
+Input, frame limits and screenshots follow the foreground process. A
+background helper does not take focus merely by starting. The host window
+stays on the main thread. Closing it or reaching the frame limit stops the
+whole run. Audio and trace files have separate names for each child, such
+as `sound.process-2.wav` alongside `sound.wav`.
+
+A rejected executable returns a launch error to the guest. The caller can
+also inspect a child's nonzero exit code. A worker panic or emulator
+execution error stops the run and reports a CLI error. Windows CE images
+use the session runner. Native CLI runs do not expose the synchronous
+`SDCreateProcess` handoff, and Gizmondo keeps its existing launch path.
+
 ### Switch an executable or add files
 
 Some PocketPC/WinMobile installers include separate software and 3D builds. Automatic

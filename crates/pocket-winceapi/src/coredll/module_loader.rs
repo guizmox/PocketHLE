@@ -173,7 +173,7 @@ fn load_library(
     if let Some(policy) = builtin::resolve(&basename, &name, || {
         legacy_native_winsock(ctx.kernel, &name)
     }) {
-        let handle = policy.handle(ctx.kernel.launches.enabled(), |id| {
+        let handle = policy.handle(ctx.kernel.launches.supports_handoff(), |id| {
             ctx.kernel.dynamic_exports.contains_key(&id)
         });
         if handle == 0 {

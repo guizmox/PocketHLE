@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use minifb::{InputCallback, Key, MouseButton, MouseMode, Window, WindowOptions};
-use pocket_core::kernel::{FrameAction, FrameHook, InputEvent, KernelState};
+use pocket_core::kernel::{InputEvent, KernelState};
 
 const DISPLAY_UPDATE_INTERVAL: Duration = Duration::from_millis(16);
 const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(4);
@@ -84,9 +84,6 @@ pub struct DisplayHook {
     buffer: Vec<u32>,
     guest_size: (u32, u32),
     image_size: (usize, usize),
-    last_frame: u64,
-    last_overlay: u64,
-    last_emit: Option<Instant>,
     last_poll: Instant,
     keyboard: Rc<RefCell<Keyboard>>,
     pointer: Option<(u16, u16)>,
@@ -123,9 +120,6 @@ impl DisplayHook {
             buffer: vec![0; w * h],
             guest_size: (width, height),
             image_size: (w, h),
-            last_frame: u64::MAX,
-            last_overlay: u64::MAX,
-            last_emit: None,
             last_poll: Instant::now(),
             keyboard,
             pointer: None,
@@ -194,58 +188,84 @@ impl DisplayHook {
     }
 }
 
-impl FrameHook for DisplayHook {
-    fn on_frame(&mut self, state: &mut KernelState) -> FrameAction {
-        self.set_text_input(state.accepts_text_input());
-        let counter = state.framebuffer.frame_counter;
-        let overlay = match state.presentation_overlay_stamp() {
-            Ok(stamp) => stamp,
-            Err(error) => {
-                log::error!("window presentation metadata failed: {error}");
-                return FrameAction::Stop;
-            }
-        };
-        if (counter != self.last_frame || overlay != self.last_overlay)
-            && self
+/// A single outstanding image and input for exactly one foreground process.
+/// The native window itself always stays on the main thread.
+#[derive(Default)]
+pub(super) struct Mailbox {
+    owner: u32,
+    stamp: Option<(u64, u64)>,
+    last_emit: Option<Instant>,
+    image: Option<(u32, u32, Vec<u8>)>,
+    input: Vec<InputEvent>,
+    text_input: bool,
+}
+
+impl Mailbox {
+    pub(super) fn select(&mut self, owner: u32) {
+        if self.owner != owner {
+            *self = Self {
+                owner,
+                ..Self::default()
+            };
+        }
+    }
+
+    pub(super) fn exchange(&mut self, state: &mut KernelState) -> Result<()> {
+        self.text_input = state.accepts_text_input();
+        state.pending_input.extend(self.input.drain(..));
+        if self.image.is_some()
+            || self
                 .last_emit
-                .is_none_or(|at| at.elapsed() >= DISPLAY_UPDATE_INTERVAL)
+                .is_some_and(|at| at.elapsed() < DISPLAY_UPDATE_INTERVAL)
         {
-            self.last_frame = counter;
-            self.last_overlay = overlay;
-            self.last_emit = Some(Instant::now());
-            let result = state
-                .presentation_framebuffer()
-                .map_err(anyhow::Error::msg)
-                .and_then(|frame| {
-                    let (width, height) = frame.presentation_size();
-                    if let Some(pixels) = frame.presentation_rgb565() {
-                        return self.present_pixels(width, height, pixels);
-                    }
-                    let mut rgba = Vec::new();
-                    frame.snapshot_presentation_rgba8888_into(&mut rgba);
-                    let pixels: Vec<_> = rgba
-                        .chunks_exact(4)
-                        .flat_map(|p| {
-                            pocket_core::kernel::framebuffer::colorref_to_rgb565(
-                                u32::from(p[0]) | u32::from(p[1]) << 8 | u32::from(p[2]) << 16,
-                            )
-                            .to_le_bytes()
-                        })
-                        .collect();
-                    self.present_pixels(width, height, &pixels)
-                });
-            if let Err(error) = result {
-                log::error!("window presentation failed: {error:#}");
-                return FrameAction::Stop;
-            }
+            return Ok(());
         }
-        let (open, events) = self.poll_input();
-        state.pending_input.extend(events);
-        if open {
-            FrameAction::Continue
+        let stamp = (
+            state.framebuffer.frame_counter,
+            state
+                .presentation_overlay_stamp()
+                .map_err(anyhow::Error::msg)?,
+        );
+        if self.stamp == Some(stamp) {
+            return Ok(());
+        }
+        let frame = state
+            .presentation_framebuffer()
+            .map_err(anyhow::Error::msg)?;
+        let (width, height) = frame.presentation_size();
+        let pixels = if let Some(pixels) = frame.presentation_rgb565() {
+            pixels.to_vec()
         } else {
-            FrameAction::Stop
+            let mut rgba = Vec::new();
+            frame.snapshot_presentation_rgba8888_into(&mut rgba);
+            rgba.chunks_exact(4)
+                .flat_map(|p| {
+                    pocket_core::kernel::framebuffer::colorref_to_rgb565(
+                        u32::from(p[0]) | u32::from(p[1]) << 8 | u32::from(p[2]) << 16,
+                    )
+                    .to_le_bytes()
+                })
+                .collect()
+        };
+        self.image = Some((width, height, pixels));
+        self.stamp = Some(stamp);
+        self.last_emit = Some(Instant::now());
+        Ok(())
+    }
+
+    pub(super) fn poll(&mut self, display: &mut DisplayHook) -> Result<bool> {
+        display.set_text_input(self.text_input);
+        if let Some((width, height, pixels)) = self.image.take() {
+            display.present_pixels(width, height, &pixels)?;
         }
+        let (open, events) = display.poll_input();
+        // Keep polling close events even when the foreground CPU is paused.
+        anyhow::ensure!(
+            self.input.len() + events.len() <= 4096,
+            "foreground input queue full"
+        );
+        self.input.extend(events);
+        Ok(open)
     }
 }
 
@@ -360,6 +380,21 @@ fn rgb565_to_minifb(p: u16) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_change_discards_pending_input_and_old_image() {
+        let mut window = Mailbox::default();
+        window.select(1);
+        window.input.push(InputEvent::PointerDown { x: 1, y: 2 });
+        window.image = Some((1, 1, vec![0, 0]));
+        window.stamp = Some((10, 0));
+        window.select(1);
+        assert_eq!(window.input.len(), 1);
+        window.select(2);
+        assert!(window.input.is_empty());
+        assert!(window.image.is_none());
+        assert!(window.stamp.is_none());
+    }
 
     #[test]
     fn resized_letterboxed_pointer_uses_guest_coordinates() {

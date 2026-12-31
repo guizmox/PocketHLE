@@ -714,14 +714,20 @@ fn cmd_run(
                 .any(|import| import.dll.eq_ignore_ascii_case("KGSDK.dll")));
     if gizmondo {
         emu.set_gizmondo_platform_identity();
+    } else if ce_launch.is_none() {
+        // The same device profile as a library launch: action key, GAPI window
+        // ownership, shell behaviour and processor identity all depend on it.
+        emu.set_pocket_pc_input(true);
+        emu.set_pocketpc_processor(None)?;
     }
-    emu.set_gles_driver(if gizmondo {
+    let gles_driver = if gizmondo {
         pocket_core::GlesDriver::Gizmondo
     } else if adreno200 {
         pocket_core::GlesDriver::Generic
     } else {
         emu.generic_gles_driver()
-    });
+    };
+    emu.set_gles_driver(gles_driver);
     emu.set_gizmondo_audio_compatibility(gizmondo);
     if !emu.set_memory_division(
         gizmondo.then(pocket_core::kernel::memory_division::MemoryDivision::gizmondo_sdk_default),
@@ -809,17 +815,38 @@ fn cmd_run(
         );
     }
 
+    // The Gizmondo shell hands over the whole device; see pocket-session.
+    if !gizmondo {
+        if let Some(process) = emu.process_mut() {
+            process.state.launches.enable_concurrent_only();
+        }
+    }
+    let children = children::Setup {
+        backend,
+        #[cfg(feature = "unicorn")]
+        experimental_vfp,
+        programmable_gles: adreno200,
+        gles_driver,
+        halt_on_unimplemented,
+        max_slices,
+        instructions_per_slice,
+        message_budget,
+        screen: (fb_w, fb_h),
+        trace: trace_json.map(std::path::Path::to_path_buf),
+        audio: dump_audio_to.map(std::path::Path::to_path_buf),
+    };
     run_support::run_native(
         emu,
+        children,
         scheduled,
         display,
-        (fb_w, fb_h),
         max_frames,
         dump_frames_to,
         dump_frame_stride,
     )
 }
 
+mod children;
 mod run_support;
 
 /// Default for `--hold-frames`: how many rendered frames a scheduled
@@ -955,6 +982,20 @@ mod scheduled_input_tests {
     }
 
     #[test]
+    fn equal_frame_numbers_in_different_processes_count_separately() {
+        let mut hook = super::ScheduledInputHook::new(Vec::new());
+        let mut events = std::collections::VecDeque::new();
+        hook.poll(7, &mut events);
+        hook.held_keys.insert(13);
+        hook.select_process(2);
+        hook.poll(7, &mut events);
+        hook.select_process(2);
+        hook.poll(7, &mut events);
+        assert_eq!(hook.frames_seen, 2);
+        assert!(hook.held_keys.is_empty());
+    }
+
+    #[test]
     fn idle_fallback_releases_next_frame_presses_and_only_held_inputs() {
         assert!(scheduled_input_due(
             InputEvent::PointerDown { x: 10, y: 10 },
@@ -1009,7 +1050,7 @@ mod scheduled_input_tests {
             (100, InputEvent::PointerDown { x: 10, y: 20 }),
         ]);
         hook.frames_seen = 10;
-        hook.last_counter = 7;
+        hook.last_counter = Some(7);
         hook.last_frame_at = std::time::Instant::now() - super::ScheduledInputHook::STALL;
         let mut delivered = std::collections::VecDeque::new();
         for expected in 1..=3 {
@@ -1043,7 +1084,7 @@ mod scheduled_input_tests {
 // ----- frame hooks -----
 
 struct MultiHook {
-    hooks: Vec<Box<dyn pocket_core::kernel::FrameHook>>,
+    hooks: Vec<Box<dyn pocket_core::kernel::FrameHook + Send>>,
 }
 
 impl pocket_core::kernel::FrameHook for MultiHook {
@@ -1235,7 +1276,8 @@ struct ScheduledInputHook {
     /// Sorted by frame, drained from the front.
     pending: std::collections::VecDeque<(u64, pocket_core::kernel::InputEvent)>,
     frames_seen: u64,
-    last_counter: u64,
+    last_counter: Option<u64>,
+    owner: u32,
     /// When the guest last pushed a new frame. If the guest idles, a
     /// press scheduled for the next frame may be released early; its matching
     /// release may follow only after that press has been queued.
@@ -1255,7 +1297,8 @@ impl ScheduledInputHook {
         Self {
             pending: events.into(),
             frames_seen: 0,
-            last_counter: 0,
+            last_counter: Some(0),
+            owner: 1,
             last_frame_at: std::time::Instant::now(),
             held_keys: std::collections::HashSet::new(),
             held_pointers: std::collections::HashSet::new(),
@@ -1299,13 +1342,24 @@ impl ScheduledInputHook {
 }
 
 impl ScheduledInputHook {
+    fn select_process(&mut self, pid: u32) {
+        if self.owner != pid {
+            self.owner = pid;
+            // Each process has its own frame numbering. Count the new image
+            // even if its counter matches the previous foreground image.
+            self.last_counter = None;
+            self.held_keys.clear();
+            self.held_pointers.clear();
+        }
+    }
+
     fn poll(
         &mut self,
         counter: u64,
         output: &mut std::collections::VecDeque<pocket_core::kernel::InputEvent>,
     ) {
-        if counter != self.last_counter {
-            self.last_counter = counter;
+        if Some(counter) != self.last_counter {
+            self.last_counter = Some(counter);
             self.frames_seen += 1;
             self.last_frame_at = std::time::Instant::now();
         }
@@ -1345,6 +1399,7 @@ impl pocket_core::kernel::FrameHook for ScheduledInputHook {
         &mut self,
         state: &mut pocket_core::kernel::KernelState,
     ) -> pocket_core::kernel::FrameAction {
+        self.select_process(state.object_handles.process_id());
         self.poll(state.framebuffer.frame_counter, &mut state.pending_input);
         pocket_core::kernel::FrameAction::Continue
     }
@@ -1359,7 +1414,7 @@ impl pocket_core::kernel::FrameHook for ScheduledInputHook {
 /// change).
 struct FrameLimitHook {
     max_frames: u64,
-    last_seen: u64,
+    last_seen: (u32, u64),
     frames: u64,
 }
 
@@ -1367,7 +1422,7 @@ impl FrameLimitHook {
     fn new(max_frames: u64) -> Self {
         Self {
             max_frames,
-            last_seen: 0,
+            last_seen: (1, 0),
             frames: 0,
         }
     }
@@ -1378,7 +1433,10 @@ impl pocket_core::kernel::FrameHook for FrameLimitHook {
         &mut self,
         state: &mut pocket_core::kernel::KernelState,
     ) -> pocket_core::kernel::FrameAction {
-        let counter = state.framebuffer.frame_counter;
+        let counter = (
+            state.object_handles.process_id(),
+            state.framebuffer.frame_counter,
+        );
         if counter == self.last_seen {
             return pocket_core::kernel::FrameAction::Continue;
         }
@@ -1394,7 +1452,7 @@ impl pocket_core::kernel::FrameHook for FrameLimitHook {
 
 struct DumpFrameHook {
     dir: PathBuf,
-    last_dumped_frame: u64,
+    last_dumped_frame: (u32, u64),
     /// Changed frames observed so far, whether or not they were
     /// written. Drives the `stride` decision.
     seen: u64,
@@ -1408,7 +1466,7 @@ impl DumpFrameHook {
     fn new(dir: PathBuf, max_frames: u64, stride: u64) -> Self {
         Self {
             dir,
-            last_dumped_frame: 0,
+            last_dumped_frame: (1, 0),
             seen: 0,
             written: 0,
             max_frames,
@@ -1423,7 +1481,10 @@ impl pocket_core::kernel::FrameHook for DumpFrameHook {
         &mut self,
         state: &mut pocket_core::kernel::KernelState,
     ) -> pocket_core::kernel::FrameAction {
-        let counter = state.framebuffer.frame_counter;
+        let counter = (
+            state.object_handles.process_id(),
+            state.framebuffer.frame_counter,
+        );
         if counter == self.last_dumped_frame {
             return pocket_core::kernel::FrameAction::Continue;
         }

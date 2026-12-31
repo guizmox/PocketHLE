@@ -7,6 +7,8 @@ type CallKey = (usize, u32, u32);
 pub struct LaunchQueue {
     /// Only frontends with foreground handoff support may expose SD launch.
     pub(super) enabled: bool,
+    // Host capability, never part of a guest checkpoint.
+    concurrent_only: bool,
     pub(super) pending: Option<ProcessLaunch>,
     /// Synchronous foreground child already launched; the caller's CPU stays
     /// at its checkpoint continuation until that process has torn down.
@@ -18,6 +20,15 @@ pub struct LaunchQueue {
 impl LaunchQueue {
     pub fn enable(&mut self) {
         self.enabled = true;
+        self.concurrent_only = false;
+    }
+    /// Native CLI workers cannot suspend a preserved parent for SDCreateProcess.
+    pub fn enable_concurrent_only(&mut self) {
+        self.enabled = true;
+        self.concurrent_only = true;
+    }
+    pub fn supports_handoff(&self) -> bool {
+        self.enabled && !self.concurrent_only
     }
     pub fn enabled(&self) -> bool {
         self.enabled
@@ -89,6 +100,16 @@ impl LaunchQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn concurrent_launch_does_not_advertise_sd_handoff() {
+        let mut queue = LaunchQueue::default();
+        assert!(!queue.supports_handoff());
+        queue.enable_concurrent_only();
+        assert!(queue.enabled());
+        assert!(!queue.supports_handoff());
+        queue.enable();
+        assert!(queue.supports_handoff());
+    }
     #[test]
     fn deadlines_are_stable_across_replacement_and_cancellation() {
         let mut q = LaunchQueue::default();

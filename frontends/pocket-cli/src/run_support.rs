@@ -283,14 +283,14 @@ pub(super) fn configure_diagnostics(
 
 pub(super) fn run_native(
     mut emu: Emulator,
+    children: children::Setup,
     scheduled: Scheduled,
     display: bool,
-    _screen: (u32, u32),
     max_frames: u64,
     dump_frames_to: Option<&Path>,
     dump_frame_stride: u64,
 ) -> Result<()> {
-    let mut hooks: Vec<Box<dyn pocket_core::kernel::FrameHook>> = Vec::new();
+    let mut hooks: Vec<Box<dyn pocket_core::kernel::FrameHook + Send>> = Vec::new();
     if let Some(path) = std::env::var_os("POCKETHLE_INPUT_FILE") {
         hooks.push(Box::new(LiveInputHook {
             source: live_input::CommandFile::new(PathBuf::from(path)),
@@ -319,12 +319,13 @@ pub(super) fn run_native(
         )));
         println!("Dumping framebuffer snapshots to {}", dir.display());
     }
+    #[cfg(feature = "display")]
+    let screen = children.screen;
+    let mut hook = children::ProcessHook::root(children, MultiHook { hooks });
     if display {
         #[cfg(feature = "display")]
         {
-            hooks.push(Box::new(display_window::DisplayHook::new(
-                _screen.0, _screen.1,
-            )?));
+            hook.set_display(display_window::DisplayHook::new(screen.0, screen.1)?);
             println!("Display window opened (close it to exit emulator).");
         }
         #[cfg(not(feature = "display"))]
@@ -336,16 +337,17 @@ pub(super) fn run_native(
     }
 
     emu.start_audio();
-    let run_result = if hooks.is_empty() {
-        emu.run()
-    } else {
-        let mut combined = MultiHook { hooks };
-        emu.run_with_hook(&mut combined)
-    };
+    let run_result = emu.run_with_hook(&mut hook);
     emu.stop_audio();
-
-    write_diagnostics(&mut emu)?;
+    if run_result.is_err() {
+        hook.request_stop();
+    }
+    let diagnostics = write_diagnostics(&mut emu);
+    drop(emu);
+    let children = hook.finish();
     run_result?;
+    children?;
+    diagnostics?;
     println!("Emulator exited cleanly.");
     Ok(())
 }

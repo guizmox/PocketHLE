@@ -803,7 +803,11 @@ pub(super) fn sd_create_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     let command = ctx.arg_u32(1)?;
     let flags = ctx.arg_u32(2)?;
     let process_info = ctx.arg_u32(3)?;
-    if !ctx.kernel.launches.enabled() || application == 0 || command == 0 || process_info == 0 {
+    if !ctx.kernel.launches.supports_handoff()
+        || application == 0
+        || command == 0
+        || process_info == 0
+    {
         log::warn!("SDCreateProcess: foreground handoff unavailable or invalid arguments");
         return Ok(DispatchOutcome::ReturnedR0(0));
     }

@@ -40,7 +40,13 @@ impl ProcessStartup {
         &mut self.error
     }
 
-    pub(super) fn ready(&mut self, stop: &AtomicBool) -> bool {
+    /// Install the one-shot foreground claim before running the first slice.
+    pub fn prepare_display(&self, state: &mut pocket_core::kernel::KernelState) {
+        state.display_sync.pending_foreground_parent = self.foreground_parent;
+    }
+
+    /// Acknowledge loading, then wait for the parent to publish guest handles.
+    pub fn ready(&mut self, stop: &AtomicBool) -> bool {
         if let Some(reply) = self.ack.take() {
             let _ = reply.send(Ok(()));
         }
@@ -126,7 +132,7 @@ impl NativeLaunch<'_> {
         process.state.launches.enable();
         let pid = process.state.object_handles.process_id();
         if let Some(child) = startup {
-            process.state.display_sync.pending_foreground_parent = child.foreground_parent;
+            child.prepare_display(&mut process.state);
             emu.set_startup_command_line(&child.command_line)
                 .map_err(|error| {
                     let message = match program.frontend {

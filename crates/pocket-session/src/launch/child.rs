@@ -21,19 +21,14 @@ use std::{
 /// Track observed ownership locally. Only the outstanding first display
 /// belongs to the guest checkpoint, in DisplaySync.
 #[derive(Default)]
-pub(super) struct DisplayClaim {
+pub struct DisplayClaim {
     owned: bool,
 }
 
 impl DisplayClaim {
     /// Called before draining host input. Report a loss exactly once, so the
     /// frontend can also discard its process-local motion state.
-    pub(super) fn update(
-        &mut self,
-        state: &mut KernelState,
-        pid: u32,
-        foreground: &AtomicU32,
-    ) -> bool {
+    pub fn update(&mut self, state: &mut KernelState, pid: u32, foreground: &AtomicU32) -> bool {
         let mut owner = foreground.load(Ordering::Acquire);
         if let Some(parent) = state.display_sync.pending_foreground_parent {
             if owner == pid {
@@ -170,7 +165,7 @@ pub trait ChildHost: Sized + Send + 'static {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Clock {
+pub enum Clock {
     Inherit,
     Host,
 }
@@ -319,23 +314,47 @@ fn start_concurrent<H: ChildHost>(
     mut child: ChildProcess,
 ) -> Result<u32, u32> {
     let table = child.handles.table.clone();
-    let (tx, rx) = mpsc::channel();
-    let mut startup = ProcessStartup::new(table.clone(), request.command_line.clone(), Some(tx));
-    startup.foreground_parent = Some(parent);
-    child.startup = Some(startup);
     let clock = match H::FRONTEND {
         Frontend::Desktop => Clock::Inherit,
         Frontend::Android => Clock::Host,
     };
     let mut hook = host.new_child_hook();
-    let job = spawn_job(table.clone(), parent, foreground, clock, move || {
-        hook.run_child(context, child)
-    });
-    match job {
+    start_worker(
+        &table,
+        request.command_line.clone(),
+        parent,
+        foreground,
+        clock,
+        |job| host.track_child(job),
+        move |startup| {
+            child.startup = Some(startup);
+            hook.run_child(context, child)
+        },
+    )?;
+    Ok(request.process_handle)
+}
+
+/// Start a child process on its own host thread. Returns once its image is
+/// loaded and it waits for the parent. On failure returns the Win32 error.
+pub fn start_worker<T: Send + 'static>(
+    table: &HandleTable,
+    command_line: String,
+    parent: u32,
+    foreground: Arc<AtomicU32>,
+    clock: Clock,
+    track: impl FnOnce(ChildJob<(T, u32)>),
+    run: impl FnOnce(ProcessStartup) -> (T, u32) + Send + 'static,
+) -> Result<(), u32> {
+    let (tx, rx) = mpsc::channel();
+    let mut startup = ProcessStartup::new(table.clone(), command_line, Some(tx));
+    startup.foreground_parent = Some(parent);
+    match spawn_job(table.clone(), parent, foreground, clock, move || {
+        run(startup)
+    }) {
         Ok(job) => {
             // Even failed or timed-out children remain owned until joined.
-            host.track_child(job);
-            wait_ready(&table, rx, START_TIMEOUT).map(|()| request.process_handle)
+            track(job);
+            wait_ready(table, rx, START_TIMEOUT)
         }
         Err(_) => {
             table.set_exit(None, 0xc0000017);
@@ -380,7 +399,8 @@ fn run_inline<H: ChildHost>(
     finish_inline(state, request, code);
 }
 
-fn publish_launch(state: &mut KernelState, request: &ProcessLaunch, result: Result<u32, u32>) {
+/// Answer CreateProcess or release a scheduled launch.
+pub fn publish_launch(state: &mut KernelState, request: &ProcessLaunch, result: Result<u32, u32>) {
     if let Some(key) = request.call_key {
         // CreateProcess releases the child after committing PROCESS_INFORMATION.
         state.launches.reply(key, result);
