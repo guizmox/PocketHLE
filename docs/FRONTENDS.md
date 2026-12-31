@@ -193,6 +193,16 @@ For a [supported Windows installer](../README-DETAILED.md#pocket-pc-installers)
 such as **Harry Putters Crazy Golf v1.0** (PackageForTheWeb) or **Geopod 1.0** (nested InstallShield),
 select the original `.exe` in **Import**. PocketHLE-Reborn extracts the game directly.
 
+For a Windows Installer package, select the original `.msi` file. Desktop,
+Android and `pockethle import` use the shared library importer. It checks the
+compound file's installer class and inspects root CAB streams. MSI file keys
+can omit extensions, so members of a desktop MSI cabinet are checked by
+signature. Ordinary CAB imports retain their existing selection rules.
+The reader limits root entries to 4,096 and probes at most 256 components
+per desktop cabinet. It rejects over-budget scans instead of offering a
+partial choice. A single supported variant follows the usual import flow.
+For multiple variants, the CLI directs the user to the graphical selector.
+
 Ordinary ZIP and RAR game imports and the CLI use the same staged extraction
 in `pocket_library::archive_path`. Both slash styles separate directories.
 Repeated separators and single-dot components are normalized. Trailing NUL

@@ -4,6 +4,7 @@ use std::io::{Cursor, Read};
 mod cabwiz;
 mod inno;
 mod installshield;
+mod msi;
 mod nsis_bzip;
 mod pocketsetup;
 mod rar;
@@ -11,7 +12,8 @@ mod sharedparts;
 mod vise;
 mod wise;
 
-const LIMIT: usize = 256 * 1024 * 1024;
+pub(crate) const COMPOUND_MAGIC: &[u8; 8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+pub(super) const LIMIT: usize = 256 * 1024 * 1024;
 const DEPTH: usize = 6;
 type Result<T> = std::result::Result<T, String>;
 
@@ -68,8 +70,9 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<Option<Vec<Cabinet>>> {
     }
     let mut out = Vec::new();
     let mut budget = LIMIT;
-    let recognized = layer(bytes, "payload", 0, &mut budget, &mut out)?;
-    if !recognized {
+    if bytes.starts_with(COMPOUND_MAGIC) {
+        msi::extract(bytes, &mut budget, &mut out)?;
+    } else if !layer(bytes, "payload", 0, &mut budget, &mut out)? {
         return Ok(None);
     }
     if out.is_empty() {
@@ -118,7 +121,7 @@ fn layer(
         return Err("InstallShield CAB detected: this archive format is not supported yet".into());
     }
     if b.starts_with(b"MSCF") {
-        return cabinet_layer(b, name, depth, budget, out);
+        return cabinet_layer(b, CabinetSource::File(name), depth, budget, out);
     }
     // ZIP supports self-extracting executables; its central directory supplies
     // offsets and sizes. Never extract archive paths onto the host filesystem.
@@ -160,9 +163,15 @@ fn layer(
     }
     pe_layer(b, name, depth, budget, out)
 }
+
+enum CabinetSource<'a> {
+    File(&'a str),
+    MsiStream(&'a str),
+}
+
 fn cabinet_layer(
     b: &[u8],
-    name: &str,
+    source: CabinetSource<'_>,
     depth: usize,
     budget: &mut usize,
     out: &mut Vec<Cabinet>,
@@ -186,6 +195,11 @@ fn cabinet_layer(
     let is_ce = names
         .iter()
         .any(|n| n.eq_ignore_ascii_case("_setup.xml") || n.to_ascii_lowercase().ends_with(".000"));
+    if !is_ce && matches!(source, CabinetSource::MsiStream(_)) {
+        let entries = msi::component_cabinets(&mut archive, budget)?;
+        archive_layers(entries, depth, budget, out)?;
+        return Ok(true);
+    }
     if !is_ce {
         let previous = out.len();
         let mut entries = Vec::new();
@@ -224,6 +238,7 @@ fn cabinet_layer(
             return Err("Too many embedded cabinets".into());
         }
         charge(size, budget)?;
+        let (CabinetSource::File(name) | CabinetSource::MsiStream(name)) = source;
         out.push(Cabinet {
             name: name.to_owned(),
             bytes: b[..size].to_vec(),

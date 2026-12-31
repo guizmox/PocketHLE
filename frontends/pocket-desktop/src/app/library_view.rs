@@ -148,7 +148,8 @@ impl PocketLauncher {
                 ui.add_space(8.0);
                 ui.label("Use Import to add an application to this platform.");
                 ui.add_space(20.0);
-                if crate::controller_ui::button(ui, "Import .CAB / .ZIP / .RAR / .VHD...").clicked()
+                if crate::controller_ui::button(ui, "Import .CAB / .ZIP / .RAR / .MSI / .VHD...")
+                    .clicked()
                     || import
                 {
                     self.spawn_import_dialog();

@@ -107,7 +107,7 @@ impl Purpose {
             Self::ImportTexture | Self::ExportTexture => &["png"],
             Self::ImportProfile(_) | Self::ExportProfile(_) => &["toml"],
             Self::ImportShader => &["glsl", "glslp", "phgfx", "zip"],
-            Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
+            Self::Import => &["rar", "cab", "zip", "msi", "vhd", "exe", "dll"],
             #[cfg(feature = "unicorn")]
             Self::SyncImport => &["vcf", "ics", "eml"],
             #[cfg(feature = "unicorn")]
@@ -183,6 +183,7 @@ fn file_kind(entry: &Entry) -> String {
         "zip" => "ZIP archive".into(),
         "vhd" => "VHD SD-card image".into(),
         "cab" => "CAB archive".into(),
+        "msi" => "Windows Installer package".into(),
         "rar" => "RAR archive".into(),
         "exe" => "Application".into(),
         "dll" => "Library".into(),
@@ -1132,6 +1133,8 @@ mod tests {
                 .hidden
         );
         assert!(Purpose::Import.accepts(&dir.path().join("Game.ZIP")));
+        assert!(Purpose::Import.accepts(Path::new("Game.MSI")));
+        assert!(!Purpose::RestoreBackup.accepts(Path::new("Game.MSI")));
         assert!(!Purpose::RestoreBackup.accepts(Path::new("game.cab")));
         assert!(!Purpose::Import.accepts(Path::new("notes.txt")));
         assert!(Purpose::AddData.accepts(Path::new("notes.txt")));

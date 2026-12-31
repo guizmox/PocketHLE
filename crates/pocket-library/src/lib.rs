@@ -148,6 +148,8 @@ pub enum LibraryError {
     },
     #[error("Windows installer `{0}` contains no Pocket PC CAB")]
     NoPocketPcCab(String),
+    #[error("Cannot import installer {}: {reason}", path.display())]
+    InvalidInstaller { path: PathBuf, reason: String },
     #[error(
         "`{0}` is a support library, not a game — import the .exe instead \
          and any DLLs next to it are picked up automatically"
@@ -4073,16 +4075,27 @@ fn stage_installer_cabinets(
     staging: &Path,
     target: &Library,
 ) -> Result<Option<Vec<InstallerCabinetChoice>>, LibraryError> {
-    if fs::metadata(source)?.len() > 256 * 1024 * 1024 {
-        return Err(LibraryError::NoPocketPcCab(
-            "Installer exceeds input size limit".into(),
-        ));
+    if fs::metadata(source)?.len() > installer::LIMIT as u64 {
+        return Err(LibraryError::InvalidInstaller {
+            path: source.to_owned(),
+            reason: "Installer exceeds input size limit".into(),
+        });
     }
     let bytes = fs::read(source)?;
     let cabinets = match installer::extract(&bytes) {
         Ok(cabinets) => cabinets,
-        Err(_) if is_nsis_installer(source) => None,
-        Err(error) => return Err(LibraryError::NoPocketPcCab(error)),
+        Err(_)
+            if !bytes.starts_with(installer::COMPOUND_MAGIC)
+                && newtua_nsis::NsisArchive::recognize(&bytes) =>
+        {
+            None
+        }
+        Err(reason) => {
+            return Err(LibraryError::InvalidInstaller {
+                path: source.to_owned(),
+                reason,
+            })
+        }
     };
     let Some(cabinets) = cabinets else {
         return Ok(None);

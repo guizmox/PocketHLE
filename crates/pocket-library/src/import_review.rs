@@ -175,16 +175,24 @@ impl Library {
             .tempdir_in(self.root.join("games"))?;
         let mut provisional = Library::open_with_profile(staging.path(), self.profile)?;
         provisional.config = self.config.clone();
-        let mut signature = [0; 4];
-        let count = fs::File::open(path)?.read(&mut signature)?;
+        let mut signature = Vec::with_capacity(8);
+        fs::File::open(path)?.take(8).read_to_end(&mut signature)?;
         let ext = path
             .extension()
             .and_then(|v| v.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let zip_source = count == 4 && signature[..2] == *b"PK" || ext == "zip";
-        let installer_cabinets = if signature == *b"MSCF"
-            || (signature[..2] == *b"MZ"
+        let zip_source = signature.len() >= 4 && signature.starts_with(b"PK") || ext == "zip";
+        let compound = signature.starts_with(super::installer::COMPOUND_MAGIC);
+        if ext == "msi" && !compound {
+            return Err(LibraryError::InvalidInstaller {
+                path: path.to_owned(),
+                reason: "Invalid Windows Installer file signature".into(),
+            });
+        }
+        let installer_cabinets = if signature.starts_with(b"MSCF")
+            || compound
+            || (signature.starts_with(b"MZ")
                 && !sniff_pe(path)
                     .ok()
                     .flatten()
@@ -215,11 +223,11 @@ impl Library {
         } else if zip_source {
             provisional.import_zip_single(path)?
         } else {
-            let entry = if signature == *b"MSCF" || ext == "cab" {
+            let entry = if signature.starts_with(b"MSCF") || ext == "cab" {
                 provisional.import_cab(path)?
             } else if ext == "vhd" {
                 provisional.import_vhd(path)?
-            } else if signature == *b"Rar!" || ext == "rar" {
+            } else if signature.starts_with(b"Rar!") || ext == "rar" {
                 provisional.import_rar(path)?
             } else {
                 provisional.import_exe(path)?

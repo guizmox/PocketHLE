@@ -39,6 +39,7 @@ byteorder = "1.5"
 bytemuck = { version = "1.16", features = ["derive"] }
 clap = { version = "4", features = ["derive"] }
 cab = "0.6"
+cfb = "0.10"
 goblin = { version = "0.8", default-features = false, features = ["pe32", "std"] }
 indexmap = "2"
 once_cell = "1"
