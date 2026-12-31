@@ -153,3 +153,6 @@ mod tests {
         assert!(recover(&stale).is_none());
     }
 }
+
+#[cfg(test)]
+mod mszip_tests;

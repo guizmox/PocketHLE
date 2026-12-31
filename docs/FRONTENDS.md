@@ -193,6 +193,11 @@ For a [supported Windows installer](../README-DETAILED.md#pocket-pc-installers)
 such as **Harry Putters Crazy Golf v1.0** (PackageForTheWeb) or **Geopod 1.0** (nested InstallShield),
 select the original `.exe` in **Import**. PocketHLE-Reborn extracts the game directly.
 
+MSZIP-compressed CABs require complete blocks. If a packer truncated a block,
+import stops even when the stored checksum is valid. Obtain an intact copy
+of the installer. Missing data cannot be recovered from that checksum.
+The existing installation remains in place.
+
 For a Windows Installer package, select the original `.msi` file. Desktop,
 Android and `pockethle import` use the shared library importer. It checks the
 compound file's installer class and inspects root CAB streams. MSI file keys

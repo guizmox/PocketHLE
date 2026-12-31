@@ -14,7 +14,7 @@ STAMP = ROOT / 'target/android-native-build.json'
 SOURCE_DIRS = (
     'crates', 'frontends/pocket-android-jni', 'frontends/shared-assets/essentials', 'build-support',
     'vendor/unicorn-engine-sys', 'vendor/grovedb-bincode', 'vendor/newtua-nsis',
-    'vendor/rmp3', 'vendor/paste-compat',
+    'vendor/rmp3', 'vendor/paste-compat', 'vendor/cab',
 )
 TEXT = {'.rs', '.toml', '.lock', '.c', '.cpp', '.h', '.cmake', '.inc', '.def',
         '.sh', '.mak', '.py', '.json', '.frag', '.vert', '.glsl', '.glslp'}
