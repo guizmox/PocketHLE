@@ -70,6 +70,33 @@ does not by itself restrict export availability.
   is absent, the executor closes the unused handles before releasing the
   startup gate. Exited child processes become signaled after host teardown.
 
+### Concurrent child startup
+
+For a regular session launch, the runner acknowledges a loaded image while
+the child waits at its startup gate. On re-entry, `CreateProcessW` checks the
+guest stack and output again. It writes the four `PROCESS_INFORMATION`
+fields before publishing the handles and opening the gate. `ShellExecuteEx`
+uses the same publication path and only retains a process handle when
+`SEE_MASK_NOCLOSEPROCESS` is set. A missing child mapping fails with
+`ERROR_INVALID_HANDLE`. If publication fails, the caller requests termination
+of a still-held child before releasing its gate. Image allocation failures
+propagate through the normal kernel error path.
+
+The gate and the guest thread's suspend count have separate lifetimes.
+`CREATE_SUSPENDED` keeps the primary thread suspended after publication.
+An ordinary launch lets both processes proceed. PocketHLE does not wait for
+the child to execute a first quantum, open a queue or reach a blocking call.
+The runner's loading timeout protects the host during setup. It does not
+choose which guest runs next. No specific ordering between the parent's next
+instruction and the child's first instruction is assumed.
+
+Waits and exit-code queries consult the same shared exit state. Primary
+thread exit can be observed while the host is still releasing the child's
+resources. Process completion becomes visible after that teardown.
+
+See the [launch code](../crates/pocket-winceapi/src/coredll/child_launch.rs)
+and [guest API tests](../crates/pocket-winceapi/src/coredll/child_launch_tests.rs).
+
 ### Image and thread lifetimes
 
 The ARM EXE loader reserves pages and completes aliases and IAT fixups before

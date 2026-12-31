@@ -421,68 +421,43 @@ pub(super) fn execute(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
     if let Some(result) = finish_native_folder(ctx)? {
         return Ok(result);
     }
-    let ptr = ctx.arg_u32(0)?;
-    if !crate::guest_memory::access(ctx, ptr, SIZE as u32, Prot::READ | Prot::WRITE)? {
-        set_thread_error(ctx, 87);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let info = ctx.cpu.read_mem(ptr, SIZE as u32)?;
-    let word = |off: usize| u32::from_le_bytes(info[off..off + 4].try_into().unwrap());
-    if ptr == 0
-        || word(0) != SIZE as u32
-        || ctx
-            .cpu
-            .check_guest_access(ptr, SIZE as u32, Prot::WRITE)
-            .is_err()
-    {
-        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    // CE has no process current directory; lpDirectory has no effect.
-    let mask = word(4);
+    use super::child_launch::{ReadyChild, ReturnedHandles};
     let key = (
         ctx.kernel.current_thread,
         ctx.thunk.thunk_va,
         ctx.cpu.read_reg(ArmReg::Sp)?,
     );
-    if let Some(result) = ctx.kernel.launches.take_reply(&key) {
-        let handle = match result {
-            Ok(h) => h,
-            Err(e) => return failed(ctx, ptr, e),
+    let reply = ReadyChild::take(ctx.kernel, key);
+    let ptr = ctx.arg_u32(0)?;
+    if !crate::guest_memory::access(ctx, ptr, SIZE as u32, Prot::READ | Prot::WRITE)? {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    let info = ctx.cpu.read_mem(ptr, SIZE as u32)?;
+    let word = |off: usize| u32::from_le_bytes(info[off..off + 4].try_into().unwrap());
+    if word(0) != SIZE as u32 {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    // CE has no process current directory; lpDirectory has no effect.
+    let mask = word(4);
+    if let Some(result) = reply {
+        let child = match result {
+            Ok(child) => child,
+            Err(error) => return failed(ctx, ptr, error),
         };
-        let table = ctx.kernel.object_handles.child(handle).unwrap();
-        ctx.kernel
-            .object_handles
-            .bind(handle, HandleObject::ChildProcess(handle));
-        ctx.kernel
-            .object_handles
-            .bind(handle + 1, HandleObject::ChildThread(handle));
-        ctx.kernel.child_processes.insert(
-            handle,
-            pocket_kernel::ChildProcess {
-                thread_handle: handle + 1,
-                exit_code: None,
-                process_handle_closed: false,
-                thread_handle_closed: false,
+        let keep = mask & NOCLOSEPROCESS != 0;
+        let process = if keep { child.handle } else { 0 };
+        ctx.cpu.write_mem(ptr + 32, &child.handle.to_le_bytes())?;
+        ctx.cpu.write_mem(ptr + 56, &process.to_le_bytes())?;
+        child.publish(
+            ctx.kernel,
+            if keep {
+                ReturnedHandles::Process
+            } else {
+                ReturnedHandles::None
             },
         );
-        // CE returns a process handle only when explicitly requested. Closing
-        // our temporary handles must not terminate the launched application.
-        ctx.cpu.write_mem(ptr + 32, &handle.to_le_bytes())?;
-        ctx.cpu.write_mem(
-            ptr + 56,
-            &(if mask & NOCLOSEPROCESS != 0 {
-                handle
-            } else {
-                0
-            })
-            .to_le_bytes(),
-        )?;
-        close_owned_handle(ctx.kernel, handle + 1);
-        if mask & NOCLOSEPROCESS == 0 {
-            close_owned_handle(ctx.kernel, handle);
-        }
-        table.allow_start();
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
     ctx.cpu.write_mem(ptr + 56, &0u32.to_le_bytes())?;

@@ -226,28 +226,8 @@ fn waitable_is_signalled_for(kernel: &KernelState, handle: u32, thread: usize) -
             kernel.threads.get(index - 1).is_some_and(|t| t.finished)
         }
         Some(HandleObject::CurrentProcess) => kernel.process_exit_code.is_some(),
-        Some(HandleObject::ChildProcess(key)) => {
-            kernel
-                .object_handles
-                .child_id(key)
-                .and_then(|pid| kernel.object_handles.exit_code(pid, None))
-                .is_some()
-                || kernel
-                    .child_processes
-                    .get(&key)
-                    .is_some_and(|c| c.exit_code.is_some())
-        }
-        Some(HandleObject::ChildThread(key)) => {
-            kernel
-                .object_handles
-                .child_id(key)
-                .and_then(|pid| kernel.object_handles.exit_code(pid, Some(0)))
-                .is_some()
-                || kernel
-                    .child_processes
-                    .get(&key)
-                    .is_some_and(|c| c.exit_code.is_some())
-        }
+        Some(HandleObject::ChildProcess(key)) => child_exit_code(kernel, key, None).is_some(),
+        Some(HandleObject::ChildThread(key)) => child_exit_code(kernel, key, Some(0)).is_some(),
         Some(HandleObject::Event(key)) => kernel.events.get(&key).is_some_and(|e| e.signalled),
         Some(HandleObject::Semaphore(key)) => {
             kernel.semaphores.get(&key).is_some_and(|s| s.count > 0)

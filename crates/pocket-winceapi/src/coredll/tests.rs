@@ -9611,11 +9611,7 @@ fn ce_run_app_at_time_replaces_cancels_and_drains_once() {
     assert!(kernel.launches.scheduled().is_empty());
 }
 
-#[test]
-fn sdlaunch_handoff_validates_executable_and_output_before_queueing() {
-    let root = std::env::temp_dir().join(format!("pockethle-sdlaunch-{}", std::process::id()));
-    std::fs::create_dir_all(root.join("Agaju")).unwrap();
-    let executable = root.join("Agaju/autorun.exe");
+pub(super) fn arm_launch_image() -> Vec<u8> {
     // Minimal ARM PE with one executable section, valid for load_file.
     let mut pe = vec![0u8; 0x400];
     pe[..2].copy_from_slice(b"MZ");
@@ -9643,7 +9639,15 @@ fn sdlaunch_handoff_validates_executable_and_output_before_queueing() {
     section[20..24].copy_from_slice(&0x200u32.to_le_bytes());
     section[36..40].copy_from_slice(&0x60000020u32.to_le_bytes());
     pe[0x200..0x204].copy_from_slice(&[0x1e, 0xff, 0x2f, 0xe1]);
-    std::fs::write(&executable, pe).unwrap();
+    pe
+}
+
+#[test]
+fn sdlaunch_handoff_validates_executable_and_output_before_queueing() {
+    let root = std::env::temp_dir().join(format!("pockethle-sdlaunch-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("Agaju")).unwrap();
+    let executable = root.join("Agaju/autorun.exe");
+    std::fs::write(&executable, arm_launch_image()).unwrap();
     let mut kernel = fresh_kernel();
     kernel.vfs.mount_read_only("\\SD Card\\", &root);
     let mut cpu = scanf_cpu();

@@ -300,6 +300,7 @@ use pocket_kernel::guest_3d_module;
 mod multimedia_timers;
 use multimedia_timers::*;
 
+mod child_launch;
 mod process_handles;
 pub(crate) use process_handles::close_handle;
 pub(crate) use process_handles::close_handle_value;

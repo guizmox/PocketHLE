@@ -917,6 +917,25 @@ pub(super) fn sd_create_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
+/// A runner may complete teardown between parent dispatches. Queries and
+/// waits must see the same result even before the next local cache refresh.
+pub(super) fn child_exit_code(
+    kernel: &KernelState,
+    key: u32,
+    thread: Option<usize>,
+) -> Option<u32> {
+    kernel
+        .object_handles
+        .child_id(key)
+        .and_then(|pid| kernel.object_handles.exit_code(pid, thread))
+        .or_else(|| {
+            kernel
+                .child_processes
+                .get(&key)
+                .and_then(|child| child.exit_code)
+        })
+}
+
 pub(super) fn get_exit_code_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let handle = ctx.arg_u32(0)?;
     let output = ctx.arg_u32(1)?;
@@ -926,11 +945,9 @@ pub(super) fn get_exit_code_process(ctx: &mut CallCtx<'_>) -> Result<DispatchOut
     }
     let code = match handle_object(ctx.kernel, handle) {
         Some(HandleObject::CurrentProcess) => Some(ctx.kernel.process_exit_code.unwrap_or(259)),
-        Some(HandleObject::ChildProcess(key)) => ctx
-            .kernel
-            .child_processes
-            .get(&key)
-            .map(|c| c.exit_code.unwrap_or(259)),
+        Some(HandleObject::ChildProcess(key)) => {
+            Some(child_exit_code(ctx.kernel, key, None).unwrap_or(259))
+        }
         Some(HandleObject::RemoteProcess(pid)) => Some(
             ctx.kernel
                 .object_handles
@@ -1013,62 +1030,41 @@ pub(super) fn ce_run_app_at_time(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcom
 }
 
 pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let key = (
-        ctx.kernel.current_thread,
-        ctx.thunk.thunk_va,
-        ctx.cpu.read_reg(ArmReg::Sp)?,
-    );
-    if let Some(result) = ctx.kernel.launches.take_reply(&key) {
-        let handle = match result {
-            Ok(handle) => handle,
-            Err(error) => {
-                set_thread_error(ctx, error);
-                return Ok(DispatchOutcome::ReturnedR0(0));
-            }
-        };
-        let table = ctx.kernel.object_handles.child(handle).unwrap();
-        let mut info = [0u8; 16];
-        for (slot, value) in [
-            handle,
-            handle + 1,
-            table.process_id(),
-            table.thread_id(0).unwrap(),
-        ]
-        .iter()
-        .enumerate()
-        {
-            info[slot * 4..slot * 4 + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        let output = ctx.arg_u32(9)?;
-        if output != 0 && ctx.cpu.write_mem(output, &info).is_err() {
-            table.terminate_remote_process(table.process_id(), 0xc0000001);
-            table.allow_start();
-            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+    use super::child_launch::{ReadyChild, ReturnedHandles};
+    let sp = ctx.cpu.read_reg(ArmReg::Sp)?;
+    let key = (ctx.kernel.current_thread, ctx.thunk.thunk_va, sp);
+    let reply = ReadyChild::take(ctx.kernel, key);
+    let child = match reply.transpose() {
+        Ok(child) => child,
+        Err(error) => {
+            set_thread_error(ctx, error);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
-        ctx.kernel
-            .object_handles
-            .bind(handle, HandleObject::ChildProcess(handle));
-        ctx.kernel
-            .object_handles
-            .bind(handle + 1, HandleObject::ChildThread(handle));
-        ctx.kernel.child_processes.insert(
-            handle,
-            pocket_kernel::ChildProcess {
-                thread_handle: handle + 1,
-                exit_code: None,
-                process_handle_closed: false,
-                thread_handle_closed: false,
-            },
-        );
-        // CE permits a NULL PROCESS_INFORMATION. ceshell's Help command
-        // launches peghelp this way; the runner still owns the live process,
-        // while the caller receives no process/thread handle references.
-        if output == 0 {
-            close_owned_handle(ctx.kernel, handle + 1);
-            close_owned_handle(ctx.kernel, handle);
-        }
-        table.allow_start();
+    };
+    // Six arguments follow the register arguments, after the MIPS home area.
+    // The guest stack may have changed protection while the image was loading.
+    let stack = sp.checked_add(ctx.cpu.stack_arg_offset()).unwrap_or(0);
+    if !crate::guest_memory::access(ctx, stack, 24, Prot::READ)? {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
+    }
+    if let Some(child) = child {
+        let output = ctx.arg_u32(9)?;
+        let returned = if output == 0 {
+            ReturnedHandles::None
+        } else {
+            if !crate::guest_memory::access(ctx, output, 16, Prot::WRITE)?
+                || crate::guest_memory::optional(
+                    ctx.cpu.write_mem(output, &child.process_information()),
+                )?
+                .is_none()
+            {
+                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+                return Ok(DispatchOutcome::ReturnedR0(0));
+            }
+            ReturnedHandles::Both
+        };
+        child.publish(ctx.kernel, returned);
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
     let app = ctx.arg_u32(0)?;
@@ -1081,11 +1077,13 @@ pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     if launch_slot_busy(ctx) {
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    if app == 0
-        || [2, 3, 4, 6, 7]
-            .iter()
-            .any(|&arg| ctx.arg_u32(arg).map_or(true, |v| v != 0))
-    {
+    for index in [2, 3, 4, 6, 7] {
+        if ctx.arg_u32(index)? != 0 {
+            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
+    }
+    if app == 0 {
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -1099,11 +1097,12 @@ pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
     // options rather than rejecting an otherwise executable child launch.
     let startup = ctx.arg_u32(8)?;
     if startup != 0 {
-        let Ok(info) = ctx.cpu.read_mem(startup, 68) else {
+        if !crate::guest_memory::access(ctx, startup, 68, Prot::READ)? {
             set_thread_error(ctx, ERROR_INVALID_PARAMETER);
             return Ok(DispatchOutcome::ReturnedR0(0));
-        };
-        if u32::from_le_bytes(info[..4].try_into().unwrap()) != 68 {
+        }
+        let info = ctx.cpu.read_mem(startup, 68)?;
+        if info[..4] != 68u32.to_le_bytes() {
             set_thread_error(ctx, ERROR_INVALID_PARAMETER);
             return Ok(DispatchOutcome::ReturnedR0(0));
         }
@@ -1122,23 +1121,18 @@ pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         set_thread_error(ctx, ERROR_NOT_SUPPORTED);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
-    let name = match read_wstr(ctx, app, 1024) {
-        Ok(v) => String::from_utf16_lossy(&v),
-        Err(_) => {
-            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
+    let Some(name) = crate::guest_memory::text(ctx, app, 1024)? else {
+        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+        return Ok(DispatchOutcome::ReturnedR0(0));
     };
     let command_line = if command == 0 {
         String::new()
     } else {
-        match read_wstr(ctx, command, 1024) {
-            Ok(v) => String::from_utf16_lossy(&v),
-            Err(_) => {
-                set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-                return Ok(DispatchOutcome::ReturnedR0(0));
-            }
-        }
+        let Some(command_line) = crate::guest_memory::text(ctx, command, 1024)? else {
+            set_thread_error(ctx, ERROR_INVALID_PARAMETER);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        };
+        command_line
     };
     log::debug!(
         "CreateProcessW(application={name:?}, command_line={command_line:?}, caller={:#x})",
@@ -1207,9 +1201,11 @@ pub(super) fn queue_child_launch(
     };
     table.hold_start();
     if flags & CREATE_SUSPENDED != 0 {
-        table
-            .change_remote_suspend(table.process_id(), 0, true)
-            .unwrap();
+        if let Err(error) = table.change_remote_suspend(table.process_id(), 0, true) {
+            table.mark_inactive();
+            set_thread_error(ctx, error);
+            return Ok(DispatchOutcome::ReturnedR0(0));
+        }
     }
     ctx.kernel
         .launches
@@ -1223,7 +1219,10 @@ pub(super) fn queue_child_launch(
             creation_flags: flags,
             call_key: Some(key),
         })
-        .map_err(|_| KernelError::Dispatch("launch slot changed during process creation".into()))?;
+        .map_err(|_| {
+            table.mark_inactive();
+            KernelError::Dispatch("launch slot changed during process creation".into())
+        })?;
     // The runner maps the child before this call commits its guest output.
     Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va))
 }
@@ -1536,28 +1535,9 @@ pub(super) fn get_exit_code_thread(ctx: &mut CallCtx<'_>) -> Result<DispatchOutc
             .threads
             .get(index - 1)
             .map(|t| t.exit_code.unwrap_or(259)),
-        Some(HandleObject::ChildThread(key)) => ctx
-            .kernel
-            .object_handles
-            .child_id(key)
-            .map(|pid| {
-                ctx.kernel
-                    .object_handles
-                    .exit_code(pid, Some(0))
-                    .or_else(|| {
-                        ctx.kernel
-                            .child_processes
-                            .get(&key)
-                            .and_then(|c| c.exit_code)
-                    })
-                    .unwrap_or(259)
-            })
-            .or_else(|| {
-                ctx.kernel
-                    .child_processes
-                    .get(&key)
-                    .map(|c| c.exit_code.unwrap_or(259))
-            }),
+        Some(HandleObject::ChildThread(key)) => {
+            Some(child_exit_code(ctx.kernel, key, Some(0)).unwrap_or(259))
+        }
         Some(HandleObject::RemoteThread(pid, index)) => Some(
             ctx.kernel
                 .object_handles
