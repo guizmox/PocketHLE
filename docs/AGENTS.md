@@ -439,6 +439,19 @@ paint requests are one-shot. Keep input and ordinary posted messages first and
 leave region ownership in shared GDI state. Ultima exposed missing retained
 updates and extra synchronization during [GAPI repaint](GPU.md#native-window-repaint-and-gapi-presentation).
 
+`MoveWindow` and `SetWindowPos` to the current bounds invalidate nothing. Ridge
+Racer Drift moves its window from every paint handler; repainting then kept
+`WM_PAINT` pending and starved the idle branch that loads the game.
+
+`ShowWindow` completes the activation of a secondary top-level window, including
+`WM_ACTIVATE` and focus, before it returns. Keep that sequence in
+`coredll/window_activation.rs`. Egoman polls `GetFocus` right after showing its
+frame and restarts GAPI while the focus is elsewhere.
+
+`pockethle run` applies the same Pocket PC input and processor profile as a
+library launch. Without it, GAPI does not own its window and idle paints cover
+its frames, so a CLI run would not represent the desktop or Android result.
+
 Desktop, Android and CLI runs default to unlimited messages. The executable
 name and directory never determine the limit. Use an explicit
 `--message-budget 240` for bounded CLI diagnostics. The independent slice

@@ -4,6 +4,7 @@ use std::io::{Cursor, Read};
 mod cabwiz;
 mod inno;
 mod installshield;
+pub(crate) mod msi;
 mod nsis_bzip;
 mod pocketsetup;
 mod rar;
@@ -151,6 +152,10 @@ fn layer(
         archive_layers(entries, depth, budget, out)?;
         return Ok(true);
     }
+    if let Some(entries) = msi::extract(b, budget)? {
+        archive_layers(entries, depth, budget, out)?;
+        return Ok(true);
+    }
     if let Some(entries) = inno::extract(b, budget)? {
         archive_layers(entries, depth, budget, out)?;
         return Ok(true);
@@ -160,6 +165,19 @@ fn layer(
     }
     pe_layer(b, name, depth, budget, out)
 }
+/// Each member of a solid folder decodes that folder from its start.
+const MAX_SNIFFED: usize = 256;
+
+fn is_payload_name(name: &str) -> bool {
+    let name = name.replace('\\', "/").to_ascii_lowercase();
+    name.ends_with(".cab")
+        || name.ends_with(".hdr")
+        || name
+            .rsplit('/')
+            .next()
+            .is_some_and(|n| n == "files.dat" || n == "parts.dat")
+}
+
 fn cabinet_layer(
     b: &[u8],
     name: &str,
@@ -189,15 +207,7 @@ fn cabinet_layer(
     if !is_ce {
         let previous = out.len();
         let mut entries = Vec::new();
-        for child in names.iter().filter(|n| {
-            let name = n.replace('\\', "/").to_ascii_lowercase();
-            name.ends_with(".cab")
-                || name.ends_with(".hdr")
-                || name
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|n| n == "files.dat" || n == "parts.dat")
-        }) {
+        for child in names.iter().filter(|n| is_payload_name(n)) {
             let mut data = Vec::new();
             archive
                 .read_file(child)
@@ -207,6 +217,26 @@ fn cabinet_layer(
                 .map_err(|e| e.to_string())?;
             charge(data.len(), budget)?;
             entries.push((child.clone(), data));
+        }
+        // Windows Installer cabinets name their members by component key. Only
+        // the contents identify a nested cabinet there.
+        if entries.is_empty() {
+            for child in names.iter().take(MAX_SNIFFED) {
+                let mut file = archive.read_file(child).map_err(|e| e.to_string())?;
+                let mut data = Vec::new();
+                (&mut file)
+                    .take(4)
+                    .read_to_end(&mut data)
+                    .map_err(|e| e.to_string())?;
+                if data != b"MSCF" {
+                    continue;
+                }
+                file.take(*budget as u64 + 1)
+                    .read_to_end(&mut data)
+                    .map_err(|e| e.to_string())?;
+                charge(data.len(), budget)?;
+                entries.push((child.clone(), data));
+            }
         }
         if let Some(rebuilt) = sharedparts::extract(&entries, budget)? {
             for cabinet in rebuilt {

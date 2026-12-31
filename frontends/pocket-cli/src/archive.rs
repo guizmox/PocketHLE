@@ -78,8 +78,51 @@ pub struct Launcher {
 /// Returns an error if no ARM PE is found. The user can still call
 /// `pockethle pe-info` for diagnostics on a single file.
 pub fn prepare(path: &Path) -> Result<Launcher> {
+    match prepare_direct(path) {
+        // The library also decodes renamed cabinets, nested packages, MSI files
+        // and desktop setup programs. Report the first error if it cannot help.
+        Err(error) => prepare_imported(path).map_err(|fallback| {
+            log::debug!("library import of {} failed: {fallback:#}", path.display());
+            error
+        }),
+        launcher => launcher,
+    }
+}
+
+/// Install the package into a temporary library, exactly like the graphical
+/// launchers, and describe the result for a direct run.
+fn prepare_imported(path: &Path) -> Result<Launcher> {
+    let tmp = TempDir::with_prefix("pockethle-import-")?;
+    let mut library = pocket_library::Library::open(tmp.path())?;
+    let entry = library.import_any(path)?.clone();
+    let root = tmp.path();
+    let exe = entry.launch_path(root);
+    let extracted = entry.extracted_dir(root);
+    let mut extra_mounts = entry.install_mounts(root);
+    let paths = entry.guest_launch_paths(root);
+    if let Some(paths) = &paths {
+        extra_mounts.insert(0, (paths.install_prefix.clone(), extracted.clone()));
+    }
+    Ok(Launcher {
+        origin: format!("{} -> {}", path.display(), exe.display()),
+        exe,
+        mount_dir: Some(extracted),
+        extra_mounts,
+        guest_exe_path: paths.as_ref().map(|paths| paths.module_path.clone()),
+        registry: entry.registry.clone(),
+        save_prefix: paths.map(|paths| paths.save_prefix),
+        native_screen: None,
+        _tempdir: Some(tmp),
+    })
+}
+
+fn prepare_direct(path: &Path) -> Result<Launcher> {
     let kind = ArchiveKind::detect(path);
     match kind {
+        ArchiveKind::Pe if is_desktop_installer(path) => Err(anyhow!(
+            "{} is a desktop program without a supported Pocket PC package",
+            path.display()
+        )),
         ArchiveKind::Cab => prepare_cab(path),
         ArchiveKind::Zip => prepare_zip(path),
         ArchiveKind::Rar => prepare_rar(path),
@@ -109,6 +152,10 @@ enum ArchiveKind {
 
 impl ArchiveKind {
     fn detect(path: &Path) -> Self {
+        let mut head = [0; 4];
+        let head = File::open(path)
+            .and_then(|mut file| file.read_exact(&mut head))
+            .map_or([0; 4], |()| head);
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -120,6 +167,10 @@ impl ArchiveKind {
             Some("cab") => Self::Cab,
             Some("zip") => Self::Zip,
             Some("rar") => Self::Rar,
+            // Downloads and repackers rename packages.
+            _ if head == *b"MSCF" => Self::Cab,
+            _ if head == *b"PK\x03\x04" => Self::Zip,
+            _ if head == *b"Rar!" => Self::Rar,
             _ => Self::Pe,
         }
     }
@@ -418,6 +469,22 @@ fn prepare_cab(path: &Path) -> Result<Launcher> {
             }
         }
     }
+
+    // A subdirectory of the installation is reached through its root. An alias
+    // to the whole tree would hide its files and its writable save layer.
+    let roots: Vec<_> = [
+        setup.as_ref().and_then(|s| s.install_dir.as_deref()),
+        header.as_ref().and_then(|h| h.install_dir.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|root| format!("{}\\", root.trim_end_matches('\\')))
+    .collect();
+    extra_mounts.retain(|(prefix, _)| {
+        !roots
+            .iter()
+            .any(|root| pocket_library::installed_below(root, prefix, tmp.path()))
+    });
 
     // Both install formats write registry values the game reads back on
     // startup; take whichever one this cabinet carries.
@@ -1037,6 +1104,20 @@ fn is_arm_pe(path: &Path) -> std::io::Result<bool> {
     Ok(pe_header_fields(path)?.is_some_and(|(machine, _)| is_supported_guest_machine(machine)))
 }
 
+/// An MSI database or an x86 setup program that is not a guest executable.
+fn is_desktop_installer(path: &Path) -> bool {
+    const DATABASE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+    let mut head = [0; 8];
+    let database = File::open(path)
+        .and_then(|mut file| file.read_exact(&mut head))
+        .is_ok_and(|()| head == DATABASE);
+    let desktop = pe_header_fields(path)
+        .ok()
+        .flatten()
+        .is_some_and(|(machine, _)| machine == pocket_core::pe::machine::I386);
+    database || (desktop && !is_entrypoint_candidate(path))
+}
+
 fn is_entrypoint_candidate(path: &Path) -> bool {
     let Ok(image) = pocket_core::pe::load_file(path) else {
         return false;
@@ -1056,6 +1137,23 @@ fn is_guest_dll(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn renamed_packages_are_detected_by_content() {
+        let folder = tempfile::tempdir().unwrap();
+        for (magic, expected) in [
+            (b"MSCF", ArchiveKind::Cab),
+            (b"PK\x03\x04", ArchiveKind::Zip),
+            (b"Rar!", ArchiveKind::Rar),
+        ] {
+            let path = folder.path().join("package.bin");
+            std::fs::write(&path, magic).unwrap();
+            assert!(
+                std::mem::discriminant(&ArchiveKind::detect(&path))
+                    == std::mem::discriminant(&expected)
+            );
+        }
+    }
 
     #[test]
     fn detects_winzip_installshield_sfx_with_zip_payload() {

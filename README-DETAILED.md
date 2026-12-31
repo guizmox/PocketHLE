@@ -138,6 +138,8 @@ The Pocket PC importer supports these installer and archive families:
   Microsoft cabinet containing a Windows CE CAB. Select the original Windows
   `.exe` in **Import**. PocketHLE-Reborn extracts the CAB without running Windows
   Setup. Import and reimport were verified with **Harry Putters Crazy Golf v1.0**.
+* Windows Installer packages (`.msi`) with embedded cabinets. The importer reads
+  the cabinet streams without running any installer action.
 * NSIS installers, including supported solid and legacy bzip2 variants.
 * Inno Setup 2.0.11 and 3.0.5 installers with internal zlib payloads.
   Supported 3.0.5 layouts can also supply loose files and a CabWiz INF.
@@ -145,6 +147,13 @@ The Pocket PC importer supports these installer and archive families:
   packaged CPU variants without running the Windows installer.
 * Supported Wise sequential DEFLATE and VISE ESIV installers.
 * PocketSetup PS2 and EC2 installers with supported file catalogues.
+
+ZIP and RAR archives may contain any of these. PocketHLE-Reborn recognizes the
+installer by its contents, even when its name or extension is misleading.
+
+A device package that states its panel, such as `wvga` in its file name, or whose
+code only handles 480×800 selects that screen automatically. Change it in the
+game's settings when necessary.
 
 Support depends on the actual installer variant and its payload. Keep matching
 header and volume files together in the archive when the installer uses a set.

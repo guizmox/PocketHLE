@@ -5,8 +5,9 @@
 use super::{
     extract_icon_png, gizmondo_profile, import_installer_choice, is_desktop_cab_bundle,
     is_gizmondo_game, launch_executables_in, save_data, sniff_pe, stage_installer_cabinets,
-    windows_ce, write_json, GameEntry, GamePlatform, ImportExecutableChoice, ImportReview,
-    InstallerCabinetChoice, Library, LibraryError, PreparedImport,
+    windows_ce, write_json, GameEntry, GamePlatform, GameSettings, ImportExecutableChoice,
+    ImportReview, InstallerCabinetChoice, Library, LibraryError, PreparedImport, ScreenPref,
+    INSTALLER_DATABASE,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,6 +69,7 @@ impl PreparedImport {
         let mut provisional = Library::open_with_profile(self.staging.path(), self.profile)?;
         provisional.config = target.config.clone();
         import_installer_choice(&mut provisional, choice)?;
+        apply_package_screen(&mut provisional, Path::new(&choice.name))?;
         let entries = provisional.games().to_vec();
         let mut updates = Vec::new();
         for entry in &entries {
@@ -175,15 +177,16 @@ impl Library {
             .tempdir_in(self.root.join("games"))?;
         let mut provisional = Library::open_with_profile(staging.path(), self.profile)?;
         provisional.config = self.config.clone();
-        let mut signature = [0; 4];
+        let mut signature = [0; 8];
         let count = fs::File::open(path)?.read(&mut signature)?;
         let ext = path
             .extension()
             .and_then(|v| v.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let zip_source = count == 4 && signature[..2] == *b"PK" || ext == "zip";
-        let installer_cabinets = if signature == *b"MSCF"
+        let zip_source = count >= 4 && signature[..2] == *b"PK" || ext == "zip";
+        let installer_cabinets = if signature[..4] == *b"MSCF"
+            || signature == INSTALLER_DATABASE
             || (signature[..2] == *b"MZ"
                 && !sniff_pe(path)
                     .ok()
@@ -215,11 +218,11 @@ impl Library {
         } else if zip_source {
             provisional.import_zip_single(path)?
         } else {
-            let entry = if signature == *b"MSCF" || ext == "cab" {
+            let entry = if signature[..4] == *b"MSCF" || ext == "cab" {
                 provisional.import_cab(path)?
             } else if ext == "vhd" {
                 provisional.import_vhd(path)?
-            } else if signature == *b"Rar!" || ext == "rar" {
+            } else if signature[..4] == *b"Rar!" || ext == "rar" {
                 provisional.import_rar(path)?
             } else {
                 provisional.import_exe(path)?
@@ -228,6 +231,7 @@ impl Library {
         };
         // Nested installers/RAR wrappers may import more than the first entry
         // returned by their compatibility API. Publish every prepared game.
+        apply_package_screen(&mut provisional, path)?;
         let entries = provisional.games().to_vec();
         let mut updates = Vec::new();
         for entry in &entries {
@@ -326,6 +330,30 @@ impl Library {
         }
         self.publish_staged_imports(pending.staging, prepared, None)
     }
+}
+
+/// A build for one panel is often identified only by its package name.
+/// An update keeps the screen setting of the installed game.
+fn apply_package_screen(library: &mut Library, source: &Path) -> Result<(), LibraryError> {
+    let archive = source.file_name().unwrap_or_default().to_string_lossy();
+    let named: Vec<_> = library
+        .games()
+        .iter()
+        .filter(|game| game.platform.is_none() && game.settings.screen == ScreenPref::Portrait)
+        .filter_map(|game| {
+            let screen = ScreenPref::from_package_name(&game.source_cab)
+                .or_else(|| ScreenPref::from_package_name(&archive))?;
+            let settings = GameSettings {
+                screen,
+                ..game.settings.clone()
+            };
+            Some((game.id.clone(), settings))
+        })
+        .collect();
+    for (id, settings) in named {
+        library.update_settings(&id, settings)?;
+    }
+    Ok(())
 }
 
 fn import_executable_choices(

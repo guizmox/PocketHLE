@@ -709,6 +709,11 @@ fn cmd_run(
                 .any(|import| import.dll.eq_ignore_ascii_case("KGSDK.dll")));
     if gizmondo {
         emu.set_gizmondo_platform_identity();
+    } else if ce_launch.is_none() {
+        // The same device profile as a library launch: action key, GAPI window
+        // ownership, shell behaviour and processor identity all depend on it.
+        emu.set_pocket_pc_input(true);
+        emu.set_pocketpc_processor(None)?;
     }
     emu.set_gles_driver(if gizmondo {
         pocket_core::GlesDriver::Gizmondo
@@ -728,6 +733,7 @@ fn cmd_run(
         .or(_launcher.native_screen)
         .or_else(|| gizmondo.then_some(archive::GIZMONDO_SCREEN))
         .or(ce_launch.as_ref().map(|_| (640, 480)))
+        .or_else(|| pocket_library::ScreenPref::for_package(path, &image).map(|s| s.size()))
     {
         emu.set_screen_size(w, h);
         println!("Emulated display set to {w}x{h}");

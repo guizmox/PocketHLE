@@ -338,6 +338,16 @@ fn has_gizmondo_marker(root: &Path) -> bool {
     scan(root, 0)
 }
 
+/// A declared install directory that the extracted tree under `root` already
+/// contains. Reach it through `root` instead of aliasing it to the whole tree.
+pub fn installed_below(root: &str, prefix: &str, extracted: &Path) -> bool {
+    prefix
+        .get(..root.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(root))
+        && backup::safe_path(&prefix[root.len()..].replace('\\', "/"))
+            .is_ok_and(|relative| extracted.join(relative).is_dir())
+}
+
 fn is_gizmondo_title_id(name: &str) -> bool {
     let bytes = name.as_bytes();
     bytes.len() == 10
@@ -443,13 +453,9 @@ impl GameEntry {
             // reached through that root. Aliasing it back to the entire image
             // would shadow both its contents and the writable save layer.
             .filter(|prefix| {
-                !install.as_ref().is_some_and(|root| {
-                    prefix
-                        .get(..root.len())
-                        .is_some_and(|head| head.eq_ignore_ascii_case(root))
-                        && backup::safe_path(&prefix[root.len()..].replace('\\', "/"))
-                            .is_ok_and(|relative| extracted.join(relative).is_dir())
-                })
+                !install
+                    .as_ref()
+                    .is_some_and(|root| installed_below(root, prefix, &extracted))
             })
             .map(|prefix| (prefix.clone(), self.install_mount_dir(library_root, prefix)))
             .collect();
@@ -1455,6 +1461,7 @@ impl ScreenPref {
         match (self, width, height) {
             (Self::Portrait, 480, 640) => Self::Vga,
             (Self::Portrait, 640, 480) => Self::VgaLandscape,
+            (Self::Portrait, 480, 800) => Self::Wvga,
             _ => self,
         }
     }
@@ -1463,15 +1470,57 @@ impl ScreenPref {
     /// accepts native high-resolution coordinates. Use a VGA device for that
     /// declaration; keep legacy QVGA for unmarked software. Explicit profiles
     /// always win. Gizmondo callers use their own native default.
+    /// Code that only knows a 480x800 panel selects a WVGA device.
     pub fn resolve_image(self, image: Option<&pocket_pe::LoadedImage>) -> (u32, u32) {
         if self != Self::Portrait {
             return self.size();
         }
-        if image.is_some_and(pocket_pe::LoadedImage::high_resolution_aware) {
-            Self::Vga.size()
+        image
+            .map_or(Self::Portrait, |image| {
+                Self::automatic(image.high_resolution_aware(), image.wvga_only())
+            })
+            .size()
+    }
+
+    pub(crate) fn automatic(high_resolution_aware: bool, wvga_only: bool) -> Self {
+        if wvga_only {
+            Self::Wvga
+        } else if high_resolution_aware {
+            Self::Vga
         } else {
-            Self::Portrait.size()
+            Self::Portrait
         }
+    }
+
+    /// The panel a package targets when its name or its code states one.
+    pub fn for_package(source: &Path, image: &pocket_pe::LoadedImage) -> Option<Self> {
+        source
+            .file_name()
+            .and_then(|name| Self::from_package_name(&name.to_string_lossy()))
+            .or_else(|| image.wvga_only().then_some(Self::Wvga))
+    }
+
+    /// Repackers publish one build per panel and name the panel in the file.
+    /// Use that name only when it states exactly one high-resolution size. The
+    /// smaller sizes are what an unmarked program gets from Automatic anyway.
+    pub(crate) fn from_package_name(name: &str) -> Option<Self> {
+        let name = name.to_ascii_lowercase();
+        let mut found = None;
+        for word in name.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let screen = match word {
+                "wvga" | "480x800" => Self::Wvga,
+                "800x480" => Self::WvgaLandscape,
+                "vga" | "480x640" => Self::Vga,
+                "640x480" => Self::VgaLandscape,
+                "qvga" | "wqvga" | "hvga" | "240x320" | "240x400" | "320x480" => return None,
+                _ => continue,
+            };
+            if found.is_some_and(|other| other != screen) {
+                return None;
+            }
+            found = Some(screen);
+        }
+        found
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -2856,12 +2905,12 @@ impl Library {
         &mut self,
         zip_path: impl AsRef<Path>,
     ) -> Result<Vec<GameEntry>, LibraryError> {
-        self.import_archive_single(zip_path.as_ref(), |dest| {
+        self.import_archive_single(zip_path.as_ref(), true, |dest| {
             let mut archive = zip::ZipArchive::new(fs::File::open(zip_path.as_ref())?)?;
             let mut written = Vec::with_capacity(archive.len());
             for i in 0..archive.len() {
                 let mut entry = archive.by_index(i)?;
-                let Some(rel) = entry.enclosed_name() else {
+                let Some(rel) = archive_path::relative_path(entry.name()?.as_bytes()) else {
                     continue;
                 };
                 if rel.as_os_str().is_empty() {
@@ -2886,8 +2935,9 @@ impl Library {
     /// Encrypted EXEs are recognised during selection and decoded by pocket-pe
     /// only when loaded, including EXEs subsequently launched by a demo menu.
     pub fn import_vhd(&mut self, path: impl AsRef<Path>) -> Result<&GameEntry, LibraryError> {
-        let entries = self
-            .import_archive_single(path.as_ref(), |dest| Ok(vhd::extract(path.as_ref(), dest)?))?;
+        let entries = self.import_archive_single(path.as_ref(), false, |dest| {
+            Ok(vhd::extract(path.as_ref(), dest)?)
+        })?;
         let id = &entries.first().ok_or(LibraryError::NoExecutable)?.id;
         self.get(id).ok_or(LibraryError::NoExecutable)
     }
@@ -2895,6 +2945,9 @@ impl Library {
     fn import_archive_single(
         &mut self,
         source_path: &Path,
+        // RAR imports always kept a sole enclosing folder. Unwrapping it now
+        // would detach the saves of games that are already installed.
+        unwrap_folders: bool,
         extract: impl FnOnce(&Path) -> Result<Vec<PathBuf>, LibraryError>,
     ) -> Result<Vec<GameEntry>, LibraryError> {
         let is_vhd = source_path
@@ -2925,7 +2978,7 @@ impl Library {
         // Strip only sole enclosing folders; retain a GZGA boundary so its
         // identity and the demo-card/GZGA priority are not lost.
         let mut content_root = extracted_dir.clone();
-        if !is_vhd {
+        if unwrap_folders {
             loop {
                 let children: Vec<_> = fs::read_dir(&content_root)?.collect::<Result<_, _>>()?;
                 if children.len() != 1 || !children[0].file_type()?.is_dir() {
@@ -3034,8 +3087,14 @@ impl Library {
         let exe_abs = if let Some(launcher) = demo_launcher {
             log::info!("demo card launcher selected: {}", launcher.display());
             launcher
+        } else if let Some((path, _)) = best {
+            path
+        } else if is_vhd {
+            return Err(LibraryError::NoExecutable);
         } else {
-            best.ok_or(LibraryError::NoExecutable)?.0
+            return self
+                .import_nested_installer(&written, staging.path())
+                .map(|entry| vec![entry]);
         };
         let executable = exe_abs
             .strip_prefix(&game_dir)
@@ -3103,6 +3162,44 @@ impl Library {
         self.preserve_import_preferences(&mut entry, previous.as_ref(), &game_dir)?;
         write_json(&game_dir.join("game.json"), &entry)?;
         self.publish_staged_imports(staging, vec![(entry, game_dir, previous)], None)
+    }
+
+    /// An archive without a guest executable or a `.cab` file can still carry
+    /// the game in a renamed cabinet, an MSI, or a desktop setup program.
+    fn import_nested_installer(
+        &mut self,
+        files: &[PathBuf],
+        staging: &Path,
+    ) -> Result<GameEntry, LibraryError> {
+        let mut failure = LibraryError::NoExecutable;
+        for (index, path) in nested_installers(files).iter().enumerate() {
+            let folder = staging.join(format!("nested-installer-{index}"));
+            fs::create_dir(&folder)?;
+            let choices = match stage_installer_cabinets(path, &folder, self) {
+                Ok(Some(choices)) => choices,
+                Ok(None) => continue,
+                Err(error) => {
+                    log::warn!("nested installer {}: {error}", path.display());
+                    failure = error;
+                    continue;
+                }
+            };
+            let Some(choice) = choices
+                .iter()
+                .find(|c| c.architecture == "ARM")
+                .or_else(|| choices.first())
+            else {
+                continue;
+            };
+            log::info!(
+                "importing {} ({}) from nested installer {}",
+                choice.name,
+                choice.architecture,
+                path.display()
+            );
+            return import_installer_choice(self, choice);
+        }
+        Err(failure)
     }
 
     fn previous_import(
@@ -3275,89 +3372,14 @@ impl Library {
     /// Import a RAR archive containing a Pocket PC game.
     ///
     /// RAR extraction is kept in the shared library so Android, desktop,
-    /// and CLI imports use the same behavior. The archive is unpacked into
-    /// the normal per-game directory, then the largest ARM PE executable is
-    /// selected just like for ZIP imports.
+    /// and CLI imports use the same behavior. The contents are classified by
+    /// the ZIP importer, including nested cabinets and installers.
     pub fn import_rar(&mut self, rar_path: impl AsRef<Path>) -> Result<&GameEntry, LibraryError> {
         let rar_path = rar_path.as_ref();
-        let source_name = rar_path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unknown.rar".to_string());
-        let id = archive_id(rar_path);
-        if id.is_empty() {
-            return Err(LibraryError::InvalidId(source_name));
-        }
-
-        let staging = tempfile::Builder::new()
-            .prefix(".rar-import-")
-            .tempdir_in(self.root.join("games"))?;
-        let game_dir = staging.path().join("games").join(&id);
-        let extracted_dir = game_dir.join("extracted");
-        fs::create_dir_all(&extracted_dir)?;
-
-        let archive = ArchiveReader::read_path(rar_path)
-            .map_err(|error| LibraryError::Rar(error.to_string()))?;
-        let mut written = Vec::new();
-        archive
-            .extract_to(None, |meta| {
-                let Some(relative) = archive_path::relative_path(meta.name_bytes()) else {
-                    return Err(rars::Error::UnsupportedSignature);
-                };
-                if relative.as_os_str().is_empty() {
-                    return Ok(Box::new(std::io::sink()));
-                }
-                let destination = extracted_dir.join(relative);
-                if meta.is_directory {
-                    fs::create_dir_all(&destination)?;
-                    return Ok(Box::new(std::io::sink()));
-                }
-                if let Some(parent) = destination.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                written.push(destination.clone());
-                Ok(Box::new(fs::File::create(destination)?))
-            })
-            .map_err(|error| LibraryError::Rar(error.to_string()))?;
-
-        if written.is_empty() {
-            return Err(LibraryError::NoExecutable);
-        }
-        let (exe_abs, _) = written
-            .iter()
-            .filter(|path| is_guest_exe(path))
-            .filter_map(|path| {
-                fs::metadata(path)
-                    .ok()
-                    .map(|meta| (path.clone(), meta.len()))
-            })
-            .max_by_key(|(_, size)| *size)
-            .ok_or(LibraryError::NoExecutable)?;
-        let executable = exe_abs
-            .strip_prefix(&game_dir)
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|_| exe_abs.clone());
-        let entry = GameEntry {
-            platform: None,
-            id: id.clone(),
-            display_name: pretty_id(&id),
-            provider: None,
-            executable,
-            source_cab: source_name,
-            install_dir: None,
-            install_dirs: Vec::new(),
-            save_prefix: None,
-            registry: Vec::new(),
-            imported_at: now_unix_seconds(),
-            settings: GameSettings {
-                cpu_backend: self.config.default_cpu_backend,
-                ..GameSettings::default()
-            },
-            icon: extract_icon_png(&game_dir, &exe_abs),
-            companions: record_extracted_libraries(&extracted_dir, &game_dir),
-        };
-
-        self.publish_direct_import(staging, entry, game_dir)
+        let entries =
+            self.import_archive_single(rar_path, false, |dest| extract_rar(rar_path, dest))?;
+        let id = &entries.first().ok_or(LibraryError::NoExecutable)?.id;
+        self.get(id).ok_or(LibraryError::NoExecutable)
     }
 
     /// Import by extension without an interactive update prompt.
@@ -4113,6 +4135,55 @@ fn cabinet_id(
     stem.truncate(48);
     format!("{stem}-{:x}", md5::compute(key))
 }
+
+fn extract_rar(rar_path: &Path, dest: &Path) -> Result<Vec<PathBuf>, LibraryError> {
+    let archive =
+        ArchiveReader::read_path(rar_path).map_err(|error| LibraryError::Rar(error.to_string()))?;
+    let mut written = Vec::new();
+    archive
+        .extract_to(None, |meta| {
+            let Some(relative) = archive_path::relative_path(meta.name_bytes()) else {
+                return Err(rars::Error::UnsupportedSignature);
+            };
+            if relative.as_os_str().is_empty() {
+                return Ok(Box::new(std::io::sink()));
+            }
+            let destination = dest.join(relative);
+            if meta.is_directory {
+                fs::create_dir_all(&destination)?;
+                return Ok(Box::new(std::io::sink()));
+            }
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            written.push(destination.clone());
+            Ok(Box::new(fs::File::create(destination)?))
+        })
+        .map_err(|error| LibraryError::Rar(error.to_string()))?;
+    Ok(written)
+}
+
+/// Containers that can wrap a Pocket PC cabinet, identified by content.
+/// Repackers rename cabinets, and a desktop setup may be an MSI or an EXE.
+fn nested_installers(files: &[PathBuf]) -> Vec<PathBuf> {
+    use std::io::Read;
+    files
+        .iter()
+        .filter(|path| {
+            let mut magic = [0; 8];
+            fs::File::open(path).is_ok_and(|mut f| f.read_exact(&mut magic).is_ok())
+                && (magic.starts_with(b"MSCF")
+                    || magic.starts_with(b"MZ")
+                    || magic.starts_with(b"PK\x03\x04")
+                    || magic.starts_with(b"Rar!")
+                    || magic == INSTALLER_DATABASE)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Compound file signature of a Windows Installer package.
+const INSTALLER_DATABASE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
 fn stage_installer_cabinets(
     source: &Path,
@@ -7387,6 +7458,44 @@ mod tests {
     /// which is what tells a hardware-renderer build from a software
     /// one.
     #[test]
+    fn zip_with_a_windows_installer_package_imports_the_device_cabinet() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let pe = root.path().join("fixture.exe");
+        write_pe_importing(&pe, &[]);
+        let image = fs::read(&pe).unwrap();
+        let script = br#"<wap-provisioningdoc><characteristic type="Install">
+            <parm name="AppName" value="Fixture"/>
+            <parm name="InstallDir" value="%CE1%\Fixture"/>
+            </characteristic></wap-provisioningdoc>"#;
+        let device = root.path().join("device.cab");
+        write_test_cab(&device, &[("_setup.xml", script), ("Game.exe", &image)]);
+        // The installer names its member after a table key, without ".cab".
+        let outer = root.path().join("outer.cab");
+        write_test_cab(&outer, &[("_1A2B3C", &fs::read(&device).unwrap())]);
+        let outer = fs::read(outer).unwrap();
+        let msi = installer::msi::tests::package(&[("Data1.cab", &outer)]);
+        let archive = root.path().join("Title.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, data) in [
+            ("Title/readme.txt", b"Read me".as_slice()),
+            ("Title/title.msi", msi.as_slice()),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+        let library_root = root.path().join("library");
+        let mut library = Library::open(&library_root).unwrap();
+        let entry = library.import_zip(&archive).unwrap().clone();
+        assert_eq!(
+            fs::read(entry.executable_path(&library_root)).unwrap(),
+            image
+        );
+    }
+
+    #[test]
     fn gizmondo_zip_prefers_shallow_autorun_to_the_largest_executable() {
         use std::io::Write;
         for launcher in ["AuToRuN.ExE", "Card/AuToRuN.ExE", "Card/Tools/AuToRuN.ExE"] {
@@ -7964,6 +8073,25 @@ mod tests {
         }
         let found = find_resource_companion_cabs(&root.join("wwp.CAB")).unwrap();
         assert_eq!(found, vec![root.join("wwp-res.CAB")]);
+    }
+
+    #[test]
+    fn package_names_select_a_panel_only_when_they_state_one() {
+        for (name, screen) in [
+            ("Gears of War lite v.1.0 WVGA.cab", Some(ScreenPref::Wvga)),
+            ("game_800x480.zip", Some(ScreenPref::WvgaLandscape)),
+            ("Game-VGA.CAB", Some(ScreenPref::Vga)),
+            ("Game_WVGA_480x800.rar", Some(ScreenPref::Wvga)),
+            ("Game_VGA_WVGA.cab", None),
+            ("Game_QVGA_VGA.cab", None),
+            ("Savvga.cab", None),
+            ("Game.cab", None),
+        ] {
+            assert_eq!(ScreenPref::from_package_name(name), screen, "{name}");
+        }
+        assert_eq!(ScreenPref::automatic(true, true), ScreenPref::Wvga);
+        assert_eq!(ScreenPref::automatic(true, false), ScreenPref::Vga);
+        assert_eq!(ScreenPref::automatic(false, false), ScreenPref::Portrait);
     }
 
     #[test]

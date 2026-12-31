@@ -107,7 +107,7 @@ impl Purpose {
             Self::ImportTexture | Self::ExportTexture => &["png"],
             Self::ImportProfile(_) | Self::ExportProfile(_) => &["toml"],
             Self::ImportShader => &["glsl", "glslp", "phgfx", "zip"],
-            Self::Import => &["rar", "cab", "zip", "vhd", "exe", "dll"],
+            Self::Import => &["rar", "cab", "zip", "msi", "vhd", "exe", "dll"],
             #[cfg(feature = "unicorn")]
             Self::SyncImport => &["vcf", "ics", "eml"],
             #[cfg(feature = "unicorn")]
@@ -184,6 +184,7 @@ fn file_kind(entry: &Entry) -> String {
         "vhd" => "VHD SD-card image".into(),
         "cab" => "CAB archive".into(),
         "rar" => "RAR archive".into(),
+        "msi" => "Windows Installer package".into(),
         "exe" => "Application".into(),
         "dll" => "Library".into(),
         "" => "File".into(),

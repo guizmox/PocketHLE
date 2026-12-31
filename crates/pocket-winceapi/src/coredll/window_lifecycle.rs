@@ -863,6 +863,9 @@ pub(super) fn restore_pocket_pc(kernel: &mut KernelState, hwnd: u32) -> bool {
 /// which runs before the game has allocated its state struct — matches
 /// the real ordering and gives the guest a laid-out board.
 pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    if window_activation::pending(ctx)? {
+        return window_activation::resume(ctx);
+    }
     select_window_callback_thread(ctx.kernel);
     if let Some(outcome) = resume_window_show(ctx)? {
         return Ok(outcome);
@@ -1008,6 +1011,9 @@ pub(super) fn show_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
         log::debug!("WM_SIZE({screen_w}x{screen_h}) -> WndProc(0x{wnd_proc:08x}) from ShowWindow");
         return Ok(DispatchOutcome::JumpTo(wnd_proc));
     }
+    if activate && window_activation::applies(ctx.kernel, hwnd, previous) {
+        return window_activation::begin(ctx, previous);
+    }
     Ok(DispatchOutcome::ReturnedR0(1))
 }
 
@@ -1152,6 +1158,7 @@ pub(super) fn move_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
 
     let hwnd = ctx.arg_u32(0)?;
     let old_rect = ctx.kernel.window_rects.get(&hwnd).copied();
+    let old_bounds = window_bounds(ctx.kernel, hwnd);
     let old_client = window_client_size(ctx.kernel, hwnd);
     let x = ctx.arg_u32(1)? as i32;
     let y = ctx.arg_u32(2)? as i32;
@@ -1186,12 +1193,21 @@ pub(super) fn move_window(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Kern
     }
     resize_window_dc(ctx.kernel, hwnd);
     let repaint = ctx.arg_u32(5)? != 0;
-    if repaint {
+    // Like SetWindowPos, a request for the current bounds invalidates nothing.
+    // Games call MoveWindow from their paint path; repainting then would keep
+    // WM_PAINT pending and starve a loop that drains the queue before a frame.
+    let bounds = window_bounds(ctx.kernel, hwnd);
+    if repaint && (bounds.is_none() || bounds != old_bounds) {
         queue_visible_window_paints(ctx.kernel, hwnd);
     }
     // MoveWindow preserves z-order and activation.
     let flags = 0x04 | 0x10 | if repaint { 0 } else { 0x08 };
     notify_position_change(ctx, hwnd, old_rect, old_client, 0, flags)
+}
+
+fn window_bounds(kernel: &KernelState, hwnd: u32) -> Option<(i32, i32, i32, i32)> {
+    let control = || kernel.controls.get(hwnd).map(|c| (c.x, c.y, c.w, c.h));
+    kernel.window_rects.get(&hwnd).copied().or_else(control)
 }
 
 /// `SetWindowPos(hWnd, hWndInsertAfter, X, Y, cx, cy, uFlags)`
@@ -1237,12 +1253,7 @@ pub(super) fn apply_window_pos_values(
     } else {
         y
     };
-    let old_rect = ctx
-        .kernel
-        .window_rects
-        .get(&hwnd)
-        .copied()
-        .or_else(|| ctx.kernel.controls.get(hwnd).map(|c| (c.x, c.y, c.w, c.h)));
+    let old_rect = window_bounds(ctx.kernel, hwnd);
     let was_visible = window_is_visible(ctx.kernel, hwnd);
     if flags & SWP_NOZORDER == 0 {
         ctx.kernel.controls.set_child_z_order(hwnd, insert_after);
@@ -1319,12 +1330,7 @@ pub(super) fn apply_window_pos_values(
         }
         repaint_controls(ctx);
     }
-    let new_rect = ctx
-        .kernel
-        .window_rects
-        .get(&hwnd)
-        .copied()
-        .or_else(|| ctx.kernel.controls.get(hwnd).map(|c| (c.x, c.y, c.w, c.h)));
+    let new_rect = window_bounds(ctx.kernel, hwnd);
     cancel_hidden_generated_paints(ctx.kernel);
     let visible = window_is_visible(ctx.kernel, hwnd);
     if visible && flags & (SWP_SHOWWINDOW | SWP_NOACTIVATE) == SWP_SHOWWINDOW {

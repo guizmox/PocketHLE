@@ -597,6 +597,8 @@ fn show_window_raises_an_older_native_window_above_a_newer_peer() {
         raise_window_panels(&mut kernel, hwnd);
     }
     kernel.activate_preserving_focus(overlay);
+    // Activation is covered by window_activation_tests; this checks z-order.
+    kernel.controls.focus = main;
     let pixel = |kernel: &KernelState| {
         let offset = ((5 * kernel.framebuffer.width + 5) * 2) as usize;
         let pixels = &kernel.framebuffer.resident_cpu().unwrap().pixels;

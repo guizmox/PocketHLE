@@ -12,6 +12,7 @@ examples and manuals omitted from a crate, follow its upstream revision below.
 | [unicorn-engine-sys 2.1.5][unicorn] | [`9efb73db65a789def3a0c2a5e3c6825660cc92b1`][unicorn-rev] | `685282714d35a6fbfed0ae14d81bb11c91838bc7a165cac778321679a7bb91d8` |
 | [newtua-nsis 0.1.1][nsis] | [`53db0a1442c10ce099ea66ce37a916de108d68c8`][nsis-rev] | `3e8ed258cbbc805e54d86e16f46fba7763c4e1cd402cc0a1126f56b927ef5e94` |
 | [rmp3 0.3.1][rmp3] | [`e47c3ee1c060c2c8b2e2f4ddcb7e6c79be75fb49`][rmp3-rev] | `d3d9fb2c89a819645c57007782fd4db5bfa1abe290e1df5f530a441dc21ab1ad` |
+| [cab 0.6.0][cab] | [`1675e33776a38c3706b5b4679a178a16382295d9`][cab-rev] | `171228650e6721d5acc0868a462cd864f49ac5f64e4a42cde270406e64e404d2` |
 | [eframe 0.27.2][eframe] | [`014327e36535deeca0839b6aca2646191f2bd2fb`][egui-rev] | `020e2ccef6bbcec71dbc542f7eed64a5846fc3076727f5746da8fd307c91bab2` |
 | [egui 0.27.2][egui] | [`014327e36535deeca0839b6aca2646191f2bd2fb`][egui-rev] | `584c5d1bf9a67b25778a3323af222dbe1a1feb532190e103901187f92c7fe29a` |
 | [grovedb-bincode 2.1.0][grovedb-bincode] | [`52ae761f86c7c26215755f282dc52b19cc20e30c`][grovedb-bincode-rev] | `ce912028682ecc5870a5ad609ea456b76b0bf4ec1ba1eb649400b64ff73a7782` |
@@ -44,6 +45,12 @@ these checks and the decoder's output limit when updating.
 
 The manifest declares LGPL-3.0-or-later. See [COPYING](newtua-nsis/COPYING) and
 [COPYING.LESSER](newtua-nsis/COPYING.LESSER).
+
+## Cabinet decoder
+
+`cab` recovers MSZIP frames that a Pocket PC packer clipped at the block size
+limit. See the [fork notes](cab/POCKETHLE.md) for the exact condition. The
+manifest declares MIT. See the [license](cab/LICENSE).
 
 ## MP3 playback and snapshots
 
@@ -111,6 +118,7 @@ imports the legacy package.
 | Unicorn | `cargo test --locked -p pocket-cpu --features unicorn` and `cargo test --locked -p pocket-core --features unicorn --test arithmetic_guest`. Run the [native checks](../tools/tests) for optimization, translation-block state and code hooks, and the [ARM diagnostics](../tools/hardware-diag/README.md). | Build the Windows and Android native targets. Exercise ARM and MIPS titles with the usual backend features. |
 | newtua-nsis | `cargo test --locked -p pocket-library --lib installer`. | Import a known legacy NSIS installer and compare the extracted CAB and installed paths with the previous build. |
 | rmp3 | `cargo test --locked -p pocket-kernel --lib mas_` and `cargo test --locked -p pocket-kernel --lib snapshot_preserves_mas_alias_and_partial_frame`. | Play MP3 audio through the emulated MAS device and resume a snapshot captured during playback. Compare the decoded audio before and after the update. |
+| cab | `cargo test --locked -p cab --lib` and `cargo test --locked -p pocket-cab`. | Import a cabinet with clipped MSZIP frames and compare its files with an ordinary cabinet reader. |
 | eframe and egui | `cargo check --locked -p pocket-desktop --all-targets`. Run `cargo test --manifest-path vendor/egui/Cargo.toml --lib tooltip_repaint_tests` in a scratch checkout so the standalone manifest can generate its own lockfile. | Test native desktop presentation on Linux and Windows. Check menu tooltips, image-driven Run updates, input during a static guest image and fullscreen transitions. |
 | grovedb-bincode | `cargo test --locked -p pocket-snapshot --lib` and `cargo test --locked -p pocket-core --features unicorn --lib snapshot`. | Read frozen native and managed checkpoints, verify the wire format against the previous writer, and check runtime decode bounds. |
 
@@ -120,6 +128,8 @@ imports the legacy package.
 [nsis-rev]: https://github.com/new-the-unarchiver/newtua-formats/tree/53db0a1442c10ce099ea66ce37a916de108d68c8
 [rmp3]: https://crates.io/crates/rmp3/0.3.1
 [rmp3-rev]: https://github.com/notviri/rmp3/tree/e47c3ee1c060c2c8b2e2f4ddcb7e6c79be75fb49
+[cab]: https://crates.io/crates/cab/0.6.0
+[cab-rev]: https://github.com/mdsteele/rust-cab/tree/1675e33776a38c3706b5b4679a178a16382295d9
 [eframe]: https://crates.io/crates/eframe/0.27.2
 [egui]: https://crates.io/crates/egui/0.27.2
 [egui-rev]: https://github.com/emilk/egui/tree/014327e36535deeca0839b6aca2646191f2bd2fb

@@ -1241,6 +1241,8 @@ fn showing_a_parent_invalidates_visible_native_children_but_not_owned_popups() {
     kernel.window_styles.insert(popup, (0x90000000, 0));
     kernel.window_parents.insert(child, parent);
     kernel.window_parents.insert(popup, parent);
+    // Activation is covered by window_activation_tests; this checks painting.
+    kernel.controls.focus = parent;
     let thunk = thunk_at(0x70000100);
     let mut ctx = CallCtx {
         cpu: &mut cpu,

@@ -2,9 +2,12 @@
 use std::path::PathBuf;
 
 /// Interpret both separators and preserve the legacy lossy UTF-8 conversion.
+/// Some mobile repackers store a C string with its terminator. Like Info-ZIP
+/// and CPython, end the name at the first NUL.
 /// Separator-only names yield an empty path. Callers decide whether to skip
 /// an unusable entry or report an error for the whole archive.
 pub fn relative_path(raw: &[u8]) -> Option<PathBuf> {
+    let raw = raw.split(|byte| *byte == 0).next().unwrap_or_default();
     let name = String::from_utf8_lossy(raw);
     let mut path = PathBuf::new();
     for component in name.replace('\\', "/").split('/') {
@@ -36,6 +39,13 @@ mod tests {
         for name in ["..", r"a\..\b", "a/..", "C:/game.exe", "a/b:c"] {
             assert_eq!(relative_path(name.as_bytes()), None, "{name}");
         }
+    }
+
+    #[test]
+    fn ends_the_name_at_a_c_string_terminator() {
+        assert_eq!(relative_path(b"Game.cab\0"), Some("Game.cab".into()));
+        assert_eq!(relative_path(b"a/b.exe\0/../x"), Some("a/b.exe".into()));
+        assert_eq!(relative_path(b"\0"), Some(PathBuf::new()));
     }
 
     #[test]

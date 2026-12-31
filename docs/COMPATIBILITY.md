@@ -1,6 +1,6 @@
 # Compatibility
 
-**211 entries** · 144 PocketPC / Windows Mobile · 67 Gizmondo
+**219 entries** · 152 PocketPC / Windows Mobile · 67 Gizmondo
 
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
@@ -49,6 +49,7 @@ Other versions may need different settings.
 | CrazyKart (int13) | Portrait | Auto | 90° CW | Default | — |
 | Cube 2004 (Aardappel) | Portrait | Auto | 0° | Default | Intel 2700G |
 | Cubis v1.11 (ARM) (FreshGames/Astraware) [★](#notes-on-specific-builds) | Portrait | 480×640 | None | Default | — |
+| Cybersaurus v1.0 (DarXun Games) | Portrait | Auto | 0° | Default | — |
 | D3D Mobile Demos | Portrait | Auto | 0° | Default | — |
 | D3DM Drivers | Portrait | Auto | 0° | Default | — |
 | D3DMobile Doctor | Portrait | Auto | 0° | Default | — |
@@ -59,6 +60,7 @@ Other versions may need different settings.
 | Diesel FPS Technology DEMO (Inmar Software Ltd.) | Portrait | Auto | 0° | Default | — |
 | Doom 2700G | Portrait | 480×640 | 90° CW | Default | Intel 2700G |
 | Dynamix 3D Benchmark (DYNAMIX Soft) | Portrait | Auto | 0° | Default | — |
+| Egoman (Schmuck) | Portrait | Auto | 0° | Default | — |
 | Electopia (Qualcomm/Southend Interactive) | Landscape | 800×480 | 0° | Default | Generic ES 2.0 |
 | Empire of the Undead (MachineWorks Northwest/Robinson Technologies) | Portrait | Auto | 0° | Default | — |
 | Enigmo Demo (Aspyr/Pangea Software) | Portrait | Auto | 0° | Default | Intel 2700G |
@@ -71,6 +73,7 @@ Other versions may need different settings.
 | FPSE CE (schtruck/LDChen) | Portrait | Auto | 90° CW | Default | — |
 | Gangsta Race (Garga Games) | Portrait | Auto | 0° | Default | — |
 | Gapi Benchmark V2 0 Arm | Portrait | Auto | 0° | Default | — |
+| Gears of War Lite v1.0 (WVGA) | Portrait | 480×800 | 90° CW | Default | — |
 | Geo Rally 2005 (IonFx) | Portrait | Auto | 0° | Default | — |
 | Geometry Dash X50v 1.0 | Portrait | Auto | 0° | Default | Intel 2700G |
 | Geopod v1.0 (Vasara Games) | Portrait | Auto | 0° | Default | — |
@@ -103,17 +106,20 @@ Other versions may need different settings.
 | Moongba Eng 2 4 0 | Portrait | 240×320 | 0° | Default | — |
 | Motocross Stunt Racer (Digital Concepts) | Portrait | Auto | 0° | Default | — |
 | MotoGear (Mobirate) | Portrait | Auto | 0° | Default | — |
+| Mystical Ninja (Huike/activepackets) | Portrait | Auto | 0° | Default | — |
 | Need for Speed (ZIO Interactive) | Portrait | Auto | 90° CW | 20 | — |
 | Need for Speed Shift v1.0.2 (EA Mobile) | Portrait | 480×640 | 0° | Default | Generic ES 2.0 |
 | Need for Speed Shift v35.0.48 (i900) (EA Mobile) | Portrait | 240×400 | 0° | Default | — |
 | Need for Speed Undercover v17.0.19 (EA Mobile) | Portrait | Auto | 0° | Default | — |
 | Oglesvirgin | Portrait | Auto | 90° CW | Default | Intel 2700G |
+| Owen's Monster Truck v1.0 (OmniGSoft) | Portrait | Auto | 0° | Default | — |
 | PhoenixStudio (Meloditronic) | Portrait | Auto | 0° | Default | — |
 | Pocket Athlete (ZIO Interactive) | Portrait | Auto | 0° | Default | — |
 | Pocket Mixer (Golden Crater) | Portrait | Auto | 0° | Default | — |
 | Pocket Quake 0.062 ARM (Dan East/id Software) | Portrait | Auto | 0° | Default | — |
 | PocketGnuboy | Portrait | Auto | 0° | Default | — |
 | Pocketpc Mark V1 03 (Anton Tomov) | Portrait | Auto | 0° | Default | — |
+| Pocket Wolf3D: Spear of Destiny v0.2 (Dan East) | Portrait | Auto | 90° CW | Default | — |
 | Prey 3D (MachineWorks Northwest) | Portrait | 240×320 | 0° | Default | — |
 | Prince of Persia HD (WVGA) (Gameloft) | Portrait | 480×800 | 90° CCW | 15 | — |
 | Prince of Persia HD v1.03 (Gameloft) | Portrait | Auto | 0° | 15 | — |
@@ -130,6 +136,7 @@ Other versions may need different settings.
 | Rayman Ultimate (Gameloft) | Portrait | Auto | 90° CW | Default | — |
 | RedSector 2112 (4Pockets) | Portrait | Auto | 0° | Default | — |
 | Retroficial (Titan) [★](#notes-on-specific-builds) | Portrait | Auto | 0° | Default | — |
+| Ridge Racer Drift v1.0 (Namco) | Portrait | 480×640 | 0° | Default | — |
 | SC15 Demos | TBD | TBD | TBD | TBD | NVIDIA GoForce 5500 |
 | Sce X51v Patch | Portrait | Auto | 0° | Default | Intel 2700G |
 | ScummVM 0.7.x (Pocket PC 2003) (ScummVM Team) | Portrait | Auto | 90° CW | Default | — |
@@ -157,6 +164,7 @@ Other versions may need different settings.
 | The Mark (Flux) | Portrait | Auto | 0° | 20 | — |
 | Tiger Woods PGA Tour (Ziosoft) | Portrait | Auto | 0° | Default | — |
 | Tomb Raider (Eidos/Ideaworks3D) | Portrait | Auto | 90° CW | Default | — |
+| Tom Clancy’s H.A.W.X v2.9.0 (WVGA) (Gameloft) | Portrait | 480×800 | 0° | Default | — |
 | Tony Hawk’s Pro Skater 2 (Aspyr) | Portrait | Auto | 0° | Default | Intel 2700G |
 | Tots'N'Togs (Handy Entertainment) | Portrait | Auto | 0° | Default | — |
 | TrailBlazer [pack by iChanz] (Denied Reality) | Portrait | 480×640 | 90° CCW | Default | NVIDIA GoForce 5500 |

@@ -27,6 +27,7 @@ pub use icon::{icon_from_pe_bytes, IconImage};
 pub mod ansi;
 mod architecture;
 mod cerom;
+mod panel;
 mod sdl_gapi;
 mod upx_metadata;
 pub use architecture::file_machine;
@@ -166,6 +167,17 @@ impl LoadedImage {
     /// True for native ARM or Thumb executables, excluding managed stubs.
     pub fn is_native_arm(&self) -> bool {
         native_arm(self.machine, self.managed_runtime.is_some())
+    }
+
+    /// A native ARM program whose code only knows a 480x800 panel.
+    pub fn wvga_only(&self) -> bool {
+        self.is_native_arm()
+            && panel::wvga_only(
+                self.sections
+                    .iter()
+                    .filter(|s| s.characteristics & 0x2000_0000 != 0)
+                    .map(|s| s.data.as_slice()),
+            )
     }
 
     /// Read the Windows Mobile native-resolution flag before paging the sections.
@@ -531,6 +543,8 @@ pub struct FileMetadata {
     pub machine: u16,
     pub imports: Vec<ImportSymbol>,
     pub high_resolution_aware: bool,
+    /// Matches [`LoadedImage::wvga_only`].
+    pub wvga_only: bool,
 }
 
 pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
@@ -591,12 +605,22 @@ pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
             && header.data_directories.get_clr_runtime_header().is_none())
         .then_some((w.major_subsystem_version, w.minor_subsystem_version))
     });
+    let native_arm = native_arm(machine, clr_runtime_version(bytes, &pe).is_some());
+    let wvga_only = native_arm
+        && panel::wvga_only(pe.sections.iter().filter_map(|s| {
+            let start = s.pointer_to_raw_data as usize;
+            let length = s.virtual_size.min(s.size_of_raw_data) as usize;
+            (s.characteristics & 0x2000_0000 != 0)
+                .then(|| bytes.get(start..start.checked_add(length)?))
+                .flatten()
+        }));
     Ok(FileMetadata {
-        native_arm: native_arm(machine, clr_runtime_version(bytes, &pe).is_some()),
+        native_arm,
         ce_target,
         machine,
         imports,
         high_resolution_aware,
+        wvga_only,
     })
 }
 
