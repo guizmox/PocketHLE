@@ -606,7 +606,7 @@ pub(crate) fn child(parent: &Path, name: &std::ffi::OsStr) -> Result<PathBuf> {
 }
 
 // Windows junctions can look like ordinary directories.
-fn is_reparse_point(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_reparse_point(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

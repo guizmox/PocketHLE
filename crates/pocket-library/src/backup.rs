@@ -118,12 +118,7 @@ pub(crate) fn safe_path(name: &str) -> Result<PathBuf> {
         if part.is_empty() || part == "." || part == ".." || part.ends_with(['.', ' ']) {
             bail!("Unsafe backup path: {name:?}");
         }
-        let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
-        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-        {
+        if crate::archive_path::is_device_name(part) {
             bail!("Non-portable backup path: {name:?}");
         }
     }

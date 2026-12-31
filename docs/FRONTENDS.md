@@ -193,6 +193,16 @@ For a [supported Windows installer](../README-DETAILED.md#pocket-pc-installers)
 such as **Harry Putters Crazy Golf v1.0** (PackageForTheWeb) or **Geopod 1.0** (nested InstallShield),
 select the original `.exe` in **Import**. PocketHLE-Reborn extracts the game directly.
 
+Ordinary ZIP and RAR game imports and the CLI use the same staged extraction
+in `pocket_library::archive_path`. Both slash styles separate directories.
+Repeated separators and single-dot components are normalized. Trailing NUL
+padding is allowed, but embedded NULs, rooted paths, parent components and
+non-portable Windows names stop extraction. Directory spelling follows the
+first occurrence under ASCII case folding. Two files cannot claim the same
+destination. Nested CLI ZIPs cannot replace files already staged by the package.
+The caller discards the temporary tree on failure. Backup restore and adding
+data to an existing game keep their separate validation and publication rules.
+
 Follow the prompts that apply to your file. PocketHLE-Reborn skips choices it can
 resolve automatically. You can cancel before installation. Replacing an
 installation requires explicit confirmation.

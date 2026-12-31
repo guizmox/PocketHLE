@@ -17,7 +17,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
-use rars::ArchiveReader;
+use pocket_library::archive_path::{extract_rar, extract_zip};
 use tempfile::TempDir;
 
 /// Result of preparing an archive (or a plain `.exe`) for emulation.
@@ -250,32 +250,12 @@ fn extract_installshield_sfx_cab(source: &Path, destination: &Path) -> Result<()
 fn prepare_installshield_sfx(path: &Path) -> Result<Launcher> {
     let tmp = TempDir::with_prefix("pockethle-sfx-")
         .with_context(|| format!("creating temp dir for {}", path.display()))?;
-    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut outer = zip::ZipArchive::new(file)
-        .with_context(|| format!("reading WinZip self-extractor {}", path.display()))?;
-    let mut data_z_path = None;
-    for index in 0..outer.len() {
-        let mut entry = outer.by_index(index)?;
-        let Some(name) = entry.enclosed_name() else {
-            continue;
-        };
-        if entry.is_dir() {
-            continue;
-        }
-        let destination = tmp.path().join(&name);
-        if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut output = File::create(&destination)?;
-        std::io::copy(&mut entry, &mut output)?;
-        if name
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("data.z"))
-        {
-            data_z_path = Some(destination);
-        }
-    }
+    let files = extract_zip(path, tmp.path())
+        .with_context(|| format!("extracting WinZip self-extractor {}", path.display()))?;
+    let data_z_path = files.into_iter().rfind(|file| {
+        file.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("data.z"))
+    });
     let cab_path = if let Some(data_z_path) = data_z_path {
         let mut archive = unshield::Archive::new(File::open(&data_z_path)?)
             .with_context(|| format!("opening InstallShield data.z {}", data_z_path.display()))?;
@@ -578,6 +558,14 @@ fn materialise_long_names(
     Ok(copies)
 }
 
+fn extract_payload(archive: &Path) -> Result<()> {
+    let root = archive.parent().context("missing payload directory")?;
+    let files = extract_zip(archive, root)
+        .with_context(|| format!("extracting nested archive {}", archive.display()))?;
+    log::debug!("extracted {} files from {}", files.len(), archive.display());
+    Ok(())
+}
+
 fn extract_payload_archives(root: &Path) -> Result<()> {
     let mut directories = vec![root.to_path_buf()];
     let mut archives = Vec::new();
@@ -595,40 +583,8 @@ fn extract_payload_archives(root: &Path) -> Result<()> {
             }
         }
     }
-    for archive_path in archives {
-        let file = File::open(&archive_path)?;
-        let mut archive = zip::ZipArchive::new(file)
-            .with_context(|| format!("reading nested archive {}", archive_path.display()))?;
-        let destination_root = archive_path.parent().unwrap_or(root);
-        let mut extracted = 0usize;
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index)?;
-            let Some(relative) = entry.enclosed_name() else {
-                continue;
-            };
-            if relative.as_os_str().is_empty() {
-                continue;
-            }
-            let destination = destination_root.join(relative);
-            if destination == archive_path {
-                continue;
-            }
-            if entry.is_dir() {
-                std::fs::create_dir_all(&destination)?;
-                continue;
-            }
-            if let Some(parent) = destination.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut output = File::create(&destination)?;
-            std::io::copy(&mut entry, &mut output)?;
-            extracted += 1;
-        }
-        log::debug!(
-            "extracted {} files from nested payload {}",
-            extracted,
-            archive_path.display()
-        );
+    for archive in archives {
+        extract_payload(&archive)?;
     }
     Ok(())
 }
@@ -790,33 +746,8 @@ fn archive_launcher(
 fn prepare_rar(path: &Path) -> Result<Launcher> {
     let tmp = TempDir::with_prefix("pockethle-rar-")
         .with_context(|| format!("creating temp dir for {}", path.display()))?;
-    let archive = ArchiveReader::read_path(path)
-        .map_err(|error| anyhow!("parsing rar {}: {}", path.display(), error))?;
-    let mut written = Vec::new();
-    archive
-        .extract_to(None, |meta| {
-            let relative = pocket_library::archive_path::relative_path(meta.name_bytes())
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("RAR entry has an unsafe path: {:?}", meta.name_lossy()),
-                    )
-                })?;
-            if relative.as_os_str().is_empty() {
-                return Ok(Box::new(std::io::sink()) as Box<dyn std::io::Write>);
-            }
-            let destination = tmp.path().join(relative);
-            if meta.is_directory {
-                std::fs::create_dir_all(&destination)?;
-                return Ok(Box::new(std::io::sink()) as Box<dyn std::io::Write>);
-            }
-            if let Some(parent) = destination.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            written.push(destination.clone());
-            Ok(Box::new(File::create(destination)?) as Box<dyn std::io::Write>)
-        })
-        .map_err(|error| anyhow!("extracting rar {}: {}", path.display(), error))?;
+    let written = extract_rar(path, tmp.path())
+        .with_context(|| format!("extracting RAR {}", path.display()))?;
     if written.is_empty() {
         return Err(anyhow!("{} contains no files", path.display()));
     }
@@ -829,40 +760,8 @@ fn prepare_rar(path: &Path) -> Result<Launcher> {
 fn prepare_zip(path: &Path) -> Result<Launcher> {
     let tmp = TempDir::with_prefix("pockethle-zip-")
         .with_context(|| format!("creating temp dir for {}", path.display()))?;
-    let f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut archive =
-        zip::ZipArchive::new(f).with_context(|| format!("parsing zip {}", path.display()))?;
-    let mut written: Vec<PathBuf> = Vec::with_capacity(archive.len());
-    let mut nested_archives = Vec::new();
-
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let Some(rel) = entry.enclosed_name() else {
-            continue;
-        };
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        let dest = tmp.path().join(&rel);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&dest)?;
-            continue;
-        }
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut out = File::create(&dest)?;
-        std::io::copy(&mut entry, &mut out)?;
-        written.push(dest);
-        if written
-            .last()
-            .and_then(|path| path.extension())
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-        {
-            nested_archives.push(written.last().unwrap().clone());
-        }
-    }
+    let written = extract_zip(path, tmp.path())
+        .with_context(|| format!("extracting ZIP {}", path.display()))?;
     if written.is_empty() {
         return Err(anyhow!("{} contains no files", path.display()));
     }
@@ -889,8 +788,14 @@ fn prepare_zip(path: &Path) -> Result<Launcher> {
         return Ok(inner);
     }
 
-    for nested in nested_archives {
-        extract_payload_archives(nested.parent().unwrap_or(tmp.path()))?;
+    // Visit each original payload once, even when siblings share a directory.
+    for nested in &written {
+        if nested
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            extract_payload(nested)?;
+        }
     }
 
     let exe_path = pick_entrypoint_pe(written.iter().map(PathBuf::as_path)).with_context(|| {
@@ -1194,6 +1099,40 @@ mod tests {
             std::fs::read(install_dir.join("Level1/flyable.properties")).unwrap(),
             b"scene=1"
         );
+    }
+
+    #[test]
+    fn sibling_payloads_expand_once_beside_the_game() {
+        let dir = TempDir::new().unwrap();
+        let first = zip_with(dir.path(), "a.zip", &[("Data/a", b"one")]);
+        let second = zip_with(dir.path(), "b.zip", &[("data/b", b"two")]);
+        let game = zip_with(
+            dir.path(),
+            "game.zip",
+            &[
+                ("Game.exe\0", &arm_pe_image()),
+                ("a.zip", &std::fs::read(first).unwrap()),
+                ("b.zip", &std::fs::read(second).unwrap()),
+            ],
+        );
+        let launcher = prepare(&game).unwrap();
+        let root = launcher.exe.parent().unwrap();
+        assert_eq!(std::fs::read(root.join("Data/a")).unwrap(), b"one");
+        assert_eq!(std::fs::read(root.join("Data/b")).unwrap(), b"two");
+    }
+
+    #[test]
+    fn nested_zip_cannot_replace_itself_or_an_installed_file() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("Data.bin");
+        std::fs::write(&data, b"keep").unwrap();
+        for member in ["data.bin", "Payload.ZIP"] {
+            let path = zip_with(dir.path(), "payload.zip", &[(member, b"replacement")]);
+            let original = std::fs::read(&path).unwrap();
+            assert!(extract_payload(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert_eq!(std::fs::read(&data).unwrap(), b"keep");
+        }
     }
 
     /// A Gizmondo card has to come up on the Gizmondo's screen without

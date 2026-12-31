@@ -50,7 +50,6 @@ pub use frame_rate::FrameRateLimit;
 use catalogue::{
     lock_catalogue, read_catalogue, read_or_default, write_json, LibraryFile, CATALOGUE_LOCK_FILE,
 };
-use rars::ArchiveReader;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -2856,30 +2855,8 @@ impl Library {
         &mut self,
         zip_path: impl AsRef<Path>,
     ) -> Result<Vec<GameEntry>, LibraryError> {
-        self.import_archive_single(zip_path.as_ref(), |dest| {
-            let mut archive = zip::ZipArchive::new(fs::File::open(zip_path.as_ref())?)?;
-            let mut written = Vec::with_capacity(archive.len());
-            for i in 0..archive.len() {
-                let mut entry = archive.by_index(i)?;
-                let Some(rel) = entry.enclosed_name() else {
-                    continue;
-                };
-                if rel.as_os_str().is_empty() {
-                    continue;
-                }
-                let path = dest.join(rel);
-                if entry.is_dir() {
-                    fs::create_dir_all(&path)?;
-                    continue;
-                }
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                std::io::copy(&mut entry, &mut fs::File::create(&path)?)?;
-                written.push(path);
-            }
-            Ok(written)
-        })
+        let source = zip_path.as_ref();
+        self.import_archive_single(source, |dest| archive_path::extract_zip(source, dest))
     }
 
     /// Import SD-card files without interpreting or changing their contents.
@@ -3296,30 +3273,7 @@ impl Library {
         let extracted_dir = game_dir.join("extracted");
         fs::create_dir_all(&extracted_dir)?;
 
-        let archive = ArchiveReader::read_path(rar_path)
-            .map_err(|error| LibraryError::Rar(error.to_string()))?;
-        let mut written = Vec::new();
-        archive
-            .extract_to(None, |meta| {
-                let Some(relative) = archive_path::relative_path(meta.name_bytes()) else {
-                    return Err(rars::Error::UnsupportedSignature);
-                };
-                if relative.as_os_str().is_empty() {
-                    return Ok(Box::new(std::io::sink()));
-                }
-                let destination = extracted_dir.join(relative);
-                if meta.is_directory {
-                    fs::create_dir_all(&destination)?;
-                    return Ok(Box::new(std::io::sink()));
-                }
-                if let Some(parent) = destination.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                written.push(destination.clone());
-                Ok(Box::new(fs::File::create(destination)?))
-            })
-            .map_err(|error| LibraryError::Rar(error.to_string()))?;
-
+        let written = archive_path::extract_rar(rar_path, &extracted_dir)?;
         if written.is_empty() {
             return Err(LibraryError::NoExecutable);
         }
