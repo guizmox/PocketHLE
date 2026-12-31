@@ -1307,8 +1307,13 @@ pub(crate) mod tests {
         pocket_winceapi::gles2::set_enabled(false);
     }
 
-    fn invoke(e: &mut Emulator, dll: &str, name: &str, values: &[u32]) -> u32 {
-        use pocket_kernel::{DispatchOutcome, Dispatcher, Thunk};
+    fn invoke_outcome(
+        e: &mut Emulator,
+        dll: &str,
+        name: &str,
+        values: &[u32],
+    ) -> pocket_kernel::DispatchOutcome {
+        use pocket_kernel::{Dispatcher, Thunk};
         let sp = e.cpu.read_reg(ArmReg::Sp).unwrap();
         for (i, &v) in values.iter().enumerate() {
             if i < 4 {
@@ -1326,18 +1331,75 @@ pub(crate) mod tests {
             binding: pe::ImportBinding::Name(name.into()),
             friendly_name: Some(name.into()),
         };
-        let outcome = e
-            .dispatcher
+        e.dispatcher
             .dispatch(
                 e.cpu.as_mut(),
                 &thunk,
                 &mut e.process.as_mut().unwrap().state,
             )
-            .unwrap();
-        let DispatchOutcome::ReturnedR0(value) = outcome else {
+            .unwrap()
+    }
+
+    fn invoke(e: &mut Emulator, dll: &str, name: &str, values: &[u32]) -> u32 {
+        let pocket_kernel::DispatchOutcome::ReturnedR0(value) =
+            invoke_outcome(e, dll, name, values)
+        else {
             panic!("unexpected callback")
         };
         value
+    }
+
+    #[test]
+    fn synthetic_exception_keeps_its_type_and_destructor_across_cold_restore() {
+        let dll = "coredll.dll";
+        let mut source = fixture(3);
+        assert!(matches!(
+            invoke_outcome(&mut source, dll, "__RTtypeid", &[0]),
+            pocket_kernel::DispatchOutcome::JumpTo(_)
+        ));
+        let object = source.cpu.read_reg(ArmReg::R0).unwrap();
+        let info = source.cpu.read_reg(ArmReg::R1).unwrap();
+        let descriptor = invoke(&mut source, dll, "__RTtypeid", &[object]);
+        let point = ResumePoint {
+            main_entry: 0x11000,
+            pc: 0x11000,
+        };
+        let saved =
+            SessionSnapshot::capture(source.cpu.as_mut(), source.process.as_mut().unwrap(), point)
+                .unwrap();
+        let mut bytes = Vec::new();
+        saved.write(&mut bytes).unwrap();
+        let mut restored = fixture(3);
+        restored
+            .restore_snapshot(SessionSnapshot::read(bytes.as_slice()).unwrap())
+            .unwrap();
+        assert_eq!(
+            invoke(&mut restored, dll, "__RTtypeid", &[object]),
+            descriptor
+        );
+        assert_eq!(
+            invoke(&mut restored, dll, "__RTCastToVoid", &[object]),
+            object
+        );
+        let destroy = restored.cpu.read_u32_le(info + 4).unwrap();
+        let name = "__PocketHLE_WinCE_DestroyThrown";
+        assert!(restored
+            .process()
+            .unwrap()
+            .state
+            .dynamic_exports
+            .values()
+            .any(|exports| exports.get(name) == Some(&destroy)));
+        let before = restored.process().unwrap().state.heap.free_bytes();
+        invoke(&mut restored, dll, name, &[object]);
+        assert!(restored.process().unwrap().state.heap.free_bytes() > before);
+        invoke_outcome(&mut restored, dll, "__RTtypeid", &[0]);
+        let next = restored.cpu.read_reg(ArmReg::R0).unwrap();
+        assert_eq!(
+            invoke(&mut restored, dll, "__RTtypeid", &[next]),
+            descriptor
+        );
+        invoke(&mut restored, dll, name, &[next]);
     }
 
     #[test]

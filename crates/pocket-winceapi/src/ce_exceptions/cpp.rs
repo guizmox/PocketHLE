@@ -396,7 +396,12 @@ fn dispatch(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Option<DispatchOutco
         }
     }
     if let Some((handler, conversion)) = selected {
-        if phase != COPY && conversion != 0 && handler.displacement != 0 {
+        if phase == COPY {
+            let destination = base
+                .checked_add_signed(handler.displacement)
+                .ok_or_else(|| KernelError::Dispatch("invalid CE C++ catch copy address".into()))?;
+            crate::cpp_runtime::finish_catch_copy(ctx, throw, conversion, destination)?;
+        } else if conversion != 0 && handler.displacement != 0 {
             let Some([properties, _, member, vbptr, vbase, bytes, constructor]) =
                 words(ctx, conversion)?
             else {

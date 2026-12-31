@@ -144,12 +144,12 @@ pub(super) fn dynamic_cast(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     let target = ctx.arg_u32(3)?;
     let reference = ctx.arg_u32(4)? != 0;
     let Some(object) = locate(ctx, pointer)? else {
-        return raise(ctx, b"Access violation - no RTTI data!", false);
+        return raise(ctx, b"Access violation - no RTTI data!", Thrown::TypeId);
     };
     let source = u32::try_from(i64::from(pointer) - i64::from(delta)).map_err(|_| invalid())?;
     match convert(ctx, object, source, from, target)? {
         Some(address) => done(address),
-        None if reference => raise(ctx, b"Bad dynamic_cast!", true),
+        None if reference => raise(ctx, b"Bad dynamic_cast!", Thrown::Cast),
         None => done(0),
     }
 }
@@ -157,11 +157,11 @@ pub(super) fn dynamic_cast(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
 pub(super) fn type_id(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let object = ctx.arg_u32(0)?;
     if object == 0 {
-        return raise(ctx, b"Attempted a typeid of NULL pointer!", false);
+        return raise(ctx, b"Attempted a typeid of NULL pointer!", Thrown::TypeId);
     }
     match locate(ctx, object)? {
         Some(object) => done(object.descriptor),
-        None => raise(ctx, b"Bad read pointer - no RTTI data!", false),
+        None => raise(ctx, b"Bad read pointer - no RTTI data!", Thrown::TypeId),
     }
 }
 
@@ -172,6 +172,6 @@ pub(super) fn cast_to_void(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, Ker
     }
     match locate(ctx, pointer)? {
         Some(object) => done(object.complete),
-        None => raise(ctx, b"Access violation - no RTTI data!", false),
+        None => raise(ctx, b"Access violation - no RTTI data!", Thrown::TypeId),
     }
 }

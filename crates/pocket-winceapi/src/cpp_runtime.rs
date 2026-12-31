@@ -4,7 +4,7 @@
 //! Compiled guest code owns the objects, so every field keeps its ARM layout:
 //! - `exception`: vtable, message pointer, flag "message is owned"
 //! - type descriptor (`type_info`): vtable, cached name, decorated name
-//! - complete object locator (one word before a vtable): signature, offset of
+//! - complete object locator (pointer at vtable[-1]): signature, offset of
 //!   the vtable in the object, constructor displacement, type, hierarchy
 //! - hierarchy: signature, attributes, base count, base descriptor array
 //! - base descriptor: type, nested count, then the three displacements that
@@ -13,7 +13,10 @@ use crate::{CallCtx, WinCeDispatcher};
 use pocket_cpu::{regs::ArmReg, Cpu, Prot};
 use pocket_kernel::{DispatchOutcome, KernelError, KernelState};
 use pocket_pe::ImportBinding;
+mod metadata;
 mod rtti;
+pub(crate) use metadata::finish_catch_copy;
+use metadata::{data, Class, Thrown};
 use rtti::{cast_to_void, dynamic_cast, type_id};
 
 const DLL: &str = "coredll.dll";
@@ -24,8 +27,6 @@ const EXCEPTION_DTOR: &str = "??1exception@std@@UAA@XZ";
 const EXCEPTION_COPY: &str = "??0exception@std@@QAA@ABV01@@Z";
 const DESTROY_THROWN: &str = "__PocketHLE_WinCE_DestroyThrown";
 const THROW: &str = "__CxxThrowException";
-/// Key of the guest data below in the export map, which snapshots keep.
-const DATA: &str = "__PocketHLE_WinCE_CppRuntimeData";
 const MAX_BASES: u32 = 4096;
 const MAX_NAME: u32 = 4096;
 
@@ -136,99 +137,6 @@ fn duplicate(ctx: &mut CallCtx<'_>, value: &[u8]) -> Result<u32, KernelError> {
     Ok(p)
 }
 
-// ---- Guest data owned by the runtime ----
-
-#[derive(Clone, Copy)]
-struct Data(u32);
-impl Data {
-    // 3 vtable slots, 2 ThrowInfo records, 2 catch lists, 3 catchable
-    // types and 3 type descriptors with 24-byte decorated-name fields.
-    const LISTS: u32 = 12 + 2 * 16;
-    const CATCHES: u32 = Self::LISTS + 2 * 12;
-    const TYPES: u32 = Self::CATCHES + 3 * 28;
-    const SIZE: u32 = Self::TYPES + 3 * 32;
-    fn exception_vtable(self) -> u32 {
-        self.0
-    }
-    fn type_info_vtable(self) -> u32 {
-        self.0 + 8
-    }
-    /// `_ThrowInfo` of the exceptions this module raises itself.
-    fn bad_cast(self) -> u32 {
-        self.0 + 12
-    }
-    fn bad_typeid(self) -> u32 {
-        self.0 + 28
-    }
-}
-
-fn data(ctx: &mut CallCtx<'_>) -> Result<Data, KernelError> {
-    let module = crate::guest_callbacks::owner(ctx, DELETE_EXCEPTION)?;
-    let names = &ctx.kernel.dynamic_exports[&module];
-    if let Some(&pointer) = names.get(DATA) {
-        if pointer == 0 || pointer.checked_add(Data::SIZE).is_none() {
-            return Err(invalid());
-        }
-        return Ok(Data(pointer));
-    }
-    let export = |name: &str| {
-        names
-            .get(name)
-            .copied()
-            .ok_or_else(|| KernelError::Loader(format!("COREDLL export {name} is missing")))
-    };
-    let (delete, what, delete_type, destroy, copy) = (
-        export(DELETE_EXCEPTION)?,
-        export(WHAT)?,
-        export(DELETE_TYPE_INFO)?,
-        export(DESTROY_THROWN)?,
-        export(EXCEPTION_COPY)?,
-    );
-    let p = allocate(ctx, Data::SIZE)?;
-    let data = Data(p);
-    let mut bytes = Vec::new();
-    let mut push = |values: &[u32]| {
-        for value in values {
-            bytes.extend(value.to_le_bytes());
-        }
-    };
-    // The table is immutable. Each throw has separate guest storage.
-    let cast_list = p + Data::LISTS;
-    let typeid_list = cast_list + 12;
-    let [exception_catch, cast_catch, typeid_catch] = [0, 1, 2].map(|i| p + Data::CATCHES + i * 28);
-    let types = [0, 1, 2].map(|i| p + Data::TYPES + i * 32);
-    push(&[delete, what, delete_type]);
-    push(&[0, destroy, 0, cast_list]);
-    push(&[0, destroy, 0, typeid_list]);
-    push(&[2, cast_catch, exception_catch]);
-    push(&[2, typeid_catch, exception_catch]);
-    for descriptor in types {
-        push(&[0, descriptor, 0, u32::MAX, 0, 12, copy]);
-    }
-    for name in [
-        ".?AVexception@std@@",
-        ".?AVbad_cast@std@@",
-        ".?AVbad_typeid@std@@",
-    ] {
-        bytes.extend(data.type_info_vtable().to_le_bytes());
-        bytes.extend([0; 4]);
-        let mut field = [0; 24];
-        field[..name.len()].copy_from_slice(name.as_bytes());
-        bytes.extend(field);
-    }
-    debug_assert_eq!(bytes.len(), Data::SIZE as usize);
-    if let Err(error) = ctx.cpu.write_mem(p, &bytes) {
-        ctx.kernel.heap.free(p);
-        return Err(error.into());
-    }
-    ctx.kernel
-        .dynamic_exports
-        .get_mut(&module)
-        .ok_or_else(invalid)?
-        .insert(DATA.into(), p);
-    Ok(data)
-}
-
 /// Static COREDLL imports are HLE-owned. An image ordinal table replaces
 /// the entire bundled table, including holes and renumbered data exports.
 pub(crate) fn bind_data_imports(
@@ -266,9 +174,9 @@ pub(crate) fn bind_data_imports(
         };
         let data = data(&mut ctx)?;
         let address = if exception {
-            data.exception_vtable()
+            data.vtable(Class::Exception)
         } else {
-            data.type_info_vtable()
+            data.vtable(Class::TypeInfo)
         };
         put(&mut ctx, thunk.iat_va, address)?;
     }
@@ -279,20 +187,16 @@ pub(crate) fn bind_data_imports(
 fn raise(
     ctx: &mut CallCtx<'_>,
     message: &[u8],
-    cast: bool,
+    thrown: Thrown,
 ) -> Result<DispatchOutcome, KernelError> {
     let data = data(ctx)?;
     let throw = crate::guest_callbacks::service(ctx, THROW)?;
     let object = allocate(ctx, 12)?;
-    if let Err(error) = construct(ctx, object, message) {
+    if let Err(error) = construct(ctx, object, message, data.vtable(thrown.class())) {
         ctx.kernel.heap.free(object);
         return Err(error);
     }
-    let info = if cast {
-        data.bad_cast()
-    } else {
-        data.bad_typeid()
-    };
+    let info = data.throw_info(thrown);
     if let Err(error) = ctx
         .cpu
         .write_reg(ArmReg::R0, object)
@@ -323,9 +227,13 @@ fn writable(ctx: &mut CallCtx<'_>, this: u32, size: u32) -> Result<(), KernelErr
     Ok(())
 }
 
-fn construct(ctx: &mut CallCtx<'_>, this: u32, message: &[u8]) -> Result<(), KernelError> {
+fn construct(
+    ctx: &mut CallCtx<'_>,
+    this: u32,
+    message: &[u8],
+    vtable: u32,
+) -> Result<(), KernelError> {
     writable(ctx, this, 12)?;
-    let vtable = data(ctx)?.exception_vtable();
     let copy = duplicate(ctx, message)?;
     if let Err(error) = write_words(ctx, this, &[vtable, copy, 1]) {
         ctx.kernel.heap.free(copy);
@@ -354,7 +262,7 @@ fn copy_message(
     let [vtable, old, release] = if assign {
         require(ctx, this)?
     } else {
-        [data(ctx)?.exception_vtable(), 0, 0]
+        [data(ctx)?.vtable(Class::Exception), 0, 0]
     };
     let [_, mut message, owned] = require(ctx, source)?;
     if owned != 0 {
@@ -376,7 +284,7 @@ fn copy_message(
 fn exception_default(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let this = ctx.arg_u32(0)?;
     writable(ctx, this, 12)?;
-    let vtable = data(ctx)?.exception_vtable();
+    let vtable = data(ctx)?.vtable(Class::Exception);
     write_words(ctx, this, &[vtable, 0, 0])?;
     done(this)
 }
@@ -388,7 +296,8 @@ fn exception_message(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErr
         return exception_default(ctx);
     }
     let message = text(ctx, message)?;
-    construct(ctx, this, &message)?;
+    let vtable = data(ctx)?.vtable(Class::Exception);
+    construct(ctx, this, &message, vtable)?;
     done(this)
 }
 
@@ -411,7 +320,7 @@ fn exception_assign(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelErro
 fn exception_destroy(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let this = ctx.arg_u32(0)?;
     writable(ctx, this, 12)?;
-    let vtable = data(ctx)?.exception_vtable();
+    let vtable = data(ctx)?.vtable(Class::Exception);
     put(ctx, this, vtable)?;
     release_message(ctx, this)?;
     done(this)

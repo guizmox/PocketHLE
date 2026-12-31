@@ -297,16 +297,23 @@ Names and messages require a NUL within 4,096 bytes.
 | Null operand to `typeid` | `std::bad_typeid` |
 | Unreadable displacements, malformed ranges or allocation failure | Session diagnostic |
 
-Generated throws own separate guest storage. The ARM handler runs the
-recorded destructor after the catch. Only the private destructor frees the
-synthetic object itself. Catch matching uses throw metadata. The synthetic
-vtables lack complete-object locators for subsequent RTTI queries.
+The [guest metadata](../crates/pocket-winceapi/src/cpp_runtime/metadata.rs)
+shares descriptors between catch matching and RTTI. Each vtable points back
+to its complete-object locator. Both generated types derive publicly from
+`std::exception` at offset zero. A reference preserves the thrown type. A
+value copy takes the catch type, so catching by value as `std::exception`
+slices the object.
 
-`uncaught_exception` tracks cleanup and catch-copy callbacks on the calling
-thread, excluding the catch body and final destruction. Existing snapshot
-roots retain callback phases and guest data. Older phases lack the propagation
-marker. MIPS exception unwinding is unsupported. SEH tracing skips unavailable
-registers without interrupting dispatch.
+The ARM handler runs the private destructor after the catch to free each
+generated object and its message. `uncaught_exception` covers cleanup and
+catch-copy callbacks on the current thread, excluding the catch body and
+final destruction. MIPS unwinding is unsupported. SEH tracing skips
+unavailable registers without interrupting dispatch.
+
+Snapshots retain the guest heap, export roots and callback phases. Older
+objects keep their original vtables. New throws use a separate metadata
+block when restoring an older session. Legacy callback phases lack the
+propagation marker.
 
 ## VFS and stores
 

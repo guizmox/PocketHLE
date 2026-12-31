@@ -220,6 +220,13 @@ fn vtable_imports_receive_data_not_function_stubs() {
     let (exception, type_info) = (guest.word(0x3000), guest.word(0x3004));
     assert_eq!(guest.word(exception + 4), exports[WHAT]);
     assert_eq!(guest.word(type_info), exports[DELETE_TYPE_INFO]);
+    guest.put(0x3010, &[exception, 0, 0]);
+    let descriptor = guest.call("__RTtypeid", &[0x3010]);
+    assert_eq!(guest.string(descriptor + 8), ".?AVexception@std@@");
+    assert_eq!(guest.word(descriptor), type_info);
+    let meta = guest.call("__RTtypeid", &[descriptor]);
+    assert_eq!(guest.string(meta + 8), ".?AVtype_info@@");
+    assert_eq!(guest.call("__RTtypeid", &[meta]), meta);
 }
 
 #[test]
@@ -380,9 +387,17 @@ fn nested_throws_keep_independent_objects_until_cleanup() {
 }
 
 /// Drive the actual CE language handler through its guest continuations.
-/// The synthetic function has one cleanup and a typed catch by reference.
+/// The synthetic function has one cleanup and a typed catch.
 #[test]
 fn unwind_cleanup_precedes_the_catch_and_final_destruction() {
+    for by_reference in [false, true] {
+        for catch_base in [false, true] {
+            check_catch(by_reference, catch_base);
+        }
+    }
+}
+
+fn check_catch(by_reference: bool, catch_base: bool) {
     use crate::guest_callbacks::WINCE;
     let mut guest = Guest::new();
     classes(&mut guest);
@@ -396,7 +411,9 @@ fn unwind_cleanup_precedes_the_catch_and_final_destruction() {
     guest.outcome("__RTDynamicCast", &[OBJECT, 0, LEFT, OTHER, 1]);
     let object = guest.cpu.read_reg(ArmReg::R0).unwrap();
     let info = guest.cpu.read_reg(ArmReg::R1).unwrap();
-    guest.type_descriptor(0x2200, ".?AVbad_cast@std@@");
+    let derived = ".?AVbad_cast@std@@";
+    let base = ".?AVexception@std@@";
+    guest.type_descriptor(0x2200, if catch_base { base } else { derived });
     // Exception record, dispatcher context, runtime function, FuncInfo.
     guest.put(
         0x2300,
@@ -408,7 +425,10 @@ fn unwind_cleanup_precedes_the_catch_and_final_destruction() {
     guest.put(0x2460, &[u32::MAX, 0x6010]);
     guest.put(0x2480, &[0, 0, 1, 1, 0x24c0]);
     guest.put(0x24a0, &[0x6000, 0]);
-    guest.put(0x24c0, &[8, 0x2200, 4, 0, 0x6020]);
+    guest.put(
+        0x24c0,
+        &[if by_reference { 8 } else { 0 }, 0x2200, 4, 0, 0x6020],
+    );
     let handler = "__CxxFrameHandler";
     let continuation = guest.kernel.dynamic_exports[&1][WINCE.continue_name];
     let resume = |guest: &mut Guest| {
@@ -428,9 +448,33 @@ fn unwind_cleanup_precedes_the_catch_and_final_destruction() {
     guest.kernel.current_thread = 1;
     assert_eq!(guest.call("uncaught_exception", &[]), 0);
     guest.kernel.current_thread = 0;
+    if !by_reference {
+        let copy = guest.kernel.dynamic_exports[&1][EXCEPTION_COPY];
+        assert_eq!(resume(&mut guest), DispatchOutcome::JumpTo(copy));
+        assert_eq!(guest.cpu.read_reg(ArmReg::R0).unwrap(), 0x2504);
+        assert_eq!(guest.cpu.read_reg(ArmReg::R1).unwrap(), object);
+        guest.dispatch_at(EXCEPTION_COPY, copy).unwrap();
+    }
     assert_eq!(resume(&mut guest), DispatchOutcome::JumpTo(0x6020));
     assert_eq!(guest.call("uncaught_exception", &[]), 0);
-    assert_eq!(guest.word(0x2504), object);
+    let caught = if by_reference {
+        assert_eq!(guest.word(0x2504), object);
+        object
+    } else {
+        assert_ne!(guest.word(0x2508), guest.word(object + 4));
+        0x2504
+    };
+    let descriptor = guest.call("__RTtypeid", &[caught]);
+    let expected = if catch_base && !by_reference {
+        base
+    } else {
+        derived
+    };
+    assert_eq!(guest.string(descriptor + 8), expected);
+    assert_eq!(guest.call("__RTCastToVoid", &[caught]), caught);
+    if !by_reference {
+        guest.call(EXCEPTION_DTOR, &[caught]);
+    }
     guest.cpu.write_reg(ArmReg::R0, 0x6030).unwrap();
     let destroy = guest.kernel.dynamic_exports[&1][DESTROY_THROWN];
     assert_eq!(resume(&mut guest), DispatchOutcome::JumpTo(destroy));
@@ -439,4 +483,68 @@ fn unwind_cleanup_precedes_the_catch_and_final_destruction() {
     assert!(matches!(resume(&mut guest), DispatchOutcome::ReturnedR0(_)));
     assert_eq!(guest.word(0x2640), 0x6030);
     assert_eq!(guest.kernel.heap.free_bytes(), free);
+}
+
+#[test]
+fn thrown_rtti_matches_catch_descriptors_and_public_base() {
+    let mut guest = Guest::new();
+    classes(&mut guest);
+    for (cast, name) in [
+        (true, ".?AVbad_cast@std@@"),
+        (false, ".?AVbad_typeid@std@@"),
+    ] {
+        if cast {
+            guest.outcome("__RTDynamicCast", &[OBJECT, 0, LEFT, OTHER, 1]);
+        } else {
+            guest.outcome("__RTtypeid", &[0]);
+        }
+        let object = guest.cpu.read_reg(ArmReg::R0).unwrap();
+        let info = guest.cpu.read_reg(ArmReg::R1).unwrap();
+        let list = guest.word(info + 12);
+        let exact = guest.word(list + 4);
+        let base = guest.word(list + 8);
+        let derived = guest.word(exact + 4);
+        let exception = guest.word(base + 4);
+        assert_eq!(guest.call("__RTtypeid", &[object]), derived);
+        assert_eq!(guest.string(derived + 8), name);
+        assert_eq!(guest.call("__RTCastToVoid", &[object]), object);
+        for (from, to, result) in [
+            (derived, exception, object),
+            (exception, derived, object),
+            (exception, OTHER, 0),
+        ] {
+            assert_eq!(
+                guest.call("__RTDynamicCast", &[object, 0, from, to, 0]),
+                result
+            );
+        }
+        let copy = 0x3000;
+        guest.call(EXCEPTION_COPY, &[copy, object]);
+        assert_eq!(guest.call("__RTtypeid", &[copy]), exception);
+        assert_eq!(
+            guest.call("__RTDynamicCast", &[copy, 0, exception, derived, 0]),
+            0
+        );
+        guest.call(EXCEPTION_DTOR, &[copy]);
+        guest.call(DESTROY_THROWN, &[object]);
+    }
+}
+
+#[test]
+fn legacy_runtime_blocks_stay_untouched_when_new_throws_need_rtti() {
+    let mut guest = Guest::new();
+    let old = 0x2800;
+    guest.put(old, &[0x1234, 0x5678]);
+    guest
+        .kernel
+        .dynamic_exports
+        .get_mut(&1)
+        .unwrap()
+        .insert("__PocketHLE_WinCE_CppRuntimeData".into(), old);
+    guest.outcome("__RTtypeid", &[0]);
+    let object = guest.cpu.read_reg(ArmReg::R0).unwrap();
+    let descriptor = guest.call("__RTtypeid", &[object]);
+    assert_eq!(guest.string(descriptor + 8), ".?AVbad_typeid@std@@");
+    assert_eq!([guest.word(old), guest.word(old + 4)], [0x1234, 0x5678]);
+    guest.call(DESTROY_THROWN, &[object]);
 }
