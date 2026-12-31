@@ -150,6 +150,8 @@ pub(super) fn invoke(
         // the shared session diagnostic rather than resuming bad state.
         Err(e)
             if mfc::owns_thunk(thunk)
+                || cpp_runtime::owns_handler(handler)
+                || ce_exceptions::owns_cpp_handler(handler)
                 || timed_send_call
                 || coredll::send_timeout::owns_call(&ctx)
                 || std::ptr::fn_addr_eq(handler, guest_callbacks::resume_wince as Handler)

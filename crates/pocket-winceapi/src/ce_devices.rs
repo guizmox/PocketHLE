@@ -255,22 +255,19 @@ mod native_tests {
             managed_runtime: None,
         };
         let mut process = Process::map_into(image, &mut cpu, &crate::resolve_ordinal, &d).unwrap();
-        process.state.msg_queues.insert(
-            1,
-            pocket_kernel::MsgQueue::new(
-                None,
-                pocket_kernel::message_queue::QueueOptions {
-                    flags: 0,
-                    max_messages: 4,
-                    max_message_size: 36,
-                    read_access: true,
-                },
-            ),
+        let (queue, _) = process.state.create_message_queue(
+            None,
+            pocket_kernel::message_queue::QueueOptions {
+                flags: 0,
+                max_messages: 4,
+                max_message_size: 36,
+                read_access: true,
+            },
         );
         process
             .state
             .power_notifications
-            .register(1, 2, pocket_kernel::power::Status::UNKNOWN)
+            .register(queue, 2, pocket_kernel::power::Status::UNKNOWN)
             .unwrap();
         process
             .state
@@ -278,16 +275,27 @@ mod native_tests {
             .push_back(InputEvent::KeyDown { vk: 1 });
         struct Hook {
             polls: u32,
-            saved: bool,
+            queue: u32,
+            observer: Option<(pocket_kernel::KernelState, u32)>,
         }
         impl FrameHook for Hook {
             fn on_frame(&mut self, k: &mut pocket_kernel::KernelState) -> FrameAction {
                 if k.object_handles.services.suspended_generation() != 0 {
                     self.polls += 1;
                     assert!(!k.ce_runtime.power_calls.is_empty());
-                    if !self.saved {
+                    if self.observer.is_none() {
+                        // Capture a single-process snapshot before attaching
+                        // the observer. Its read endpoint survives guest exit.
                         k.capture_snapshot().unwrap();
-                        self.saved = true;
+                        let mut observer = crate::gx::tests::fresh_kernel();
+                        let (child, _) = k.object_handles.new_child().unwrap();
+                        observer
+                            .attach_handle_context(k.child_handle_context(child).unwrap())
+                            .unwrap();
+                        let reader = observer
+                            .open_message_queue(k.object_handles.process_id(), self.queue, true)
+                            .unwrap();
+                        self.observer = Some((observer, reader));
                     }
                     if self.polls == 3 {
                         k.pending_input.push_back(InputEvent::KeyDown { vk: 2 });
@@ -298,7 +306,8 @@ mod native_tests {
         }
         let mut hook = Hook {
             polls: 0,
-            saved: false,
+            queue,
+            observer: None,
         };
         pocket_kernel::run_main_loop_with_hook(
             &mut cpu,
@@ -309,14 +318,16 @@ mod native_tests {
             Some(&mut hook),
         )
         .unwrap();
-        assert!(hook.polls >= 3 && hook.saved);
+        assert!(hook.polls >= 3);
+        let (observer, reader) = hook.observer.unwrap();
         assert_eq!(process.state.process_exit_code, Some(7));
         assert_eq!(
             process.state.object_handles.services.suspended_generation(),
             0
         );
         assert!(process.state.ce_runtime.power_calls.is_empty());
-        let resume = &process.state.msg_queues[&1];
+        assert!(!process.state.msg_queues.contains_key(&queue));
+        let resume = &observer.msg_queues[&reader];
         assert_eq!(resume.len(), 1);
         assert_eq!(
             &resume.pop().unwrap().0[..12],

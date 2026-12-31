@@ -8,12 +8,20 @@ use pocket_cpu::regs::ArmReg;
 use pocket_cpu::{Cpu, CpuError, Prot};
 use pocket_kernel::{DispatchOutcome, KernelError};
 mod cpp;
+pub(crate) use cpp::adjusted_ptr;
 mod unwind;
 mod walk;
 const CPP_EXCEPTION: u32 = 0xe06d7363;
+pub(super) fn owns_cpp_handler(handler: crate::Handler) -> bool {
+    [throw as crate::Handler, cpp::uncaught, cpp::handler]
+        .into_iter()
+        .any(|registered| std::ptr::fn_addr_eq(handler, registered))
+}
+
 pub fn register(d: &mut WinCeDispatcher) {
     for (name, handler) in [
         ("__CxxThrowException", throw as crate::Handler),
+        ("uncaught_exception", cpp::uncaught),
         ("RaiseException", raise_exception),
         ("SetExceptionHandler", set_handler),
         ("SetUnhandledExceptionFilter", set_filter),
@@ -198,6 +206,30 @@ fn write_word(bytes: &mut [u8], offset: usize, value: u32) {
     bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
+/// SEH can swallow a fault completely: the guest unwinds, runs destructors and
+/// exits with a success status. Record where it started before that happens.
+fn log_exception(ctx: &mut CallCtx<'_>, code: u32, address: u32, parameters: &[u32], fault: bool) {
+    let level = if fault {
+        log::Level::Info
+    } else {
+        log::Level::Debug
+    };
+    if !log::log_enabled!(level) || ctx.cpu.arch() != pocket_cpu::Arch::Arm {
+        return;
+    }
+    let mut registers = String::new();
+    for register in REGISTERS {
+        if let Ok(value) = ctx.cpu.read_reg(register) {
+            registers.push_str(&format!(" {register:?}={value:08x}"));
+        }
+    }
+    log::log!(
+        level,
+        "guest exception 0x{code:08x} at 0x{address:08x} (thread {}, parameters {parameters:08x?}):{registers}",
+        ctx.kernel.current_thread
+    );
+}
+
 fn dispatch_exception(
     ctx: &mut CallCtx<'_>,
     code: u32,
@@ -206,6 +238,7 @@ fn dispatch_exception(
     parameters: &[u32],
     fault: bool,
 ) -> Result<Option<DispatchOutcome>, KernelError> {
+    log_exception(ctx, code, address, parameters, fault);
     if ctx.cpu.arch() != pocket_cpu::Arch::Arm
         || (ctx.kernel.image_metadata.ce_function_tables.is_empty()
             && handler_target(ctx)?.is_none()

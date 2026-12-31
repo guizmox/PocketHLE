@@ -286,6 +286,47 @@ this implementation. An unhandled CPU fault retains its address and
 register diagnostic. Keep normal teardown, forced termination and
 nonlocal return distinct when changing an owner.
 
+### COREDLL C++ imports and RTTI
+
+The [COREDLL ordinal table](../crates/pocket-winceapi/data/coredll-ordinals.json)
+gives names to imports. A CE image's ordinal table takes precedence, including
+missing entries. Resolving a name alone does not establish API support.
+Callable exports use the [dispatch policy](../crates/pocket-winceapi/src/dispatch_policy.rs).
+A missing handler can use an available native implementation where the loader
+permits it. Otherwise the normal unimplemented-call policy applies. The two
+private `type_info` copy operations (bundled 1568 and 1569) have no HLE
+implementation. Bundled 1825 now uses the existing `SetStretchBltMode` handler.
+
+The [C++ runtime](../crates/pocket-winceapi/src/cpp_runtime.rs) binds the
+main image's static `std::exception` and `type_info` vtable imports as data
+(bundled 1579 and 1580). It uses the architecture's ordinal lookup before
+applying image overrides. A missing runtime service fails binding. Dynamic
+data lookup through `GetProcAddress` is outside this binding path. Each
+exception owns its copied message. Assignment prepares the new copy before
+releasing the old one. A borrowed message stays borrowed. Simple decorated
+names can be displayed as basic or qualified types. Complex templates retain
+their decorated spelling.
+
+[RTTI](../crates/pocket-winceapi/src/cpp_runtime/rtti.rs) uses legacy 32-bit
+MSVC absolute descriptors, the source subobject and its signed vfptr delta,
+and preorder base ranges. A public target must be unique for that source.
+Repeated paths to one virtual subobject can share an address. Inaccessible
+paths are excluded. The walker accepts up to 4096 descriptors and requires
+a NUL within 4096 bytes for a type name or message. Unreadable displacements,
+malformed ranges and allocation errors reach the session diagnostic.
+A normal failed pointer cast returns null. A failed reference cast raises
+`std::bad_cast` and null `typeid` raises `std::bad_typeid`.
+
+Each generated throw has separate guest storage. The legacy ARM language
+handler runs the recorded destructor after the catch. Its private destructor
+releases both the message and the synthetic object. The ordinary destructor
+leaves caller-owned storage intact. `uncaught_exception` observes active
+C++ cleanup and catch-copy callbacks on the calling thread, excluding the
+catch body and final destruction. The callback phases and guest data live
+in existing snapshot roots. Older callback phases can resume, but lack the
+new propagation marker. No MIPS exception unwinder is provided. SEH trace
+collection skips unavailable registers and cannot abort dispatch.
+
 ## VFS and stores
 
 For CE 3–6 images, `IsValidLocale` checks the guest `\Windows\wince.nls`
@@ -543,9 +584,7 @@ on output memory or state after an apparent success.
 | `SystemIdleTimerReset` | `0` | No idle timer. Preserve the fast path used by Toy Golf. |
 | `ImmEscapeW` | `0` | Unsupported escape. Check individual command contracts. |
 | `ImmSetCompositionWindow` | `1` | Simulated success. Check composition positioning. |
-| `uncaught_exception` | `0` | Assumes no active unwind. Check native exception paths. |
 | `CacheSync` | `1` | Compatibility hint. Test code modification and translation invalidation. |
-| `ord:1825` | `0` | Unclassified ordinal. Identify the target CE image and importing binary. |
 
 The SIP handlers validate the keyboard identifier and return status 1.
 SetROP2 and SetStretchBltMode track valid selections per DC and return the

@@ -12,7 +12,27 @@ const MAGIC: u32 = 0x19930520;
 const MAX_ENTRIES: u32 = 4096;
 const MAX_COPY: u32 = 1024 * 1024;
 const CLEANUP: u32 = 1;
-const COPY: u32 = 2;
+// Distinct phases identify active C++ propagation among other WinCE
+// callbacks, even when guest code invokes another API from a destructor.
+const CPP_CLEANUP: u32 = 0x43505001;
+const COPY: u32 = 0x43505002;
+const LEGACY_COPY: u32 = 2;
+
+pub(super) fn uncaught(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
+    let owner = guest_callbacks::owner(ctx, WINCE.continue_name)?;
+    let prefix = format!("{}{}:", WINCE.root, ctx.kernel.current_thread);
+    for (name, &address) in &ctx.kernel.dynamic_exports[&owner] {
+        if name.starts_with(&prefix) {
+            let phase = address
+                .checked_add(28)
+                .ok_or_else(|| KernelError::Dispatch("invalid callback address".into()))?;
+            if matches!(ctx.cpu.read_u32_le(phase)?, CPP_CLEANUP | COPY) {
+                return Ok(DispatchOutcome::ReturnedR0(1));
+            }
+        }
+    }
+    Ok(DispatchOutcome::ReturnedR0(0))
+}
 const CATCH: u32 = 3;
 const DESTROY: u32 = 4;
 const CLEANUP_STATE: u32 = 0;
@@ -220,7 +240,7 @@ fn find_catch(
     Ok(None)
 }
 
-fn adjusted_ptr(
+pub(crate) fn adjusted_ptr(
     ctx: &mut CallCtx<'_>,
     address: u32,
     offsets: [u32; 3],
@@ -234,6 +254,9 @@ fn adjusted_ptr(
         let Some([table]) = words(ctx, slot)? else {
             return Ok(None);
         };
+        if table == 0 {
+            return Ok(None);
+        }
         let Some(entry) = table.checked_add_signed(vbase) else {
             return Ok(None);
         };
@@ -268,7 +291,11 @@ pub(super) fn handler(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelEr
 }
 
 fn dispatch(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Option<DispatchOutcome>, KernelError> {
-    let phase = frame.phase(ctx)?;
+    let phase = match frame.phase(ctx)? {
+        CPP_CLEANUP => CLEANUP,
+        LEGACY_COPY => COPY,
+        phase => phase,
+    };
     if matches!(phase, CLEANUP | CATCH) {
         restore_funclet_register(ctx, frame)?;
     }
@@ -363,7 +390,8 @@ fn dispatch(ctx: &mut CallCtx<'_>, frame: &Frame) -> Result<Option<DispatchOutco
                     ));
                 }
                 frame.set(ctx, CLEANUP_STATE, previous)?;
-                return call_funclet(ctx, frame, CLEANUP, cleanup, base, [0; 4]).map(Some);
+                let phase = if cpp { CPP_CLEANUP } else { CLEANUP };
+                return call_funclet(ctx, frame, phase, cleanup, base, [0; 4]).map(Some);
             }
         }
     }
