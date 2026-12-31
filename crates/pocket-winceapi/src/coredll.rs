@@ -347,6 +347,7 @@ pub(crate) use heaps::FAKE_PROCESS_HEAP;
 use heaps::*;
 use virtual_memory::*;
 
+mod window_activation;
 mod window_lifecycle;
 pub use window_lifecycle::activate_taskbar_window;
 pub(crate) use window_lifecycle::apply_destroy_unwind;
@@ -357,6 +358,7 @@ pub(crate) use window_lifecycle::queue_window_size;
 pub(crate) use window_lifecycle::register_class_w;
 pub(crate) use window_lifecycle::register_window_class;
 pub(crate) use window_lifecycle::related_window;
+pub(crate) use window_lifecycle::show_window;
 
 pub(crate) use window_lifecycle::window_class_info;
 pub(crate) use window_lifecycle::window_exists;
@@ -469,6 +471,9 @@ mod nonclient_icon_tests;
 
 #[cfg(test)]
 mod focus_return_tests;
+
+#[cfg(test)]
+mod window_activation_tests;
 
 #[cfg(test)]
 mod combo_edit_tests;

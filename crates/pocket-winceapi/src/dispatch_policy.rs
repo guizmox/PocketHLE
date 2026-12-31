@@ -137,6 +137,14 @@ pub(super) fn invoke(
         // result would hide the failure and resume partially loaded data.
         Err(error @ KernelError::Cpu(pocket_cpu::CpuError::ImageOutOfMemory { .. }))
         | Err(error @ KernelError::SharedState(_)) => Err(error),
+        // A missing callback service or corrupt ShowWindow continuation
+        // cannot be reported as a previously hidden window. Keep ordinary
+        // guest pointer faults on the existing API error path.
+        Err(e @ (KernelError::Dispatch(_) | KernelError::Loader(_)))
+            if std::ptr::fn_addr_eq(handler, coredll::show_window as Handler) =>
+        {
+            Err(e)
+        }
         // C++ bridge failures cannot be converted to a valid-looking
         // null object or successful void method. Preserve the error for
         // the shared session diagnostic rather than resuming bad state.

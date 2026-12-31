@@ -436,6 +436,36 @@ the transitions above, the replacement-window selection in
 installation in `kernel_snapshot_install.rs`. Capture in `kernel_snapshot.rs`
 keeps record `0x081d`, version 1, one raw `u32` independent of focus.
 
+#### Showing a secondary window
+
+For a native secondary top-level window on the calling thread, an activating
+`ShowWindow` sends `WM_ACTIVATE(WA_INACTIVE)` to the previous local window
+and `WM_ACTIVATE(WA_ACTIVE)` to the new one. Each message identifies the
+other window in `lParam`. The [WM_ACTIVATE contract](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate)
+describes the order for a shared input queue. PocketHLE uses the owning
+thread as the boundary for synchronous delivery. This path does not implement
+asynchronous activation between input queues.
+
+After either callback the target must still be active, visible, enabled and
+owned by the calling thread. Focus inside the new window does not suppress
+its activation message. A control that received focus during either callback
+keeps it. Otherwise the existing `SetFocus` path delivers the focus change
+before return. Repeating the show of an active window preserves a cleared
+focus. Main-window startup and the dialog manager retain their own sequences.
+
+The [activation handler](../crates/pocket-winceapi/src/coredll/window_activation.rs)
+uses the shared WinCE callback frame. It needs no additional snapshot record.
+A missing service or invalid activation phase releases the frame and surfaces
+the dispatch failure to the session. Ordinary guest pointer errors keep the
+existing API error policy.
+
+For native windows, repeating `MoveWindow` with unchanged bounds does not add
+another paint request. Existing invalidations remain pending.
+
+Run `cargo test --locked -p pocket-winceapi --lib window_activation_tests`
+for the dispatch order, callback interruptions, focus ownership, error cleanup
+and repaint checks.
+
 ## Bitmap transfers and compatibility responses
 
 `SetDIBits` and `GetDIBits` transfer partial or full scan lines between an
