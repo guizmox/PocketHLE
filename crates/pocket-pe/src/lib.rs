@@ -27,6 +27,7 @@ pub use icon::{icon_from_pe_bytes, IconImage};
 pub mod ansi;
 mod architecture;
 mod cerom;
+mod panel;
 mod sdl_gapi;
 mod upx_metadata;
 pub use architecture::file_machine;
@@ -166,6 +167,20 @@ impl LoadedImage {
     /// True for native ARM or Thumb executables, excluding managed stubs.
     pub fn is_native_arm(&self) -> bool {
         native_arm(self.machine, self.managed_runtime.is_some())
+    }
+
+    /// Estimate a WVGA layout from native ARM code before paging sections.
+    pub fn likely_wvga(&self) -> bool {
+        panel::likely_wvga(
+            self.machine,
+            self.subsystem,
+            self.entry_point,
+            self.managed_runtime.is_some(),
+            self.sections
+                .iter()
+                .filter(|s| s.characteristics & 0x2000_0000 != 0)
+                .map(|s| (s.virtual_address, s.data.as_slice())),
+        )
     }
 
     /// Read the Windows Mobile native-resolution flag before paging the sections.
@@ -531,6 +546,8 @@ pub struct FileMetadata {
     pub machine: u16,
     pub imports: Vec<ImportSymbol>,
     pub high_resolution_aware: bool,
+    /// Same layout estimate as [LoadedImage::likely_wvga].
+    pub likely_wvga: bool,
 }
 
 pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
@@ -591,8 +608,29 @@ pub fn file_metadata(bytes: &[u8]) -> Result<FileMetadata, LoadError> {
             && header.data_directories.get_clr_runtime_header().is_none())
         .then_some((w.major_subsystem_version, w.minor_subsystem_version))
     });
+    let managed = clr_runtime_version(bytes, &pe).is_some();
+    let likely_wvga = pe.header.optional_header.as_ref().is_some_and(|header| {
+        panel::likely_wvga(
+            machine,
+            header.windows_fields.subsystem,
+            header.standard_fields.address_of_entry_point as u32,
+            managed,
+            pe.sections
+                .iter()
+                .filter(|s| s.characteristics & 0x2000_0000 != 0)
+                .filter_map(|s| {
+                    let start = s.pointer_to_raw_data as usize;
+                    let raw = bytes.get(start..start.checked_add(s.size_of_raw_data as usize)?)?;
+                    Some((
+                        s.virtual_address,
+                        &raw[..raw.len().min(s.virtual_size as usize)],
+                    ))
+                }),
+        )
+    });
     Ok(FileMetadata {
-        native_arm: native_arm(machine, clr_runtime_version(bytes, &pe).is_some()),
+        likely_wvga,
+        native_arm: native_arm(machine, managed),
         ce_target,
         machine,
         imports,

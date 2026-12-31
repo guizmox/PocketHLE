@@ -202,8 +202,9 @@ enum Command {
         /// Unlimited by default. Use --message-budget 240 for a bounded run.
         #[arg(long)]
         message_budget: Option<u64>,
-        /// Emulated screen geometry, `<WIDTH>x<HEIGHT>`. The default
-        /// 240x320 is the Pocket PC portrait LCD. Windows Mobile
+        /// Emulated screen geometry, `<WIDTH>x<HEIGHT>`. Overrides package
+        /// labels and automatic detection. Unmarked Pocket PC programs
+        /// normally use a 240x320 portrait LCD. Windows Mobile
         /// Smartphone titles (e.g. the Motorola Q9 build of Asphalt 2)
         /// need the landscape `320x240` instead — they size their back
         /// buffer from `GetSystemMetrics`, so a portrait screen makes
@@ -679,6 +680,10 @@ fn cmd_run(
             .map(|v| format!(", CLR runtime {v}"))
             .unwrap_or_default()
     );
+    let package_screen = _launcher
+        .imported_screen
+        .or_else(|| pocket_library::ScreenPref::from_package_path(path))
+        .filter(|screen| *screen != pocket_library::ScreenPref::Portrait);
     if image.managed_runtime.is_some() {
         let result = managed::run(
             &_launcher.exe,
@@ -689,7 +694,7 @@ fn cmd_run(
             taps,
             keys,
             dump_frames_to,
-            screen,
+            screen.or_else(|| package_screen.map(|profile| profile.size())),
         )?;
         if result.terminated_by_timeout {
             println!(
@@ -724,14 +729,17 @@ fn cmd_run(
         anyhow::bail!("Insufficient device RAM to load process");
     }
     // An explicit screen size takes precedence over the native device size.
-    if let Some((w, h)) = screen
+    let (w, h) = screen
         .or(_launcher.native_screen)
         .or_else(|| gizmondo.then_some(archive::GIZMONDO_SCREEN))
         .or(ce_launch.as_ref().map(|_| (640, 480)))
-    {
-        emu.set_screen_size(w, h);
-        println!("Emulated display set to {w}x{h}");
-    }
+        .unwrap_or_else(|| {
+            package_screen
+                .unwrap_or_default()
+                .resolve_image(Some(&image))
+        });
+    emu.set_screen_size(w, h);
+    println!("Emulated display set to {w}x{h}");
     if let Some(path) = dump_audio_to {
         emu.capture_audio_to(path)
             .with_context(|| format!("opening audio capture {}", path.display()))?;

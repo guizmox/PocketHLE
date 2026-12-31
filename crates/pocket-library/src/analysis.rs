@@ -30,7 +30,8 @@ pub(super) struct ModuleGraphics {
     options: GraphicsOptions,
     label: Option<&'static str>,
     dependencies: std::collections::BTreeSet<String>,
-    high_resolution_aware: bool,
+    /// Display selected by an automatic screen setting.
+    automatic_screen: crate::ScreenPref,
     pub(super) imported_gles: Option<String>,
 }
 
@@ -165,7 +166,10 @@ fn read_graphics_module(path: &std::path::Path) -> Option<ModuleGraphics> {
         native_arm: image.native_arm,
         ce_target: image.ce_target,
         options,
-        high_resolution_aware: image.high_resolution_aware,
+        automatic_screen: crate::ScreenPref::automatic(
+            image.high_resolution_aware,
+            image.likely_wvga,
+        ),
         imported_gles,
         label,
         dependencies,
@@ -281,11 +285,9 @@ pub(super) fn cached_module(path: &std::path::Path) -> Option<ModuleGraphics> {
 }
 
 pub(crate) fn default_screen_size_cached(path: &std::path::Path) -> (u32, u32) {
-    if cached_module(path).is_some_and(|m| m.high_resolution_aware) {
-        (480, 640)
-    } else {
-        (240, 320)
-    }
+    cached_module(path)
+        .map_or(crate::ScreenPref::Portrait, |m| m.automatic_screen)
+        .size()
 }
 pub fn detect_graphics_api_cached(path: &std::path::Path) -> Option<&'static str> {
     let mut cache = graphics_cache();
@@ -382,11 +384,11 @@ pub fn game_card_display(game: &GameEntry, root: &std::path::Path, gizmondo: boo
     let path = game.launch_path(root);
     let mut cache = graphics_cache();
     let mut target = None;
-    let mut high_res = false;
+    let mut automatic = crate::ScreenPref::Portrait;
     let api = detect_from_modules(&path, false, |module| {
         let info = cache.get(module, read_graphics_module)?;
         if module == path {
-            high_res = info.high_resolution_aware;
+            automatic = info.automatic_screen;
             target = info.ce_target;
         }
         Some(info)
@@ -407,8 +409,8 @@ pub fn game_card_display(game: &GameEntry, root: &std::path::Path, gizmondo: boo
     };
     let size = if gizmondo {
         (320, 240)
-    } else if game.settings.screen == crate::ScreenPref::Portrait && high_res {
-        (480, 640)
+    } else if game.settings.screen == crate::ScreenPref::Portrait {
+        automatic.size()
     } else {
         game.settings.screen.size()
     };
@@ -1606,7 +1608,7 @@ mod catalogue_cache_tests {
                 native_arm: true,
                 ce_target: None,
                 options: GraphicsOptions::default(),
-                high_resolution_aware: false,
+                automatic_screen: crate::ScreenPref::Portrait,
                 imported_gles: None,
                 label,
                 dependencies: (path == main)

@@ -154,6 +154,11 @@ The Pocket PC importer supports these installer and archive families:
 * Supported Wise sequential DEFLATE and VISE ESIV installers.
 * PocketSetup PS2 and EC2 installers with supported file catalogues.
 
+A VGA or WVGA package label can set the initial Pocket PC resolution.
+[Automatic screen detection](docs/FRONTENDS.md#how-the-initial-resolution-is-chosen)
+also checks the executable for likely WVGA layouts. Change the resolution
+in the game settings or override it with `--screen` for a CLI run.
+
 Support depends on the actual installer variant and its payload. Keep matching
 header and volume files together in the archive when the installer uses a set.
 

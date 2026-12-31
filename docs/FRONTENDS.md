@@ -288,6 +288,25 @@ stick to navigate and the south button to select.
   A CPU/GPU pair selects its own driver. See [GPU detection](GPU.md#pocketpcwinmobile-graphics-compatibility-options).
 - Some games also show advice about the frame rate limit in this dialog.
 
+#### How the initial resolution is chosen
+
+For a new Pocket PC game, a single VGA or WVGA label in the package filename
+can set the initial resolution. For example, `game-WVGA.cab` selects 480×800
+and `game_800x480.zip` selects landscape. A selected CAB takes precedence
+over the enclosing archive. An unlabelled member inherits the outer hint.
+Multiple conflicting labels or a smaller panel label disable that hint.
+Updates keep the saved resolution, including **Auto**. You can change it
+in **Settings**. The CLI accepts `--screen WIDTHxHEIGHT` as an override.
+
+**Auto** uses the launch executable. For native ARM Windows CE programs,
+four nearby pairs of 480 and 800 in executable code can suggest WVGA.
+The estimate is skipped for Thumb and managed images, or when the scanner
+finds evidence of another layout. Constants can have other uses, so this
+estimate does not establish which screens a game supports. Without a WVGA
+estimate, a positive `CEUX/HI_RES_AWARE` flag selects VGA (480×640).
+Otherwise the default is QVGA (240×320). An explicit resolution bypasses
+the estimate. Gizmondo keeps its own display rules.
+
 ### Switch an executable or add files
 
 Some PocketPC/WinMobile installers include separate software and 3D builds. Automatic

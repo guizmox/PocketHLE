@@ -1448,7 +1448,7 @@ impl ScreenPref {
         }
     }
 
-    /// Keep a VGA display selected by an Auto launcher when its helper
+    /// Keep the high-resolution display selected by an Auto launcher when its helper
     /// lacks HI_RES_AWARE. This is a launch-only copy, not a catalog change.
     /// Leave Auto on smaller displays so a high-resolution child can still
     /// opt in. Explicit profiles retain their original orientation policy.
@@ -1456,24 +1456,65 @@ impl ScreenPref {
         match (self, width, height) {
             (Self::Portrait, 480, 640) => Self::Vga,
             (Self::Portrait, 640, 480) => Self::VgaLandscape,
+            (Self::Portrait, 480, 800) => Self::Wvga,
+            (Self::Portrait, 800, 480) => Self::WvgaLandscape,
             _ => self,
         }
     }
 
-    /// CEUX/HI_RES_AWARE is the Windows Mobile declaration that a program
-    /// accepts native high-resolution coordinates. Use a VGA device for that
-    /// declaration; keep legacy QVGA for unmarked software. Explicit profiles
-    /// always win. Gizmondo callers use their own native default.
+    /// Explicit profiles bypass PE analysis. HI_RES_AWARE alone implies VGA,
+    /// while repeated WVGA dimensions can suggest a taller display.
     pub fn resolve_image(self, image: Option<&pocket_pe::LoadedImage>) -> (u32, u32) {
         if self != Self::Portrait {
             return self.size();
         }
-        if image.is_some_and(pocket_pe::LoadedImage::high_resolution_aware) {
-            Self::Vga.size()
-        } else {
-            Self::Portrait.size()
+        image
+            .map_or(Self::Portrait, |image| {
+                Self::automatic(image.high_resolution_aware(), image.likely_wvga())
+            })
+            .size()
+    }
+
+    pub(crate) fn automatic(high_resolution_aware: bool, likely_wvga: bool) -> Self {
+        match (likely_wvga, high_resolution_aware) {
+            (true, _) => Self::Wvga,
+            (false, true) => Self::Vga,
+            (false, false) => Self::Portrait,
         }
     }
+
+    /// Initial setting for a package labelled with one high-resolution
+    /// profile. Directory names and partial words carry no evidence.
+    pub fn from_package_path(path: &Path) -> Option<Self> {
+        Self::package_label(path.file_name()?.to_str()?, None)
+    }
+
+    // Only an unlabelled member can inherit its enclosing package's hint.
+    // A conflicting or lower-resolution label deliberately suppresses it.
+    fn package_label(name: &str, fallback: Option<Self>) -> Option<Self> {
+        let name = name.rsplit(['/', '\\']).next()?;
+        let mut found = None;
+        for token in name
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+        {
+            let screen = match token {
+                "wvga" | "480x800" => Self::Wvga,
+                "800x480" => Self::WvgaLandscape,
+                "vga" | "480x640" => Self::Vga,
+                "640x480" => Self::VgaLandscape,
+                "qvga" | "wqvga" | "hvga" | "176x220" | "220x176" | "240x320" | "320x240"
+                | "240x400" | "400x240" | "320x480" | "480x320" => return None,
+                _ => continue,
+            };
+            if found.is_some_and(|previous| previous != screen) {
+                return None;
+            }
+            found = Some(screen);
+        }
+        found.or(fallback)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ScreenPref::Portrait => "Automatic (PocketPC/WinMobile)",
@@ -2037,6 +2078,8 @@ pub struct PreparedImport {
     target_root: PathBuf,
     profile: LauncherProfile,
     zip_source: bool,
+    // Applied only to a new Pocket PC entry after platform selection.
+    package_screen: Option<ScreenPref>,
     entries: Vec<GameEntry>,
     updates: Vec<GameEntry>,
     cabinet_choices: Vec<InstallerCabinetChoice>,
@@ -7828,8 +7871,61 @@ mod tests {
     }
 
     #[test]
-    fn auto_vga_launcher_keeps_its_display_for_an_unmarked_child() {
-        for (width, height) in [(640, 480), (480, 640)] {
+    fn wvga_estimate_agrees_across_metadata_launch_and_catalogue() {
+        let root = tempfile::tempdir().unwrap();
+        let mut game = entry_with_install_dir(None);
+        let path = game.executable_path(root.path());
+        write_pe_importing(&path, &[]);
+        let mut bytes = fs::read(&path).unwrap();
+        // Keep the null import descriptor and append four independent
+        // width/height pairs to the sole section of the fixture.
+        const SECTION: usize = 0x178;
+        for word in [0xe3a0_0e1eu32, 0xe3a0_1e32].repeat(4) {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let length = (bytes.len() - 0x200) as u32;
+        for offset in [SECTION + 8, SECTION + 16] {
+            bytes[offset..offset + 4].copy_from_slice(&length.to_le_bytes());
+        }
+        let check = |data: &[u8], expected| {
+            assert_eq!(
+                pocket_pe::file_metadata(data).unwrap().likely_wvga,
+                expected
+            );
+            assert_eq!(pocket_pe::load_bytes(data).unwrap().likely_wvga(), expected);
+        };
+        check(&bytes, false);
+        bytes[SECTION + 36..SECTION + 40].copy_from_slice(&0x6000_0020u32.to_le_bytes());
+        check(&bytes, true);
+        check(&bytes[..bytes.len() - 1], false);
+        let mut thumb = bytes.clone();
+        thumb[0x84..0x86].copy_from_slice(&pocket_pe::machine::THUMB.to_le_bytes());
+        check(&thumb, false);
+        fs::write(&path, &bytes).unwrap();
+        let image = pocket_pe::load_bytes(&bytes).unwrap();
+        for screen in ScreenPref::ALL {
+            game.settings.screen = screen;
+            let expected = if screen == ScreenPref::Portrait {
+                (480, 800)
+            } else {
+                screen.size()
+            };
+            assert_eq!(screen.resolve_image(Some(&image)), expected);
+            assert_eq!(game.resolved_screen_size(root.path()), expected);
+            assert_eq!(
+                analysis::game_card_display(&game, root.path(), false).size,
+                expected
+            );
+        }
+        assert_eq!(
+            analysis::game_card_display(&game, root.path(), true).size,
+            (320, 240)
+        );
+    }
+
+    #[test]
+    fn auto_high_resolution_launcher_keeps_its_display_for_an_unmarked_child() {
+        for (width, height) in [(640, 480), (480, 640), (480, 800), (800, 480)] {
             let child = ScreenPref::Portrait.for_child_display(width, height);
             assert_eq!(child.resolve_image(None), (width, height));
             for explicit in ScreenPref::ALL

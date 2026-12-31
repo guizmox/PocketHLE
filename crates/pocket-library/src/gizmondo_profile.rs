@@ -359,6 +359,7 @@ pub(crate) fn prepare(
         target_root: library.root().to_path_buf(),
         profile: library.profile,
         zip_source: false,
+        package_screen: None,
         entries: vec![entry],
         updates: previous.into_iter().collect(),
         cabinet_choices: Vec::new(),

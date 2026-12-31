@@ -7,7 +7,7 @@ use super::{
     is_gizmondo_game, is_guest_exe, launch_executables_in, save_data, sniff_pe,
     stage_cabinet_choices, stage_installer_cabinets, windows_ce, write_json, GameEntry,
     GamePlatform, ImportExecutableChoice, ImportReview, InstallerCabinetChoice, Library,
-    LibraryError, PreparedImport,
+    LibraryError, PreparedImport, ScreenPref,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -86,6 +86,7 @@ impl PreparedImport {
             }
         }
         self.executable_choices = import_executable_choices(selected.path(), &entries, &updates);
+        self.package_screen = ScreenPref::package_label(&choice.name, self.package_screen);
         self.staging = selected;
         self.entries = entries;
         self.updates = updates;
@@ -233,11 +234,13 @@ impl Library {
         } else {
             None
         };
+        let mut package_screen = ScreenPref::from_package_path(path);
         if let Some(choices) = installer_cabinets.as_ref().filter(|c| c.len() > 1) {
             return Ok(PreparedImport {
                 target_root: self.root.clone(),
                 profile: self.profile,
                 zip_source: false,
+                package_screen,
                 entries: Vec::new(),
                 updates: Vec::new(),
                 cabinet_choices: choices.clone(),
@@ -250,6 +253,7 @@ impl Library {
             let choice = choices
                 .first()
                 .ok_or_else(|| LibraryError::NoPocketPcCab(path.display().to_string()))?;
+            package_screen = ScreenPref::package_label(&choice.name, package_screen);
             import_installer_choice(&mut provisional, choice)?;
         } else if !zip_source && !rar_source {
             if signature.starts_with(b"MSCF") || ext == "cab" {
@@ -277,6 +281,7 @@ impl Library {
             target_root: self.root.clone(),
             profile: self.profile,
             zip_source: portable_zip,
+            package_screen,
             entries,
             updates,
             cabinet_choices: Vec::new(),
@@ -335,6 +340,14 @@ impl Library {
             let selected = entry.settings.import_executable_selected;
             if previous.is_none() {
                 entry.settings.gpu_compatibility_profile = Default::default();
+                if let Some(screen) = pending.package_screen {
+                    if entry.settings.screen == ScreenPref::Portrait
+                        && !entry.is_windows_ce()
+                        && !is_gizmondo_game(&entry, pending.staging.path())
+                    {
+                        entry.settings.screen = screen;
+                    }
+                }
             }
             self.preserve_import_preferences(&mut entry, previous.as_ref(), &directory)?;
             if pending.zip_source

@@ -61,6 +61,8 @@ pub struct Launcher {
     /// whole scene out around it, so the geometry has to be right before
     /// the game runs rather than being something the user discovers.
     pub native_screen: Option<(u32, u32)>,
+    /// Installer choice, independent of the Gizmondo hardware marker.
+    pub imported_screen: Option<pocket_library::ScreenPref>,
     /// Hint about what we did, printed to the user.
     pub origin: String,
     /// Owns the temp directory; kept here so it is not removed until
@@ -93,6 +95,7 @@ pub fn prepare(path: &Path) -> Result<Launcher> {
             registry: Vec::new(),
             save_prefix: None,
             native_screen: None,
+            imported_screen: None,
             origin: format!("PE file {}", path.display()),
             _tempdir: None,
         }),
@@ -437,6 +440,7 @@ fn prepare_cab(path: &Path) -> Result<Launcher> {
         registry,
         save_prefix,
         native_screen: None,
+        imported_screen: None,
         origin,
         _tempdir: Some(tmp),
     })
@@ -741,6 +745,7 @@ fn archive_launcher(
         registry: Vec::new(),
         save_prefix: None,
         native_screen: gizmondo_layout.then_some(GIZMONDO_SCREEN),
+        imported_screen: None,
         origin,
         _tempdir: Some(tmp),
     }
@@ -784,6 +789,7 @@ fn prepare_imported(path: &Path) -> Result<Launcher> {
         registry: entry.registry.clone(),
         save_prefix: paths.map(|paths| paths.save_prefix),
         native_screen: None,
+        imported_screen: Some(entry.settings.screen),
         _tempdir: Some(tmp),
     })
 }

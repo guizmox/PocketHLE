@@ -187,3 +187,107 @@ fn concurrent_prepared_imports_publish_only_the_winners_payload() {
     let data = reopened.games()[0].extracted_dir(&root).join("data.bin");
     assert_eq!(fs::read(data).unwrap(), payloads[winner]);
 }
+
+#[test]
+fn package_labels_are_whole_unambiguous_high_resolution_tokens() {
+    let outer = Some(ScreenPref::Wvga);
+    assert_eq!(ScreenPref::package_label("data.cab", outer), outer);
+    assert_eq!(ScreenPref::package_label("data_QVGA.cab", outer), None);
+    assert_eq!(ScreenPref::package_label("data_VGA_WVGA.cab", outer), None);
+    for (name, expected) in [
+        ("App.WVGA_480x800.cab", Some(ScreenPref::Wvga)),
+        ("App_800X480.zip", Some(ScreenPref::WvgaLandscape)),
+        ("app-vga.CAB", Some(ScreenPref::Vga)),
+        ("app.640x480.msi", Some(ScreenPref::VgaLandscape)),
+        ("app_240x400_WVGA.cab", None),
+        ("app_320x240_VGA.cab", None),
+        ("app_vga_wvga.rar", None),
+        ("app_480x800_800x480.exe", None),
+        ("app_superwvga.zip", None),
+        ("WVGA/app.zip", None),
+        (r"VGA\app.zip", None),
+    ] {
+        assert_eq!(
+            ScreenPref::from_package_path(Path::new(name)),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn package_screen_is_a_one_time_choice_for_pocket_pc_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("game.exe");
+    crate::tests::write_pe_importing(&exe, &[]);
+    let path = dir.path().join("game-WVGA.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    zip.start_file("game.exe", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&fs::read(&exe).unwrap()).unwrap();
+    zip.finish().unwrap();
+    for platform in [GamePlatform::Gizmondo, GamePlatform::PocketPc] {
+        let root = dir.path().join(format!("{platform:?}"));
+        let mut library = Library::open(&root).unwrap();
+        let mut pending = library.prepare_import(&path).unwrap();
+        let id = pending.entries()[0].id.clone();
+        assert!(pending.choose_platform(&id, platform));
+        let game = library
+            .apply_prepared_import(pending, false)
+            .unwrap()
+            .remove(0);
+        if platform == GamePlatform::Gizmondo {
+            assert_eq!(game.settings.screen, ScreenPref::Portrait);
+            assert_eq!(game.resolved_screen_size(&root), (320, 240));
+            continue;
+        }
+        assert_eq!(game.settings.screen, ScreenPref::Wvga);
+        for screen in [ScreenPref::Qvga, ScreenPref::Portrait] {
+            let pending = library.prepare_import(&path).unwrap();
+            assert_eq!(pending.updates().len(), 1);
+            let mut settings = game.settings.clone();
+            settings.screen = screen;
+            library.update_settings(&id, settings).unwrap();
+            library.apply_prepared_import(pending, true).unwrap();
+            let reopened = Library::open(&root).unwrap();
+            assert_eq!(reopened.get(&id).unwrap().settings.screen, screen);
+        }
+    }
+}
+
+#[test]
+fn selected_cabinet_supplies_its_own_screen_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lib = Library::open(dir.path().join("library")).unwrap();
+    let exe = dir.path().join("game.exe");
+    crate::tests::write_pe_importing(&exe, &[]);
+    let path = dir.path().join("variants.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for name in ["Game-VGA.cab", "Game-WVGA.cab"] {
+        let cab = dir.path().join(name);
+        let xml = format!(
+            r#"<wap-provisioningdoc><parm name="AppName" value="{name}" /></wap-provisioningdoc>"#
+        );
+        write_test_cab(
+            &cab,
+            &[
+                ("_setup.xml", xml.as_bytes()),
+                ("game.exe", &fs::read(&exe).unwrap()),
+            ],
+        );
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&fs::read(cab).unwrap()).unwrap();
+    }
+    zip.finish().unwrap();
+    let mut pending = lib.prepare_import(path).unwrap();
+    let index = pending
+        .cabinet_choices()
+        .iter()
+        .find(|c| c.name == "Game-WVGA.cab")
+        .unwrap()
+        .index;
+    pending.choose_cabinet(index).unwrap();
+    let games = lib.apply_prepared_import(pending, false).unwrap();
+    assert_eq!(games[0].settings.screen, ScreenPref::Wvga);
+}
