@@ -71,6 +71,7 @@ struct BroadcastInbox {
 #[derive(Default)]
 struct Domain {
     broadcasts: HashMap<u32, BroadcastInbox>,
+    queues: crate::message_queue::Directory,
     api_gate: Arc<Mutex<()>>,
     clipboard: crate::clipboard::SharedClipboard,
     cedb_notifications: HashMap<u32, crate::cedb::notifications::ProcessNotifications>,
@@ -193,6 +194,18 @@ impl HandleTable {
     }
     pub fn process_id(&self) -> u32 {
         self.pid
+    }
+
+    pub(crate) fn with_queues<T>(
+        &self,
+        apply: impl FnOnce(&mut crate::message_queue::Directory, u32) -> T,
+    ) -> T {
+        let mut domain = self.domain.lock().unwrap_or_else(|e| e.into_inner());
+        apply(&mut domain.queues, self.pid)
+    }
+
+    pub(crate) fn relink_queues(&self, queues: &mut HashMap<u32, crate::MsgQueue>) {
+        self.with_queues(|directory, pid| directory.relink(pid, queues));
     }
 
     pub(crate) fn set_broadcast_window(&self, hwnd: u32, eligible: bool) {
@@ -893,6 +906,7 @@ impl HandleTable {
         d.clipboard.release(self.pid, None);
         d.broadcasts.remove(&self.pid);
         d.cedb_notifications.remove(&self.pid);
+        d.queues.retire(self.pid);
         d.active.remove(&self.pid);
         d.process_images.remove(&self.pid);
         d.process_versions.remove(&self.pid);

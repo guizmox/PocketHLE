@@ -5725,13 +5725,15 @@ fn power_notifications_register_stop_and_close_queue() {
     let t = dummy_thunk();
     kernel.msg_queues.insert(
         1,
-        pocket_kernel::MsgQueue {
-            name: None,
-            max_messages: 4,
-            max_message_size: 36,
-            read_access: true,
-            ..Default::default()
-        },
+        pocket_kernel::MsgQueue::new(
+            None,
+            pocket_kernel::message_queue::QueueOptions {
+                flags: 0,
+                max_messages: 4,
+                max_message_size: 36,
+                read_access: true,
+            },
+        ),
     );
     cpu.write_reg(ArmReg::R0, 1).unwrap();
     cpu.write_reg(ArmReg::R1, 8).unwrap();

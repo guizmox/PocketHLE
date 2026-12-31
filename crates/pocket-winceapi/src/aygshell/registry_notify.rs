@@ -262,7 +262,7 @@ mod tests {
             DispatchOutcome::ReturnedR0(0)
         );
         let notification = cpu.read_u32_le(0x1500).unwrap();
-        let options: Vec<_> = [20u32, 0, 4, 32, 1]
+        let options: Vec<_> = [20u32, 0, 1, 32, 1]
             .into_iter()
             .flat_map(u32::to_le_bytes)
             .collect();
@@ -277,14 +277,18 @@ mod tests {
         ) else {
             panic!("expected queue handle");
         };
+        // Saturation defers the change until a slot is available.
+        kernel.msg_queues[&queue].push(vec![99], false).unwrap();
         kernel
             .registry
             .set_value(key, "State", RegistryValue::Dword(7));
         kernel.sync_power_notifications();
-        let message = &kernel.msg_queues[&queue].messages[0];
+        assert_eq!(kernel.msg_queues[&queue].pop(), Some((vec![99], false)));
+        kernel.sync_power_notifications();
+        let (message, _) = kernel.msg_queues[&queue].pop().unwrap();
         assert_eq!(
             message,
-            &[notification, 42, 4, 7]
+            [notification, 42, 4, 7]
                 .into_iter()
                 .flat_map(u32::to_le_bytes)
                 .collect::<Vec<_>>()

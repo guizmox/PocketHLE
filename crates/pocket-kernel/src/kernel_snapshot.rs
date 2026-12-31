@@ -268,6 +268,7 @@ pub struct KernelSnapshot {
     0x0904, 1 => winsock_last_errors: HashMap<usize, u32>;
     0x0905, 1 => msg_queues: HashMap<u32, MsgQueue>;
     0x0906, 1 => next_msg_queue_handle: u32;
+    0x090d, 1 => msg_queue_links: message_queue::QueueLinks = Default::default();
     0x0907, 1 => registry_notifications: registry::QueueNotifications;
     0x0908, 1 => power_notifications: power::Notifications;
     0x0909, 1 => device_notification_queues: HashMap<u32, u32>;
@@ -685,6 +686,7 @@ impl KernelState {
             winsock_last_errors: self.winsock_last_errors.clone(),
             gz_files: self.gz_files.clone(),
             msg_queues: self.msg_queues.clone(),
+            msg_queue_links: message_queue::QueueLinks::capture(&self.msg_queues),
             next_msg_queue_handle: self.next_msg_queue_handle,
             registry_notifications: self.registry_notifications.clone(),
             power_notifications: self.power_notifications.clone(),

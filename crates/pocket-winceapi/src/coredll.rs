@@ -207,6 +207,8 @@ use device_io::*;
 
 mod device_notifications;
 use device_notifications::*;
+mod message_queues;
+use message_queues::*;
 
 // Callback handlers decode arguments through CallCtx, then save SP before LR.
 // Popup menus supply their own translated arguments but share the return path.

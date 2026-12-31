@@ -297,6 +297,14 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x090a` | 1 | Required | Devices and notifications | `next_device_notification` |
 | `0x090b` | 1 | Required | Devices and notifications | `battery_alerts` |
 | `0x090c` | 1 | Optional | Devices and notifications | `ipv4` |
+| `0x090d` | 1 | Optional | Devices and notifications | `msg_queue_links` |
+
+Record `0x0905` retains the original per-handle payload layout. Optional
+record `0x090d` associates each handle with its creator process and original
+handle, queue flags, alert prefix length, peak depth and writer history.
+Older snapshots without these links restore independent endpoints. Peers
+from one checkpoint share a queue again when their process contexts attach.
+The runtime recomputes payload byte counts and reader/writer counts.
 
 ## Validation sources
 

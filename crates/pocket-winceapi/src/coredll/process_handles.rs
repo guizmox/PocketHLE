@@ -267,7 +267,7 @@ pub(super) fn close_owned_handle(kernel: &mut KernelState, handle: u32) -> bool 
 }
 
 /// Resolve a process handle to its namespace, rather than copying local keys.
-fn process_namespace(kernel: &KernelState, handle: u32) -> Option<u32> {
+pub(super) fn process_namespace(kernel: &KernelState, handle: u32) -> Option<u32> {
     let local = kernel.object_handles.process_id();
     if kernel.is_ce6_image() && kernel.ce_runtime.ne2000_probe.is_some() && handle == local {
         return Some(local);

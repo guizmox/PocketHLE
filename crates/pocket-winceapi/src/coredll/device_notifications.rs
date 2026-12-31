@@ -1,4 +1,4 @@
-//! Device and power state, notifications and CE message queues.
+//! Device and power state and notifications.
 
 use super::*;
 
@@ -118,158 +118,6 @@ pub(super) fn release_power_requirement(
     Ok(DispatchOutcome::ReturnedR0(result))
 }
 
-fn read_msg_queue_options(
-    ctx: &mut CallCtx<'_>,
-    ptr: u32,
-) -> Result<(u32, u32, bool), KernelError> {
-    if ptr == 0 {
-        return Ok((0, 0, true));
-    }
-    let raw = ctx.cpu.read_mem(ptr, 20)?;
-    let max_messages = u32::from_le_bytes(raw[8..12].try_into().unwrap());
-    let max_message_size = u32::from_le_bytes(raw[12..16].try_into().unwrap());
-    let read_access = u32::from_le_bytes(raw[16..20].try_into().unwrap()) != 0;
-    Ok((max_messages, max_message_size, read_access))
-}
-
-pub(super) fn create_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let name = ctx.arg_u32(0)?;
-    let options = ctx.arg_u32(1)?;
-    let (max_messages, max_message_size, read_access) = read_msg_queue_options(ctx, options)?;
-    let queue_name = if name == 0 {
-        None
-    } else {
-        Some(String::from_utf16_lossy(&read_wstr(ctx, name, 260)?))
-    };
-    let handle = ctx.kernel.reserve_queue_handle();
-    ctx.kernel.msg_queues.insert(
-        handle,
-        pocket_kernel::MsgQueue {
-            name: queue_name,
-            max_messages: max_messages.max(1),
-            max_message_size: max_message_size.max(1),
-            read_access,
-            messages: std::collections::VecDeque::new(),
-        },
-    );
-    log::debug!("CreateMsgQueue(name=0x{name:08x}, options=0x{options:08x}, read_access={read_access}, max_messages={max_messages}, max_message_size={max_message_size}) -> 0x{handle:08x}");
-    Ok(DispatchOutcome::ReturnedR0(handle))
-}
-
-pub(super) fn read_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    ctx.kernel.sync_power_notifications();
-    crate::shell::service(ctx);
-    let handle = ctx.arg_u32(0)?;
-    let buffer = ctx.arg_u32(1)?;
-    let buffer_size = ctx.arg_u32(2)?;
-    let bytes_read = ctx.arg_u32(3)?;
-    let timeout = ctx.arg_u32(4)?;
-    let flags = ctx.arg_u32(5)?;
-    let key = (
-        ctx.kernel.current_thread,
-        ctx.thunk.thunk_va,
-        ctx.cpu.read_reg(ArmReg::Sp)?,
-    );
-    let Some(queue) = ctx.kernel.msg_queues.get(&handle) else {
-        ctx.kernel.wait_deadlines.remove(&key);
-        set_thread_error(ctx, ERROR_INVALID_HANDLE);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    if !queue.read_access
-        || buffer == 0
-        || buffer_size == 0
-        || bytes_read == 0
-        || ctx
-            .cpu
-            .check_guest_access(buffer, buffer_size, Prot::WRITE)
-            .is_err()
-        || ctx
-            .cpu
-            .check_guest_access(bytes_read, 4, Prot::WRITE)
-            .is_err()
-        || (flags != 0 && ctx.cpu.check_guest_access(flags, 4, Prot::WRITE).is_err())
-    {
-        ctx.kernel.wait_deadlines.remove(&key);
-        set_thread_error(ctx, ERROR_INVALID_PARAMETER);
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let Some(message) = queue.messages.front() else {
-        ctx.cpu.write_mem(bytes_read, &0u32.to_le_bytes())?;
-        if flags != 0 {
-            ctx.cpu.write_mem(flags, &0u32.to_le_bytes())?;
-        }
-        let expired = if timeout == 0 {
-            true
-        } else if timeout == u32::MAX {
-            false
-        } else {
-            let now = monotonic_ms();
-            let deadline = *ctx
-                .kernel
-                .wait_deadlines
-                .entry(key)
-                .or_insert_with(|| now.saturating_add(u64::from(timeout)));
-            now >= deadline
-        };
-        if expired {
-            ctx.kernel.wait_deadlines.remove(&key);
-            set_thread_error(ctx, 1460); // ERROR_TIMEOUT; BOOL must be FALSE, not WAIT_TIMEOUT.
-            return Ok(DispatchOutcome::ReturnedR0(0));
-        }
-        if let Some(index) = ctx.kernel.current_thread.checked_sub(1) {
-            if let Some(outcome) = park_worker_and_reevaluate(ctx)? {
-                ctx.kernel.threads[index].parked_wait_handles = vec![handle];
-                ctx.kernel.threads[index].parked_wait_all = false;
-                return Ok(outcome);
-            }
-        }
-        if let Some(outcome) = resume_worker_reenter(ctx)? {
-            return Ok(outcome);
-        }
-        return Ok(DispatchOutcome::JumpTo(ctx.thunk.thunk_va));
-    };
-    if message.len() > buffer_size as usize {
-        ctx.kernel.wait_deadlines.remove(&key);
-        set_thread_error(ctx, 122); // ERROR_INSUFFICIENT_BUFFER; leave message queued.
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    ctx.cpu.write_mem(buffer, message)?;
-    ctx.cpu
-        .write_mem(bytes_read, &(message.len() as u32).to_le_bytes())?;
-    if flags != 0 {
-        ctx.cpu.write_mem(flags, &0u32.to_le_bytes())?;
-    }
-    ctx.kernel
-        .msg_queues
-        .get_mut(&handle)
-        .unwrap()
-        .messages
-        .pop_front();
-    ctx.kernel.wait_deadlines.remove(&key);
-    Ok(DispatchOutcome::ReturnedR0(1))
-}
-
-pub(super) fn write_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let handle = ctx.arg_u32(0)?;
-    let buffer = ctx.arg_u32(1)?;
-    let size = ctx.arg_u32(2)?;
-    let _timeout = ctx.arg_u32(3)?;
-    let _flags = ctx.arg_u32(4)?;
-    let Some(queue) = ctx.kernel.msg_queues.get_mut(&handle) else {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    if !queue.read_access
-        || buffer == 0
-        || size > queue.max_message_size
-        || queue.messages.len() as u32 >= queue.max_messages
-    {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    }
-    let bytes = ctx.cpu.read_mem(buffer, size)?;
-    queue.messages.push_back(bytes);
-    Ok(DispatchOutcome::ReturnedR0(1))
-}
-
 pub(super) fn request_device_notifications(
     ctx: &mut CallCtx<'_>,
 ) -> Result<DispatchOutcome, KernelError> {
@@ -314,7 +162,8 @@ pub(super) fn request_power_notifications(
         return Ok(DispatchOutcome::ReturnedR0(0));
     };
     let required = if flags & 8 != 0 { 36 } else { 16 };
-    if flags == 0 || (flags != u32::MAX && flags & !15 != 0) || q.max_message_size < required {
+    if flags == 0 || (flags != u32::MAX && flags & !15 != 0) || q.info().max_message_size < required
+    {
         set_thread_error(ctx, ERROR_INVALID_PARAMETER);
         return Ok(DispatchOutcome::ReturnedR0(0));
     }
@@ -436,57 +285,4 @@ pub(super) fn power_policy_notify(ctx: &mut CallCtx<'_>) -> Result<DispatchOutco
         set_thread_error(ctx, 8); // ERROR_NOT_ENOUGH_MEMORY
     }
     Ok(DispatchOutcome::ReturnedR0(u32::from(accepted)))
-}
-
-pub(super) fn get_msg_queue_info(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let handle = ctx.arg_u32(0)?;
-    let info = ctx.arg_u32(1)?;
-    let Some(queue) = ctx.kernel.msg_queues.get(&handle) else {
-        return Ok(DispatchOutcome::ReturnedR0(0));
-    };
-    if info != 0 {
-        let mut raw = [0u8; 24];
-        raw[0..4].copy_from_slice(&24u32.to_le_bytes());
-        raw[4..8].copy_from_slice(&(queue.messages.len() as u32).to_le_bytes());
-        raw[8..12].copy_from_slice(&queue.max_messages.to_le_bytes());
-        raw[12..16].copy_from_slice(&queue.max_message_size.to_le_bytes());
-        raw[16..20].copy_from_slice(&(queue.messages.len() as u32).to_le_bytes());
-        ctx.cpu.write_mem(info, &raw)?;
-    }
-    Ok(DispatchOutcome::ReturnedR0(1))
-}
-
-pub(super) fn close_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let handle = ctx.arg_u32(0)?;
-    Ok(DispatchOutcome::ReturnedR0(u32::from(
-        ctx.kernel.close_message_queue(handle),
-    )))
-}
-
-pub(super) fn open_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
-    let process_id = ctx.arg_u32(0)?;
-    let source_handle = ctx.arg_u32(1)?;
-    let options = ctx.arg_u32(2)?;
-    let source = match ctx.kernel.msg_queues.get(&source_handle) {
-        Some(source) => (
-            source.max_messages,
-            source.max_message_size,
-            source.messages.clone(),
-        ),
-        None => return Ok(DispatchOutcome::ReturnedR0(0)),
-    };
-    let handle = ctx.kernel.reserve_queue_handle();
-    let (_, _, read_access) = read_msg_queue_options(ctx, options)?;
-    let queue = pocket_kernel::MsgQueue {
-        name: None,
-        max_messages: source.0,
-        max_message_size: source.1,
-        read_access,
-        messages: source.2,
-    };
-    ctx.kernel.msg_queues.insert(handle, queue);
-    log::debug!(
-        "OpenMsgQueue(process=0x{process_id:08x}, source=0x{source_handle:08x}) -> 0x{handle:08x}"
-    );
-    Ok(DispatchOutcome::ReturnedR0(handle))
 }

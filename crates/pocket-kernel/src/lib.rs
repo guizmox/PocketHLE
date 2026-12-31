@@ -113,6 +113,8 @@ mod key_repeat;
 pub mod local_document;
 pub mod local_stream;
 pub mod memory_division;
+pub mod message_queue;
+pub use message_queue::MsgQueue;
 mod mips_native_thunks;
 pub mod msgbox;
 pub mod msxml;
@@ -2492,6 +2494,7 @@ impl KernelState {
         self.semaphores = context.semaphores;
         self.mutexes = context.mutexes;
         self.sync_transferred_handles();
+        self.object_handles.relink_queues(&mut self.msg_queues);
         if let Some(console) = context.console {
             self.attach_console_context(console)?;
         }
@@ -2625,6 +2628,10 @@ impl KernelState {
     /// Record process termination without changing the suspended parent process.
     pub fn record_process_exit(&mut self, code: u32) {
         self.process_exit_code = Some(code);
+        // A terminated process can outlive its handles in the session.
+        for handle in self.msg_queues.keys().copied().collect::<Vec<_>>() {
+            self.close_message_queue(handle);
+        }
         self.com
             .retire_threads(&mut self.heap, &mut self.dynamic_exports, |_| true);
         for &p in self.com.streams.objects.keys() {
@@ -7537,15 +7544,6 @@ mod tests {
             .read_mem(PROCESS_EXIT_TRAMPOLINE_VA, 4)
             .expect("kernel trap page must be mapped");
     }
-}
-
-#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MsgQueue {
-    pub name: Option<String>,
-    pub max_messages: u32,
-    pub max_message_size: u32,
-    pub read_access: bool,
-    pub messages: VecDeque<Vec<u8>>,
 }
 
 /// State for a Windows CE semaphore.

@@ -232,6 +232,8 @@ impl KernelSnapshot {
               battery_alerts, menus,
             menu_items, window_menus, next_menu_handle, sub_menus,
         );
+        self.msg_queue_links.apply(&mut state.msg_queues);
+        state.object_handles.relink_queues(&mut state.msg_queues);
         finish_mappings(self.mappings, self.view_protections)
     }
 }

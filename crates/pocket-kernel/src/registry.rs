@@ -1593,30 +1593,24 @@ impl QueueNotifications {
             if value == subscription.previous {
                 continue;
             }
-            let Some(queue) = queues.values_mut().find(|queue| {
-                queue.read_access
-                    && queue
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| name == subscription.queue)
-            }) else {
+            let Some(queue) = queues
+                .values()
+                .find(|queue| queue.read_access() && queue.name() == Some(&*subscription.queue))
+            else {
                 continue;
             };
             let bytes = value
                 .as_ref()
                 .map_or_else(Vec::new, RegistryValue::to_bytes);
-            if queue.messages.len() >= queue.max_messages as usize
-                || 12 + bytes.len() > queue.max_message_size as usize
-            {
-                continue;
-            }
             let mut message = Vec::with_capacity(12 + bytes.len());
             message.extend_from_slice(&handle.to_le_bytes());
             message.extend_from_slice(&subscription.user_data.to_le_bytes());
             message.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
             message.extend_from_slice(&bytes);
-            queue.messages.push_back(message);
-            subscription.previous = value;
+            // Retry an undelivered change while the queue is full.
+            if queue.push(message, false).is_ok() {
+                subscription.previous = value;
+            }
         }
     }
 }

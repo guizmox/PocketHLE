@@ -271,7 +271,7 @@ fn waitable_is_signalled_for(kernel: &KernelState, handle: u32, thread: usize) -
         None => kernel
             .msg_queues
             .get(&handle)
-            .map(|q| !q.messages.is_empty())
+            .map(pocket_kernel::MsgQueue::signalled)
             .or_else(|| {
                 kernel
                     .critical_sections

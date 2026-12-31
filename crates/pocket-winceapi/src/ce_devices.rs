@@ -257,13 +257,15 @@ mod native_tests {
         let mut process = Process::map_into(image, &mut cpu, &crate::resolve_ordinal, &d).unwrap();
         process.state.msg_queues.insert(
             1,
-            pocket_kernel::MsgQueue {
-                name: None,
-                max_messages: 4,
-                max_message_size: 36,
-                read_access: true,
-                messages: Default::default(),
-            },
+            pocket_kernel::MsgQueue::new(
+                None,
+                pocket_kernel::message_queue::QueueOptions {
+                    flags: 0,
+                    max_messages: 4,
+                    max_message_size: 36,
+                    read_access: true,
+                },
+            ),
         );
         process
             .state
@@ -314,8 +316,11 @@ mod native_tests {
             0
         );
         assert!(process.state.ce_runtime.power_calls.is_empty());
-        let resume = &process.state.msg_queues[&1].messages;
+        let resume = &process.state.msg_queues[&1];
         assert_eq!(resume.len(), 1);
-        assert_eq!(&resume[0][..12], &[2, 0, 0, 0, 0, 0, 32, 0, 16, 0, 0, 0]);
+        assert_eq!(
+            &resume.pop().unwrap().0[..12],
+            &[2, 0, 0, 0, 0, 0, 32, 0, 16, 0, 0, 0]
+        );
     }
 }

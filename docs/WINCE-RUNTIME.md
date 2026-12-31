@@ -560,6 +560,35 @@ ActivateDeviceEx validation do not mount a native filesystem or activate
 arbitrary drivers. Provider-dependent APIs return explicit unavailable
 results where their backing service is missing.
 
+### CE point-to-point message queues
+
+Each handle identifies a reader or a writer in its owning process. A named
+`CreateMsgQueue` joins a live queue on the same emulated device and reports
+`ERROR_ALREADY_EXISTS`. The first creator sets the limits. `OpenMsgQueue`
+uses a process and a live source handle to select the queue, then takes the
+access direction from the supplied options. Closing an endpoint or exiting
+its process invalidates that handle even while peers retain the queue.
+
+Alerts precede regular messages, with FIFO order within each group. A short
+buffer or a failed guest copy leaves the message pending. After the last
+writer exits, readers can drain pending messages before receiving
+`ERROR_PIPE_NOT_CONNECTED`. A reader that has never seen a writer can wait
+for service notifications. `MSGQUEUE_ALLOW_BROKEN` allows absent peers.
+A full guest queue uses the caller's timeout. A zero timeout polls, finite
+waits retain a single deadline across retries, and `INFINITE` has no deadline.
+
+PocketHLE expects a 20-byte `MSGQUEUEOPTIONS` and a 28-byte `MSGQUEUEINFO`
+with initialized size fields. Invalid layouts, inaccessible argument ranges
+and a zero creation message size return `ERROR_INVALID_PARAMETER` under the
+emulator's validation policy. Lazy image allocation failures propagate to the
+kernel. The precise error mapping for malformed structures has not been
+verified on a CE device.
+
+Zero maximum message count means no guest count limit. Host safeguards cap
+each queue at 65,536 entries and 64 MiB of payload, including queues with a
+guest count limit. Empty messages consume an entry. Exceeding a host limit
+returns `ERROR_OUTOFMEMORY`. These bounds do not model CE physical memory.
+
 ### PocketPC device identity
 
 `DEVICE_ID` stores independent Preset and Platform byte arrays. The per-launch
