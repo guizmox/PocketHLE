@@ -1139,7 +1139,6 @@ fn locale_and_shell(d: &mut WinCeDispatcher) {
     // The HLE runtime does not dispatch guest C++ exception unwinding.
     d.register_constant(dll, "uncaught_exception", 0, zero_returning);
     d.register_constant(dll, "CacheSync", 1, one_returning);
-    d.register_constant(dll, "ord:1825", 0, zero_returning);
     d.register_handler(
         dll,
         "?set_new_handler@@YAP6AXXZP6AXXZ@Z",

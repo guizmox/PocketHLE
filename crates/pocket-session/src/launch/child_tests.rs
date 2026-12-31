@@ -185,7 +185,8 @@ fn scheduled_worker_is_tracked_before_release_and_joined() {
     let foreground = Arc::new(AtomicU32::new(parent));
     dispatch(&mut host, &mut state, req, parent, foreground.clone());
     assert_eq!(host.jobs.len(), 1);
-    assert_eq!(host.resets, 1);
+    // The parent keeps its input until the child shows a window.
+    assert_eq!(host.resets, 0);
     assert!(table.start_allowed());
     assert!(!pocket_core::child_jobs::finish(
         &mut host.jobs,
@@ -250,4 +251,32 @@ fn concurrent_requests_and_inline_fallback_are_dispatched_once() {
         assert!(launched && !deferred);
         assert!(state.take_process_launch().is_none());
     }
+}
+
+#[test]
+fn a_child_takes_the_foreground_when_it_shows_a_window() {
+    let foreground = AtomicU32::new(1);
+    let mut child = pocket_core::kernel::test_support::fresh_kernel();
+    let parent = pocket_core::kernel::test_support::fresh_kernel();
+    let mut parent_claim = DisplayClaim::default();
+    let mut claim = DisplayClaim::for_child();
+    // A helper process without a window never takes it.
+    assert!(!parent_claim.update(&parent, 1, &foreground));
+    assert!(!claim.update(&child, 2, &foreground));
+    assert_eq!(foreground.load(Ordering::Acquire), 1);
+
+    child.window_rects.insert(5, (0, 0, 10, 10));
+    child.window_visibility.insert(5, false);
+    assert!(!claim.update(&child, 2, &foreground));
+    assert_eq!(foreground.load(Ordering::Acquire), 1);
+    child.window_visibility.insert(5, true);
+    assert!(!claim.update(&child, 2, &foreground));
+    assert_eq!(foreground.load(Ordering::Acquire), 2);
+    assert!(parent_claim.update(&parent, 1, &foreground));
+    assert!(!parent_claim.update(&parent, 1, &foreground));
+
+    // The claim is made once. Later changes belong to the session.
+    foreground.store(1, Ordering::Release);
+    assert!(claim.update(&child, 2, &foreground));
+    assert_eq!(foreground.load(Ordering::Acquire), 1);
 }

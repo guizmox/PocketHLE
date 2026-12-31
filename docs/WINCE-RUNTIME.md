@@ -469,7 +469,6 @@ on output memory or state after an apparent success.
 | `ImmSetCompositionWindow` | `1` | Simulated success. Check composition positioning. |
 | `uncaught_exception` | `0` | Assumes no active unwind. Check native exception paths. |
 | `CacheSync` | `1` | Compatibility hint. Test code modification and translation invalidation. |
-| `ord:1825` | `0` | Unclassified ordinal. Identify the target CE image and importing binary. |
 
 The SIP handlers validate the keyboard identifier and return status 1.
 SetROP2 and SetStretchBltMode track valid selections per DC and return the

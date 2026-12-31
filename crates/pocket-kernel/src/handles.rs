@@ -71,6 +71,7 @@ struct BroadcastInbox {
 #[derive(Default)]
 struct Domain {
     broadcasts: HashMap<u32, BroadcastInbox>,
+    queues: crate::message_queue::Directory,
     api_gate: Arc<Mutex<()>>,
     clipboard: crate::clipboard::SharedClipboard,
     cedb_notifications: HashMap<u32, crate::cedb::notifications::ProcessNotifications>,
@@ -80,6 +81,7 @@ struct Domain {
     process_kills: HashMap<u32, u32>,
     device_shutdown: bool,
     held_start: HashSet<u32>,
+    first_slices: crate::first_slice::Table,
     entries: HashMap<(u32, u32), Option<HandleObject>>,
     names: HashMap<String, HandleObject>,
     next: u32,
@@ -193,6 +195,18 @@ impl HandleTable {
     }
     pub fn process_id(&self) -> u32 {
         self.pid
+    }
+
+    pub(crate) fn with_queues<T>(
+        &self,
+        apply: impl FnOnce(&mut crate::message_queue::Directory, u32) -> T,
+    ) -> T {
+        let mut domain = self.domain.lock().unwrap_or_else(|e| e.into_inner());
+        apply(&mut domain.queues, self.pid)
+    }
+
+    pub(crate) fn relink_queues(&self, queues: &mut HashMap<u32, crate::MsgQueue>) {
+        self.with_queues(|directory, pid| directory.relink(pid, queues));
     }
 
     pub(crate) fn set_broadcast_window(&self, hwnd: u32, eligible: bool) {
@@ -592,6 +606,12 @@ impl HandleTable {
     pub fn allow_start(&self) {
         self.domain.lock().unwrap().held_start.remove(&self.pid);
     }
+    pub(crate) fn with_first_slices<T>(
+        &self,
+        f: impl FnOnce(&mut crate::first_slice::Table) -> T,
+    ) -> T {
+        f(&mut self.domain.lock().unwrap().first_slices)
+    }
     pub fn start_allowed(&self) -> bool {
         !self.domain.lock().unwrap().held_start.contains(&self.pid)
     }
@@ -898,6 +918,7 @@ impl HandleTable {
         d.process_versions.remove(&self.pid);
         d.toolhelp_snapshots.retain(|&(pid, _), _| pid != self.pid);
         d.held_start.remove(&self.pid);
+        d.first_slices.remove(&self.pid);
         d.process_kills.remove(&self.pid);
         d.updates.retain(|(pid, _), _| *pid != self.pid);
     }

@@ -1,0 +1,459 @@
+//! Windows CE point-to-point message queues.
+//!
+//! A handle is one end of a queue, for reading or for writing. Processes meet
+//! through the queue name or through `OpenMsgQueue`. The queue stays here and
+//! counts its ends. Handles stay in each process's `KernelState`.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+/// `MSGQUEUE_ALLOW_BROKEN`: keep working while the other side is absent.
+pub const ALLOW_BROKEN: u32 = 2;
+/// Host bound for queues created without a message limit.
+const MAX_QUEUED_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+pub struct QueueOptions {
+    pub flags: u32,
+    /// Zero means no limit.
+    pub max_messages: u32,
+    pub max_message_size: u32,
+    pub read_access: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushError {
+    TooLarge,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueInfo {
+    pub flags: u32,
+    pub max_messages: u32,
+    pub max_message_size: u32,
+    pub messages: u32,
+    pub peak_messages: u32,
+    pub readers: u16,
+    pub writers: u16,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    messages: VecDeque<Vec<u8>>,
+    /// Alert messages form a prefix of `messages`.
+    alerts: usize,
+    peak: u32,
+    readers: u16,
+    writers: u16,
+    writer_seen: bool,
+}
+
+#[derive(Debug)]
+struct Queue {
+    /// Process and handle that created the queue. Links its ends on restore.
+    identity: (u32, u32),
+    name: Option<String>,
+    flags: u32,
+    max_messages: u32,
+    max_message_size: u32,
+    state: Mutex<State>,
+}
+
+impl Queue {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// One open end. Dropping it disconnects that side, including on process exit.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(into = "SavedEnd", from = "SavedEnd")]
+pub struct MsgQueue {
+    queue: Arc<Queue>,
+    read_access: bool,
+}
+
+/// Checkpoint copy. It must not follow later changes to the live queue.
+impl Clone for MsgQueue {
+    fn clone(&self) -> Self {
+        let mut copy = Self::from(SavedEnd::from(self));
+        copy.apply(&self.link());
+        copy
+    }
+}
+
+impl Drop for MsgQueue {
+    fn drop(&mut self) {
+        let mut state = self.queue.lock();
+        let side = if self.read_access {
+            &mut state.readers
+        } else {
+            &mut state.writers
+        };
+        *side = side.saturating_sub(1);
+    }
+}
+
+impl MsgQueue {
+    pub fn new(name: Option<String>, options: QueueOptions) -> Self {
+        Self::create((0, 0), name, options)
+    }
+
+    fn create(identity: (u32, u32), name: Option<String>, options: QueueOptions) -> Self {
+        Self::connect(
+            Arc::new(Queue {
+                identity,
+                name,
+                flags: options.flags,
+                max_messages: options.max_messages,
+                max_message_size: options.max_message_size.max(1),
+                state: Mutex::default(),
+            }),
+            options.read_access,
+        )
+    }
+
+    fn connect(queue: Arc<Queue>, read_access: bool) -> Self {
+        let mut state = queue.lock();
+        if read_access {
+            state.readers = state.readers.saturating_add(1);
+        } else {
+            state.writers = state.writers.saturating_add(1);
+            state.writer_seen = true;
+        }
+        drop(state);
+        Self { queue, read_access }
+    }
+
+    pub fn read_access(&self) -> bool {
+        self.read_access
+    }
+    pub fn name(&self) -> Option<&str> {
+        self.queue.name.as_deref()
+    }
+    pub fn len(&self) -> usize {
+        self.queue.lock().messages.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    /// Size of the next message.
+    pub fn next_size(&self) -> Option<usize> {
+        self.queue.lock().messages.front().map(Vec::len)
+    }
+    /// Take the next message and whether it was sent as an alert.
+    pub fn pop(&self) -> Option<(Vec<u8>, bool)> {
+        let mut state = self.queue.lock();
+        let message = state.messages.pop_front()?;
+        let alert = state.alerts != 0;
+        state.alerts = state.alerts.saturating_sub(1);
+        Some((message, alert))
+    }
+    /// Alerts are read before ordinary messages.
+    pub fn push(&self, message: Vec<u8>, alert: bool) -> Result<(), PushError> {
+        if message.len() > self.queue.max_message_size as usize {
+            return Err(PushError::TooLarge);
+        }
+        let mut state = self.queue.lock();
+        if self.full(&state, message.len()) {
+            return Err(PushError::Full);
+        }
+        if alert {
+            let position = state.alerts;
+            state.messages.insert(position, message);
+            state.alerts += 1;
+        } else {
+            state.messages.push_back(message);
+        }
+        state.peak = state.peak.max(state.messages.len() as u32);
+        Ok(())
+    }
+
+    fn full(&self, state: &State, extra: usize) -> bool {
+        if self.queue.max_messages != 0 {
+            return state.messages.len() >= self.queue.max_messages as usize;
+        }
+        state.messages.iter().map(Vec::len).sum::<usize>() + extra > MAX_QUEUED_BYTES
+    }
+
+    /// The other side is absent and the queue does not tolerate that.
+    ///
+    /// A reader only reports a writer that left. Notification services write
+    /// without a handle, so a reader that never saw a writer keeps waiting.
+    pub fn disconnected(&self) -> bool {
+        let state = self.queue.lock();
+        self.queue.flags & ALLOW_BROKEN == 0
+            && if self.read_access {
+                state.writer_seen && state.writers == 0
+            } else {
+                state.readers == 0
+            }
+    }
+
+    /// Whether a wait on this handle is satisfied.
+    pub fn signalled(&self) -> bool {
+        if self.disconnected() {
+            return true;
+        }
+        let state = self.queue.lock();
+        if self.read_access {
+            !state.messages.is_empty()
+        } else {
+            !self.full(&state, 0)
+        }
+    }
+
+    pub fn info(&self) -> QueueInfo {
+        let state = self.queue.lock();
+        QueueInfo {
+            flags: self.queue.flags,
+            max_messages: self.queue.max_messages,
+            max_message_size: self.queue.max_message_size,
+            messages: state.messages.len() as u32,
+            peak_messages: state.peak,
+            readers: state.readers,
+            writers: state.writers,
+        }
+    }
+
+    fn link(&self) -> SavedLink {
+        let state = self.queue.lock();
+        SavedLink {
+            identity: self.queue.identity,
+            flags: self.queue.flags,
+            alerts: state.alerts as u32,
+            peak: state.peak,
+            writer_seen: state.writer_seen,
+        }
+    }
+
+    fn apply(&mut self, link: &SavedLink) {
+        // Only called on an end that has not been shared yet.
+        let Some(queue) = Arc::get_mut(&mut self.queue) else {
+            return;
+        };
+        queue.identity = link.identity;
+        queue.flags = link.flags;
+        let state = queue.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        state.alerts = (link.alerts as usize).min(state.messages.len());
+        state.peak = link.peak.max(state.messages.len() as u32);
+        state.writer_seen |= link.writer_seen;
+    }
+}
+
+/// Payload of the original snapshot record. Keep its field order.
+#[derive(Serialize, Deserialize)]
+struct SavedEnd {
+    name: Option<String>,
+    max_messages: u32,
+    max_message_size: u32,
+    read_access: bool,
+    messages: VecDeque<Vec<u8>>,
+}
+impl From<&MsgQueue> for SavedEnd {
+    fn from(end: &MsgQueue) -> Self {
+        Self {
+            name: end.queue.name.clone(),
+            max_messages: end.queue.max_messages,
+            max_message_size: end.queue.max_message_size,
+            read_access: end.read_access,
+            messages: end.queue.lock().messages.clone(),
+        }
+    }
+}
+impl From<MsgQueue> for SavedEnd {
+    fn from(end: MsgQueue) -> Self {
+        Self::from(&end)
+    }
+}
+impl From<SavedEnd> for MsgQueue {
+    fn from(saved: SavedEnd) -> Self {
+        let end = Self::new(
+            saved.name,
+            QueueOptions {
+                flags: 0,
+                max_messages: saved.max_messages,
+                max_message_size: saved.max_message_size,
+                read_access: saved.read_access,
+            },
+        );
+        end.queue.lock().messages = saved.messages;
+        end
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+struct SavedLink {
+    identity: (u32, u32),
+    flags: u32,
+    alerts: u32,
+    peak: u32,
+    writer_seen: bool,
+}
+
+/// Optional snapshot record. Older snapshots restore independent queues.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct QueueLinks(BTreeMap<u32, SavedLink>);
+impl QueueLinks {
+    pub fn capture(queues: &HashMap<u32, MsgQueue>) -> Self {
+        Self(queues.iter().map(|(&h, end)| (h, end.link())).collect())
+    }
+    pub fn apply(&self, queues: &mut HashMap<u32, MsgQueue>) {
+        for (handle, link) in &self.0 {
+            if let Some(end) = queues.get_mut(handle) {
+                end.apply(link);
+            }
+        }
+    }
+}
+
+/// Every open end on the device, by process and handle.
+#[derive(Debug, Default)]
+pub(crate) struct Directory(HashMap<(u32, u32), Weak<Queue>>);
+impl Directory {
+    fn live(&self) -> impl Iterator<Item = Arc<Queue>> + '_ {
+        self.0.values().filter_map(Weak::upgrade)
+    }
+    fn register(&mut self, slot: (u32, u32), end: &MsgQueue) {
+        self.0.retain(|_, queue| queue.strong_count() != 0);
+        self.0.insert(slot, Arc::downgrade(&end.queue));
+    }
+    /// Create a queue or join the live one of that name. The options of the
+    /// first caller stay in force.
+    pub(crate) fn create(
+        &mut self,
+        slot: (u32, u32),
+        name: Option<String>,
+        options: QueueOptions,
+    ) -> (MsgQueue, bool) {
+        let existing = name
+            .as_ref()
+            .and_then(|name| self.live().find(|queue| queue.name.as_ref() == Some(name)));
+        let joined = existing.is_some();
+        let end = match existing {
+            Some(queue) => MsgQueue::connect(queue, options.read_access),
+            None => MsgQueue::create(slot, name, options),
+        };
+        self.register(slot, &end);
+        (end, joined)
+    }
+    /// Open another end of the queue behind a handle of any process.
+    pub(crate) fn open(
+        &mut self,
+        slot: (u32, u32),
+        source: (u32, u32),
+        read_access: bool,
+    ) -> Option<MsgQueue> {
+        let queue = self.0.get(&source)?.upgrade()?;
+        let end = MsgQueue::connect(queue, read_access);
+        self.register(slot, &end);
+        Some(end)
+    }
+    pub(crate) fn close(&mut self, slot: (u32, u32)) {
+        self.0.remove(&slot);
+    }
+    /// Reconnect restored ends that belonged to one queue. All processes were
+    /// saved at one checkpoint, so their copies hold the same messages.
+    pub(crate) fn relink(&mut self, pid: u32, queues: &mut HashMap<u32, MsgQueue>) {
+        for (&handle, end) in queues.iter_mut() {
+            let identity = end.queue.identity;
+            let live = (identity != (0, 0))
+                .then(|| self.live().find(|queue| queue.identity == identity))
+                .flatten()
+                .filter(|queue| !Arc::ptr_eq(queue, &end.queue));
+            if let Some(queue) = live {
+                *end = MsgQueue::connect(queue, end.read_access);
+            }
+            self.register((pid, handle), end);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const READ: QueueOptions = QueueOptions {
+        flags: 0,
+        max_messages: 2,
+        max_message_size: 4,
+        read_access: true,
+    };
+    const WRITE: QueueOptions = QueueOptions {
+        read_access: false,
+        ..READ
+    };
+
+    #[test]
+    fn named_ends_share_messages_across_processes_and_report_a_lost_peer() {
+        let mut device = Directory::default();
+        let (reader, joined) = device.create((1, 10), Some("q".into()), READ);
+        assert!(!joined && !reader.disconnected() && !reader.signalled());
+        let (writer, joined) = device.create((2, 10), Some("q".into()), WRITE);
+        assert!(joined && writer.signalled());
+        writer.push(vec![1], false).unwrap();
+        writer.push(vec![2], true).unwrap();
+        assert_eq!(writer.push(vec![3], false), Err(PushError::Full));
+        assert_eq!(writer.push(vec![0; 5], false), Err(PushError::TooLarge));
+        assert!(!writer.signalled() && reader.signalled());
+        assert_eq!(reader.pop(), Some((vec![2], true)));
+        drop(writer);
+        assert!(reader.disconnected() && reader.signalled());
+        assert_eq!(reader.pop(), Some((vec![1], false)));
+        let info = reader.info();
+        assert_eq!((info.readers, info.writers), (1, 0));
+        assert_eq!((info.messages, info.peak_messages), (0, 2));
+
+        let writer = device.open((3, 1), (1, 10), false).unwrap();
+        assert!(!reader.disconnected());
+        drop(reader);
+        assert!(writer.disconnected());
+        drop(writer);
+        assert!(!device.create((4, 1), Some("q".into()), READ).1);
+    }
+
+    #[test]
+    fn a_broken_queue_and_an_unlimited_queue_keep_accepting() {
+        let mut device = Directory::default();
+        let options = QueueOptions {
+            flags: ALLOW_BROKEN,
+            max_messages: 0,
+            ..WRITE
+        };
+        let (writer, _) = device.create((1, 1), None, options);
+        for byte in 0..100 {
+            writer.push(vec![byte], false).unwrap();
+        }
+        assert!(!writer.disconnected() && writer.signalled());
+    }
+
+    #[test]
+    fn a_checkpoint_is_detached_and_its_ends_meet_again() {
+        let mut device = Directory::default();
+        let (reader, _) = device.create((1, 1), None, READ);
+        let writer = device.open((2, 1), (1, 1), false).unwrap();
+        writer.push(vec![7], true).unwrap();
+        let mut saved: Vec<_> = [&reader, &writer]
+            .map(|end| {
+                let queues = HashMap::from([(1, end.clone())]);
+                let links = QueueLinks::capture(&queues);
+                (queues, links)
+            })
+            .into();
+        writer.push(vec![8], false).unwrap();
+
+        let mut restored = Directory::default();
+        for (index, (queues, links)) in saved.iter_mut().enumerate() {
+            let bytes = serde_json::to_vec(queues).unwrap();
+            *queues = serde_json::from_slice(&bytes).unwrap();
+            links.apply(queues);
+            restored.relink(index as u32 + 1, queues);
+        }
+        let (reader, writer) = (&saved[0].0[&1], &saved[1].0[&1]);
+        assert_eq!((reader.info().readers, reader.info().writers), (1, 1));
+        writer.push(vec![9], false).unwrap();
+        assert_eq!(reader.pop(), Some((vec![7], true)));
+        assert_eq!(reader.pop(), Some((vec![9], false)));
+    }
+}

@@ -44,6 +44,7 @@ mod ce_notify;
 mod ce_phonebook;
 mod ce_services;
 mod ce_shortcut;
+mod cpp_runtime;
 pub use coredll::resolve_ce_shortcut;
 mod ce_sip;
 pub mod commctrl;
@@ -396,6 +397,7 @@ impl WinCeDispatcher {
         ce_debug::register(&mut d);
         ce_devices::register(&mut d);
         ce_exceptions::register(&mut d);
+        cpp_runtime::register(&mut d);
         ce_indirect::register(&mut d);
         ce_sip::register(&mut d);
         ws2::register(&mut d);
@@ -732,6 +734,7 @@ impl Dispatcher for WinCeDispatcher {
         let next = coredll::attach_static_imports(cpu, kernel, false)?;
         if next.is_none() {
             mfc::bind_data_imports(cpu, kernel)?;
+            cpp_runtime::bind_data_imports(cpu, kernel)?;
         }
         Ok(next)
     }
@@ -744,6 +747,7 @@ impl Dispatcher for WinCeDispatcher {
         let next = coredll::attach_static_imports(cpu, kernel, true)?;
         if next.is_none() {
             mfc::bind_data_imports(cpu, kernel)?;
+            cpp_runtime::bind_data_imports(cpu, kernel)?;
         }
         Ok(next)
     }

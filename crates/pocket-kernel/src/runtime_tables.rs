@@ -124,8 +124,30 @@ impl super::KernelState {
     pub fn unsubscribe_device(&mut self, handle: u32) -> bool {
         self.device_subscriptions.queues.remove(&handle).is_some()
     }
-    /// OpenMsgQueue reserves before reading options, CreateMsgQueue after.
-    pub fn reserve_queue_handle(&mut self) -> u32 {
+    /// Create a message queue, or join the live one of that name. The flag
+    /// reports that it already existed.
+    pub fn create_message_queue(
+        &mut self,
+        name: Option<String>,
+        options: crate::message_queue::QueueOptions,
+    ) -> (u32, bool) {
+        let handle = self.reserve_queue_handle();
+        let (end, existed) = self
+            .object_handles
+            .with_queues(|queues, pid| queues.create((pid, handle), name, options));
+        self.msg_queues.insert(handle, end);
+        (handle, existed)
+    }
+    /// Open an end of the queue behind `source`, a handle of process `pid`.
+    pub fn open_message_queue(&mut self, pid: u32, source: u32, read_access: bool) -> Option<u32> {
+        let handle = self.reserve_queue_handle();
+        let end = self
+            .object_handles
+            .with_queues(|queues, own| queues.open((own, handle), (pid, source), read_access))?;
+        self.msg_queues.insert(handle, end);
+        Some(handle)
+    }
+    fn reserve_queue_handle(&mut self) -> u32 {
         let handle = self.next_msg_queue_handle;
         self.next_msg_queue_handle = handle.wrapping_add(1);
         handle
@@ -134,6 +156,8 @@ impl super::KernelState {
         if self.msg_queues.remove(&handle).is_none() {
             return false;
         }
+        self.object_handles
+            .with_queues(|queues, pid| queues.close((pid, handle)));
         self.power_notifications.close_queue(handle);
         self.device_subscriptions.queues.retain(|_, q| *q != handle);
         true
@@ -178,15 +202,13 @@ mod tests {
     fn closing_a_queue_drops_only_its_subscriptions() {
         let mut state = crate::test_support::fresh_kernel();
         let mut register = || {
-            let h = state.reserve_queue_handle();
-            state.msg_queues.insert(
-                h,
-                crate::MsgQueue {
-                    name: None,
+            let (h, _) = state.create_message_queue(
+                None,
+                crate::message_queue::QueueOptions {
+                    flags: 0,
                     max_messages: 1,
                     max_message_size: 4,
                     read_access: true,
-                    messages: VecDeque::new(),
                 },
             );
             (h, state.subscribe_device(h).unwrap())

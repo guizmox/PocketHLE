@@ -446,14 +446,8 @@ impl Notifications {
         });
     }
 }
-fn enqueue(queue: &mut crate::MsgQueue, bytes: Vec<u8>) -> bool {
-    if bytes.len() > queue.max_message_size as usize
-        || queue.messages.len() >= queue.max_messages as usize
-    {
-        return false;
-    }
-    queue.messages.push_back(bytes);
-    true
+fn enqueue(queue: &crate::MsgQueue, bytes: Vec<u8>) -> bool {
+    queue.push(bytes, false).is_ok()
 }
 fn broadcast(message: u32, status: Status) -> Vec<u8> {
     // POWER_BROADCAST payload starts at byte 12; POWER_INFO is 24 bytes
@@ -474,17 +468,19 @@ fn broadcast(message: u32, status: Status) -> Vec<u8> {
 #[cfg(test)]
 mod notification_tests {
     use super::*;
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::HashMap;
     fn queues(capacity: u32) -> HashMap<u32, crate::MsgQueue> {
         HashMap::from([(
             1,
-            crate::MsgQueue {
-                name: None,
-                max_messages: capacity,
-                max_message_size: 36,
-                read_access: true,
-                messages: VecDeque::new(),
-            },
+            crate::MsgQueue::new(
+                None,
+                crate::message_queue::QueueOptions {
+                    flags: 0,
+                    max_messages: capacity,
+                    max_message_size: 36,
+                    read_access: true,
+                },
+            ),
         )])
     }
     fn sample(percent: u8, ac: u8) -> Status {
@@ -501,15 +497,15 @@ mod notification_tests {
         let mut q = queues(4);
         n.register(1, 8, sample(50, 0)).unwrap();
         n.deliver(&mut q, sample(50, 0));
-        assert!(q[&1].messages.is_empty());
+        assert!(q[&1].is_empty());
         n.deliver(&mut q, sample(3, 1));
-        let b = q.get_mut(&1).unwrap().messages.pop_front().unwrap();
+        let b = q[&1].pop().unwrap().0;
         assert_eq!(b.len(), 36);
         assert_eq!(&b[..4], &8u32.to_le_bytes());
         assert_eq!(&b[8..12], &24u32.to_le_bytes());
         assert_eq!(&b[28..33], &[1, 4, 3, 128, 255]);
         n.deliver(&mut q, sample(3, 1));
-        assert!(q[&1].messages.is_empty());
+        assert!(q[&1].is_empty());
     }
     #[test]
     fn full_queue_retries_both_events_and_stop_releases() {
@@ -517,20 +513,14 @@ mod notification_tests {
         let mut q = queues(1);
         let h = n.register(1, u32::MAX, sample(80, 0)).unwrap();
         n.deliver(&mut q, sample(4, 1));
-        assert_eq!(q[&1].messages.len(), 1);
-        assert_eq!(
-            &q.get_mut(&1).unwrap().messages.pop_front().unwrap()[..4],
-            &4u32.to_le_bytes()
-        );
+        assert_eq!(q[&1].len(), 1);
+        assert_eq!(&q[&1].pop().unwrap().0[..4], &4u32.to_le_bytes());
         n.deliver(&mut q, sample(4, 1));
-        assert_eq!(
-            &q.get_mut(&1).unwrap().messages.pop_front().unwrap()[..4],
-            &8u32.to_le_bytes()
-        );
+        assert_eq!(&q[&1].pop().unwrap().0[..4], &8u32.to_le_bytes());
         assert!(n.stop(h));
         assert!(!n.stop(h));
         n.deliver(&mut q, sample(2, 0));
-        assert!(q[&1].messages.is_empty());
+        assert!(q[&1].is_empty());
     }
     #[test]
     fn closed_queue_and_process_state_release_subscriptions() {
@@ -549,9 +539,9 @@ mod notification_tests {
         let mut q = queues(3);
         n.register(1, 4, sample(80, 0)).unwrap();
         n.deliver(&mut q, sample(3, 0));
-        assert!(q[&1].messages.is_empty());
+        assert!(q[&1].is_empty());
         n.deliver(&mut q, sample(3, 1));
-        assert_eq!(q[&1].messages.len(), 1);
+        assert_eq!(q[&1].len(), 1);
     }
 }
 

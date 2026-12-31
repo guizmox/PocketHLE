@@ -715,13 +715,14 @@ fn cmd_run(
         emu.set_pocket_pc_input(true);
         emu.set_pocketpc_processor(None)?;
     }
-    emu.set_gles_driver(if gizmondo {
+    let gles_driver = if gizmondo {
         pocket_core::GlesDriver::Gizmondo
     } else if adreno200 {
         pocket_core::GlesDriver::Generic
     } else {
         emu.generic_gles_driver()
-    });
+    };
+    emu.set_gles_driver(gles_driver);
     emu.set_gizmondo_audio_compatibility(gizmondo);
     if !emu.set_memory_division(
         gizmondo.then(pocket_core::kernel::memory_division::MemoryDivision::gizmondo_sdk_default),
@@ -747,6 +748,10 @@ fn cmd_run(
         launch.configure(&mut emu, ce)?;
         resolve_message_budget(message_budget)
     } else {
+        if !gizmondo {
+            // \Temp and the other system folders exist on every device.
+            emu.configure_pocketpc_storage(&pocket_library::default_library_root())?;
+        }
         run_support::mount_game(&mut emu, &_launcher, path, rom_dir, rom_prefix);
         let effective_module_path = module_path.or(_launcher.guest_exe_path.as_deref());
         let message_budget = resolve_message_budget(message_budget);
@@ -807,17 +812,38 @@ fn cmd_run(
         );
     }
 
+    // The Gizmondo shell hands over the whole device; see pocket-session.
+    if !gizmondo {
+        if let Some(process) = emu.process_mut() {
+            process.state.launches.enable();
+        }
+    }
+    let children = children::Setup {
+        backend,
+        #[cfg(feature = "unicorn")]
+        experimental_vfp,
+        programmable_gles: adreno200,
+        gles_driver,
+        halt_on_unimplemented,
+        max_slices,
+        instructions_per_slice,
+        message_budget,
+        screen: (fb_w, fb_h),
+        trace: trace_json.map(std::path::Path::to_path_buf),
+        audio: dump_audio_to.map(std::path::Path::to_path_buf),
+    };
     run_support::run_native(
         emu,
+        children,
         scheduled,
         display,
-        (fb_w, fb_h),
         max_frames,
         dump_frames_to,
         dump_frame_stride,
     )
 }
 
+mod children;
 mod run_support;
 
 /// Default for `--hold-frames`: how many rendered frames a scheduled
@@ -1041,7 +1067,7 @@ mod scheduled_input_tests {
 // ----- frame hooks -----
 
 struct MultiHook {
-    hooks: Vec<Box<dyn pocket_core::kernel::FrameHook>>,
+    hooks: Vec<Box<dyn pocket_core::kernel::FrameHook + Send>>,
 }
 
 impl pocket_core::kernel::FrameHook for MultiHook {

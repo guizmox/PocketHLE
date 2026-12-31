@@ -994,6 +994,22 @@ No execution gate may be held while waiting or rendezvousing. Command lines use
 the same WinMain/GetCommandLineW initialization as generic child startup.
 Non-Unicorn builds retain the legacy same-thread handoff.
 
+`CreateProcess` gives the new program the processor first, as CE does for
+threads of equal priority. The parent resumes when the child blocks, exits or
+has run for one 100 ms quantum (`pocket-kernel/src/first_slice.rs`). H.A.W.X
+writes to a queue that its sound server opens during startup, so a parent that
+races ahead loses the message and the game stops.
+
+A child takes the display and input when it first shows a window or draws, not
+when it is created (`DisplayClaim` in `pocket-session/src/launch/child.rs`).
+Windowless helpers must leave the game in front. `pockethle run` starts children
+through `frontends/pocket-cli/src/children.rs`; Windows CE images use `session`.
+
+Message queues belong to the device, not to one process
+(`pocket-kernel/src/message_queue.rs`). Every handle is one end, for reading or
+for writing. Without `MSGQUEUE_ALLOW_BROKEN`, an end whose peers are all closed
+fails with `ERROR_PIPE_NOT_CONNECTED`; do not relax this to hide a startup race.
+
 Creation is transactional: resolve/validate the image, construct the child,
 attach shared handles and physical RAM, initialize WinMain/GetCommandLineW,
 acknowledge readiness, write PROCESS_INFORMATION, then release the startup gate.

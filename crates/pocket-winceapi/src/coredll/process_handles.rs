@@ -267,7 +267,7 @@ pub(super) fn close_owned_handle(kernel: &mut KernelState, handle: u32) -> bool 
 }
 
 /// Resolve a process handle to its namespace, rather than copying local keys.
-fn process_namespace(kernel: &KernelState, handle: u32) -> Option<u32> {
+pub(super) fn process_namespace(kernel: &KernelState, handle: u32) -> Option<u32> {
     let local = kernel.object_handles.process_id();
     if kernel.is_ce6_image() && kernel.ce_runtime.ne2000_probe.is_some() && handle == local {
         return Some(local);
@@ -1068,7 +1068,13 @@ pub(super) fn create_process_w(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
             close_owned_handle(ctx.kernel, handle + 1);
             close_owned_handle(ctx.kernel, handle);
         }
-        table.allow_start();
+        const CREATE_SUSPENDED: u32 = 4;
+        if ctx.arg_u32(5)? & CREATE_SUSPENDED != 0 {
+            table.allow_start();
+        } else {
+            table.allow_start_first();
+            ctx.kernel.started_child = Some(table);
+        }
         return Ok(DispatchOutcome::ReturnedR0(1));
     }
     let app = ctx.arg_u32(0)?;

@@ -297,6 +297,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x090a` | 1 | Required | Devices and notifications | `next_device_notification` |
 | `0x090b` | 1 | Required | Devices and notifications | `battery_alerts` |
 | `0x090c` | 1 | Optional | Devices and notifications | `ipv4` |
+| `0x090d` | 1 | Optional | Devices and notifications | `msg_queue_links` |
 
 ## Validation sources
 

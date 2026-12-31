@@ -61,6 +61,7 @@ pub mod device_status;
 pub mod dll_lifecycle;
 pub mod fibers;
 pub mod file_mapping;
+mod first_slice;
 pub mod font;
 pub mod framebuffer;
 mod initial_state;
@@ -113,6 +114,8 @@ mod key_repeat;
 pub mod local_document;
 pub mod local_stream;
 pub mod memory_division;
+pub mod message_queue;
+pub use message_queue::MsgQueue;
 mod mips_native_thunks;
 pub mod msgbox;
 pub mod msxml;
@@ -1748,6 +1751,9 @@ pub struct KernelState {
     pub wait_deadlines: HashMap<(usize, u32, u32), u64>,
     /// Yield the host thread after dropping the shared execution gate.
     pub wait_retry_delay: Option<std::time::Duration>,
+    /// A process that `CreateProcess` just made gets the processor before the
+    /// caller continues. Host scheduling only, never serialized.
+    pub started_child: Option<handles::HandleTable>,
     pub guest_fpscr: HashMap<usize, u32>,
     pub guest_nonvolatile_vfp: HashMap<usize, [u64; 8]>,
     pub timer_period_requests: std::collections::BTreeMap<u32, u32>,
@@ -2492,6 +2498,7 @@ impl KernelState {
         self.semaphores = context.semaphores;
         self.mutexes = context.mutexes;
         self.sync_transferred_handles();
+        self.object_handles.relink_queues(&mut self.msg_queues);
         if let Some(console) = context.console {
             self.attach_console_context(console)?;
         }
@@ -7537,15 +7544,6 @@ mod tests {
             .read_mem(PROCESS_EXIT_TRAMPOLINE_VA, 4)
             .expect("kernel trap page must be mapped");
     }
-}
-
-#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MsgQueue {
-    pub name: Option<String>,
-    pub max_messages: u32,
-    pub max_message_size: u32,
-    pub read_access: bool,
-    pub messages: VecDeque<Vec<u8>>,
 }
 
 /// State for a Windows CE semaphore.

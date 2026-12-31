@@ -1,6 +1,6 @@
 # Compatibility
 
-**219 entries** · 152 PocketPC / Windows Mobile · 67 Gizmondo
+**220 entries** · 153 PocketPC / Windows Mobile · 67 Gizmondo
 
 The lists include games, demos, benchmarks, utilities and GTShell versions.
 For detailed Gizmondo results and known issues, see the
@@ -83,6 +83,7 @@ Other versions may need different settings.
 | GLBenchmark 2.0.3 (Kishonti Informatics) | Portrait | Auto | 0° | Default | Generic ES 2.0 |
 | GoForce 5500 Demos | Portrait | Auto | 0° | Default | NVIDIA GoForce 5500 |
 | GXmark (int13) | Portrait | Auto | 0° | Default | — |
+| H.A.W.X (Gameloft) | Portrait | 480×800 | 0° | Default | — |
 | Harry Putter’s Crazy Golf v1.0 (4Pockets) | Portrait | Auto | 0° | 20 | — |
 | Infectious Ground (LudiGames) | Portrait | Auto | 0° | Default | — |
 | Interstellar Flames (Xen Games) | Portrait | Auto | 0° | Default | — |

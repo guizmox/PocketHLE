@@ -50,6 +50,8 @@ pub fn resume_main_loop(
         legacy_shell,
         tick_written: None,
     };
+    let handles = process.state.object_handles.clone();
+    let mut first_slice = handles.begin_first_slice();
     loop {
         if max_slices != 0 && slice >= max_slices {
             break;
@@ -98,6 +100,15 @@ pub fn resume_main_loop(
                 continue;
             }
             Step::Present(next) => pc = next,
+        }
+        if let Some(child) = process.state.started_child.take() {
+            child.wait_first_slice();
+        }
+        if first_slice
+            && (process.state.wait_retry_delay.is_some() || pc == THREAD_SCHEDULER_IDLE_VA)
+        {
+            first_slice = false;
+            handles.end_first_slice();
         }
         // A parent may need the gate to resume or terminate this process.
         if let Some(delay) = process.state.wait_retry_delay.take() {

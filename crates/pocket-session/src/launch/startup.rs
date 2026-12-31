@@ -37,7 +37,9 @@ impl ProcessStartup {
         &mut self.error
     }
 
-    pub(super) fn ready(&mut self, stop: &AtomicBool) -> bool {
+    /// Report a loaded image and wait until the parent releases it. Returns
+    /// false when the session stops first.
+    pub fn ready(&mut self, stop: &AtomicBool) -> bool {
         if let Some(reply) = self.ack.take() {
             let _ = reply.send(Ok(()));
         }

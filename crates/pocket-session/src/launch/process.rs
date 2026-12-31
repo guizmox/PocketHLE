@@ -37,6 +37,7 @@ pub struct Lifecycle {
     pub startup_exit: ExitPhase,
     pub runtime_error: Option<String>,
     launched_child: bool,
+    display: super::child::DisplayClaim,
 }
 impl Default for Lifecycle {
     fn default() -> Self {
@@ -46,6 +47,7 @@ impl Default for Lifecycle {
             startup_exit: ExitPhase::Normal,
             runtime_error: None,
             launched_child: false,
+            display: super::child::DisplayClaim::default(),
         }
     }
 }
@@ -53,6 +55,7 @@ impl Lifecycle {
     pub fn child(&self) -> Self {
         Self {
             ce_environment: self.ce_environment.clone(),
+            display: super::child::DisplayClaim::for_child(),
             ..Self::default()
         }
     }
@@ -75,6 +78,7 @@ impl Lifecycle {
             failure,
             exit: &mut self.startup_exit,
             launched_child: &mut self.launched_child,
+            display: &mut self.display,
             synchronous_launch,
             has_image,
         }
@@ -112,6 +116,7 @@ pub struct Runtime<'a> {
     pub failure: &'a SessionFailure,
     pub exit: &'a mut ExitPhase,
     pub launched_child: &'a mut bool,
+    pub display: &'a mut super::child::DisplayClaim,
     /// None when the frontend does not install a synchronous checkpoint handler.
     pub synchronous_launch: Option<&'a mut bool>,
     pub has_image: bool,
@@ -120,6 +125,14 @@ pub struct Runtime<'a> {
 /// Poll after handling stop requests. Release the runtime borrow before
 /// handing the complete hook to inline or concurrent child execution.
 pub fn run_pending_child<H: Host>(hook: &mut H, state: &mut KernelState) {
+    let runtime = hook.runtime();
+    if runtime
+        .display
+        .update(state, *runtime.pid, runtime.foreground)
+    {
+        state.reset_foreground_input();
+        hook.reset_child_input();
+    }
     let runtime = hook.runtime();
     let Some(request) =
         super::child::take_pending(state, runtime.launched_child, runtime.synchronous_launch)
@@ -388,6 +401,10 @@ impl NativeLaunch<'_> {
         };
         #[cfg(feature = "snapshots")]
         let restored = !matches!(&entry, EntryPoint::Fresh);
+        #[cfg(feature = "snapshots")]
+        if restored {
+            hook.runtime().display.restored();
+        }
         #[cfg(feature = "snapshots")]
         let _attachment = if primary {
             hook.dock(services).and_then(|dock| {

@@ -281,10 +281,10 @@ mod tests {
             .registry
             .set_value(key, "State", RegistryValue::Dword(7));
         kernel.sync_power_notifications();
-        let message = &kernel.msg_queues[&queue].messages[0];
+        let (message, _) = kernel.msg_queues[&queue].pop().unwrap();
         assert_eq!(
             message,
-            &[notification, 42, 4, 7]
+            [notification, 42, 4, 7]
                 .into_iter()
                 .flat_map(u32::to_le_bytes)
                 .collect::<Vec<_>>()

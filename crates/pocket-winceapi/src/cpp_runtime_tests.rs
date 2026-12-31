@@ -1,0 +1,239 @@
+use super::*;
+use crate::bluetooth::tests::{call, setup};
+use pocket_cpu::stub::StubCpu;
+use pocket_kernel::Dispatcher;
+use pocket_pe::ImportSymbol;
+
+struct Guest {
+    cpu: StubCpu,
+    kernel: KernelState,
+    dispatcher: WinCeDispatcher,
+}
+impl Guest {
+    fn new() -> Self {
+        let (mut cpu, mut kernel, dispatcher) = setup();
+        cpu.map_region(0x5000_0000, 0x1_0000, Prot::READ | Prot::WRITE)
+            .unwrap();
+        let exports = dispatcher
+            .dynamic_names(DLL)
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| (name, 0x7001_0000 + i as u32 * 32))
+            .collect();
+        kernel.dynamic_exports.insert(1, exports);
+        Self {
+            cpu,
+            kernel,
+            dispatcher,
+        }
+    }
+    fn outcome(&mut self, name: &str, args: &[u32]) -> DispatchOutcome {
+        call(
+            &mut self.cpu,
+            &mut self.kernel,
+            &mut self.dispatcher,
+            DLL,
+            name,
+            args,
+        )
+    }
+    fn call(&mut self, name: &str, args: &[u32]) -> u32 {
+        let DispatchOutcome::ReturnedR0(value) = self.outcome(name, args) else {
+            panic!("{name} did not return")
+        };
+        value
+    }
+    fn put(&mut self, address: u32, words: &[u32]) {
+        let bytes: Vec<u8> = words.iter().copied().flat_map(u32::to_le_bytes).collect();
+        self.cpu.write_mem(address, &bytes).unwrap();
+    }
+    fn word(&mut self, address: u32) -> u32 {
+        self.cpu.read_u32_le(address).unwrap()
+    }
+    fn string(&mut self, address: u32) -> String {
+        let bytes = self.cpu.read_mem(address, 32).unwrap();
+        String::from_utf8(bytes.split(|&b| b == 0).next().unwrap().to_vec()).unwrap()
+    }
+    fn type_descriptor(&mut self, address: u32, name: &str) {
+        self.put(address, &[0, 0]);
+        self.cpu.write_mem(address + 8, name.as_bytes()).unwrap();
+        self.cpu
+            .write_mem(address + 8 + name.len() as u32, &[0])
+            .unwrap();
+    }
+}
+
+const LEFT: u32 = 0x1000;
+const RIGHT: u32 = 0x1040;
+const VIRTUAL: u32 = 0x1080;
+const DERIVED: u32 = 0x10c0;
+const OTHER: u32 = 0x1100;
+const RIGHT_COPY: u32 = 0x1140;
+const OBJECT: u32 = 0x2000;
+
+/// `class Derived : Left, Right, virtual Virtual`. Right is at offset 8, the
+/// virtual base table pointer at 12 and Virtual at 20.
+fn classes(guest: &mut Guest) {
+    for (address, name) in [
+        (LEFT, ".?AVLeft@@"),
+        (RIGHT, ".?AVRight@@"),
+        (VIRTUAL, ".?AUVirtual@Space@@"),
+        (DERIVED, ".?AVDerived@@"),
+        (OTHER, ".?AVOther@@"),
+        (RIGHT_COPY, ".?AVRight@@"),
+    ] {
+        guest.type_descriptor(address, name);
+    }
+    guest.put(0x1200, &[DERIVED, 3, 0, u32::MAX, 0, 0]);
+    guest.put(0x1220, &[LEFT, 0, 0, u32::MAX, 0, 0]);
+    guest.put(0x1240, &[RIGHT, 0, 8, u32::MAX, 0, 0]);
+    guest.put(0x1260, &[VIRTUAL, 0, 0, 12, 4, 0]);
+    guest.put(0x1280, &[0x1200, 0x1220, 0x1240, 0x1260]);
+    guest.put(0x12a0, &[0, 3, 4, 0x1280]);
+    // One locator per vtable of the object, each before its vtable.
+    guest.put(0x12c0, &[0, 0, 0, DERIVED, 0x12a0]);
+    guest.put(0x12e0, &[0, 8, 0, DERIVED, 0x12a0]);
+    guest.put(0x1300, &[0, 20, 0, DERIVED, 0x12a0]);
+    guest.put(0x1320, &[0x12c0, 0]);
+    guest.put(0x1330, &[0x12e0, 0]);
+    guest.put(0x1340, &[0x1300, 0]);
+    guest.put(0x1350, &[0, 8]);
+    guest.put(OBJECT, &[0x1324, 0, 0x1334, 0x1350, 0, 0x1344]);
+}
+
+#[test]
+fn dynamic_cast_reaches_bases_siblings_and_virtual_bases() {
+    let mut guest = Guest::new();
+    classes(&mut guest);
+    for from in [OBJECT, OBJECT + 8, OBJECT + 20] {
+        for (target, expected) in [
+            (DERIVED, OBJECT),
+            (LEFT, OBJECT),
+            (RIGHT, OBJECT + 8),
+            // The same class described by another image.
+            (RIGHT_COPY, OBJECT + 8),
+            (VIRTUAL, OBJECT + 20),
+            (OTHER, 0),
+        ] {
+            assert_eq!(
+                guest.call("__RTDynamicCast", &[from, 0, LEFT, target, 0]),
+                expected
+            );
+        }
+        assert_eq!(guest.call("__RTCastToVoid", &[from]), OBJECT);
+        assert_eq!(guest.call("__RTtypeid", &[from]), DERIVED);
+    }
+    assert_eq!(guest.call("__RTDynamicCast", &[0, 0, LEFT, DERIVED, 1]), 0);
+}
+
+#[test]
+fn a_failed_reference_cast_throws_a_catchable_bad_cast() {
+    let mut guest = Guest::new();
+    classes(&mut guest);
+    let outcome = guest.outcome("__RTDynamicCast", &[OBJECT, 0, LEFT, OTHER, 1]);
+    let throw = guest.kernel.dynamic_exports[&1][THROW];
+    assert_eq!(outcome, DispatchOutcome::JumpTo(throw));
+    let object = guest.cpu.read_reg(ArmReg::R0).unwrap();
+    let info = guest.cpu.read_reg(ArmReg::R1).unwrap();
+    let message = guest.call(WHAT, &[object]);
+    assert_eq!(guest.string(message), "Bad dynamic_cast!");
+    let list = guest.word(info + 12);
+    let names: Vec<_> = (0..guest.word(list))
+        .map(|i| {
+            let catchable = guest.word(list + 4 + i * 4);
+            let descriptor = guest.word(catchable + 4);
+            guest.string(descriptor + 8)
+        })
+        .collect();
+    assert_eq!(names, [".?AVbad_cast@std@@", ".?AVexception@std@@"]);
+    guest.outcome("__RTtypeid", &[0]);
+    let info = guest.cpu.read_reg(ArmReg::R1).unwrap();
+    let list = guest.word(info + 12);
+    let first = guest.word(list + 4);
+    let descriptor = guest.word(first + 4);
+    assert_eq!(guest.string(descriptor + 8), ".?AVbad_typeid@std@@");
+}
+
+#[test]
+fn exceptions_own_their_message_through_copies() {
+    let mut guest = Guest::new();
+    guest.cpu.write_mem(0x3000, b"disk full\0").unwrap();
+    let (first, second) = (0x2100, 0x2120);
+    guest.call("??0exception@std@@QAA@PBD@Z", &[first, 0x3000]);
+    let free = guest.kernel.heap.free_bytes();
+    guest.call(EXCEPTION_COPY, &[second, first]);
+    guest.call(EXCEPTION_DTOR, &[first]);
+    let message = guest.call(WHAT, &[second]);
+    assert_eq!(guest.string(message), "disk full");
+    assert_eq!(guest.kernel.heap.free_bytes(), free);
+
+    // Guest code calls both through the vtable: destructor, then what().
+    let vtable = guest.word(second);
+    let exports = &guest.kernel.dynamic_exports[&1];
+    let expected = [exports[DELETE_EXCEPTION], exports[WHAT]];
+    assert_eq!([guest.word(vtable), guest.word(vtable + 4)], expected);
+
+    guest.call("??0exception@std@@QAA@XZ", &[first]);
+    guest.call("??4exception@std@@QAAAAV01@ABV01@@Z", &[second, first]);
+    let message = guest.call(WHAT, &[second]);
+    assert_eq!(guest.string(message), "Unknown exception");
+}
+
+#[test]
+fn type_info_compares_and_names_types() {
+    let mut guest = Guest::new();
+    classes(&mut guest);
+    assert_eq!(
+        guest.call("??8type_info@@QBAHABV0@@Z", &[RIGHT, RIGHT_COPY]),
+        1
+    );
+    assert_eq!(guest.call("??9type_info@@QBAHABV0@@Z", &[RIGHT, LEFT]), 1);
+    assert_eq!(
+        guest.call("?before@type_info@@QBAHABV1@@Z", &[LEFT, RIGHT]),
+        1
+    );
+    assert_eq!(
+        guest.call("?before@type_info@@QBAHABV1@@Z", &[RIGHT, LEFT]),
+        0
+    );
+    let name = guest.call("?name@type_info@@QBAPBDXZ", &[VIRTUAL]);
+    assert_eq!(guest.string(name), "struct Space::Virtual");
+    assert_eq!(guest.call("?name@type_info@@QBAPBDXZ", &[VIRTUAL]), name);
+    let raw = guest.call("?raw_name@type_info@@QBAPBDXZ", &[VIRTUAL]);
+    assert_eq!(guest.string(raw), ".?AUVirtual@Space@@");
+    assert_eq!(readable_name(".H").as_deref(), Some("int"));
+    assert_eq!(readable_name(".?AV?$list@H@@"), None);
+}
+
+#[test]
+fn vtable_imports_receive_data_not_function_stubs() {
+    let mut guest = Guest::new();
+    for (slot, ordinal) in [(0x3000, 1579), (0x3004, 1580)] {
+        guest.kernel.image_imports.push(ImportSymbol {
+            dll: "COREDLL.dll".into(),
+            binding: ImportBinding::Ordinal(ordinal),
+            iat_va: slot,
+        });
+    }
+    bind_data_imports(&mut guest.cpu, &mut guest.kernel).unwrap();
+    let exports = guest.kernel.dynamic_exports[&1].clone();
+    let (exception, type_info) = (guest.word(0x3000), guest.word(0x3004));
+    assert_eq!(guest.word(exception + 4), exports[WHAT]);
+    assert_eq!(guest.word(type_info), exports[DELETE_TYPE_INFO]);
+}
+
+#[test]
+fn windows_mobile_ordinals_reach_their_handlers() {
+    let dispatcher = WinCeDispatcher::new();
+    for (ordinal, name) in [
+        (1561, "__RTDynamicCast"),
+        (1575, WHAT),
+        (1825, "SetStretchBltMode"),
+        (1868, "StringCchCopyNExW"),
+    ] {
+        assert_eq!(crate::ordinals::lookup(DLL, ordinal).as_deref(), Some(name));
+        assert!(dispatcher
+            .by_name
+            .contains_key(&(DLL.to_string(), name.to_string())));
+    }
+}

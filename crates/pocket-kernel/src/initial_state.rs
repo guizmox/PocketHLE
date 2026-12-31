@@ -172,6 +172,7 @@ impl InitialState {
             worker_preempt_after_ms: 0,
             wait_deadlines: HashMap::new(),
             wait_retry_delay: None,
+            started_child: None,
             guest_fpscr: std::collections::HashMap::new(),
             guest_nonvolatile_vfp: Default::default(),
             timer_period_requests: std::collections::BTreeMap::new(),
