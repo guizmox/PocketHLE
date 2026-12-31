@@ -682,6 +682,15 @@ pub(crate) mod tests {
             .state
             .attach_handle_context(state.child_handle_context(child_handle).unwrap())
             .unwrap();
+        let (reader, _) = state.create_message_queue(
+            None,
+            pocket_kernel::message_queue::QueueOptions {
+                flags: 0,
+                max_messages: 4,
+                max_message_size: 16,
+                read_access: true,
+            },
+        );
         let section_handle = state.object_handles.reserve().unwrap();
         let section = FileMapping::anonymous(section_handle, 4096, None).unwrap();
         state.object_handles.insert_mapping(
@@ -707,6 +716,13 @@ pub(crate) mod tests {
         }
         .unwrap();
         let child_state = &mut child.process.as_mut().unwrap().state;
+        let writer = child_state.open_message_queue(1, reader, false).unwrap();
+        child_state.msg_queues[&writer]
+            .push(b"ordinary".to_vec(), false)
+            .unwrap();
+        child_state.msg_queues[&writer]
+            .push(b"urgent".to_vec(), true)
+            .unwrap();
         let child_section_handle = child_state.object_handles.reserve().unwrap();
         child_state
             .object_handles
@@ -749,6 +765,8 @@ pub(crate) mod tests {
             at,
         )
         .unwrap();
+        // The archive must own a detached copy, even before encoding.
+        parent.process.as_ref().unwrap().state.msg_queues[&reader].pop();
         let saved = SessionSnapshot::assemble_device(vec![(1, first), (2, second)], 2).unwrap();
         let mut bytes = Vec::new();
         saved.write(&mut bytes).unwrap();
@@ -837,6 +855,9 @@ pub(crate) mod tests {
                     .unwrap()
                     .signalled
             );
+            state.msg_queues[&writer]
+                .push(b"resumed".to_vec(), false)
+                .unwrap();
             child
                 .run_restored(restored, &mut StopAfterOneFrame)
                 .unwrap();
@@ -875,6 +896,12 @@ pub(crate) mod tests {
             .signalled = true;
         barrier.wait();
         peer.join().unwrap();
+        let queue = &parent.process.as_ref().unwrap().state.msg_queues[&reader];
+        assert_eq!(queue.info().peak_messages, 3);
+        assert_eq!(queue.pop(), Some((b"urgent".to_vec(), true)));
+        assert_eq!(queue.pop(), Some((b"ordinary".to_vec(), false)));
+        assert_eq!(queue.pop(), Some((b"resumed".to_vec(), false)));
+        assert!(queue.is_empty() && queue.disconnected());
         parent
             .run_restored(restored, &mut StopAfterOneFrame)
             .unwrap();

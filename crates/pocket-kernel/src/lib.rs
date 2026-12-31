@@ -2494,7 +2494,9 @@ impl KernelState {
         self.semaphores = context.semaphores;
         self.mutexes = context.mutexes;
         self.sync_transferred_handles();
-        self.object_handles.relink_queues(&mut self.msg_queues);
+        self.object_handles
+            .relink_queues(&mut self.msg_queues)
+            .map_err(KernelError::Dispatch)?;
         if let Some(console) = context.console {
             self.attach_console_context(console)?;
         }

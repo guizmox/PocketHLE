@@ -3,8 +3,10 @@
 //! A handle is one end of a queue, for reading or for writing. Processes meet
 //! through the queue name or through `OpenMsgQueue`. The queue stays here and
 //! counts its ends. Handles stay in each process's `KernelState`.
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+#[path = "message_queue_snapshot.rs"]
+mod snapshot;
+pub(crate) use snapshot::{read_queues, QueueLinks};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 /// `MSGQUEUE_ALLOW_BROKEN`: keep working while the other side is absent.
@@ -40,7 +42,7 @@ pub struct QueueInfo {
     pub writers: u16,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct State {
     messages: VecDeque<Vec<u8>>,
     bytes: usize,
@@ -88,8 +90,7 @@ impl Queue {
 }
 
 /// One open end. Dropping it disconnects that side, including on process exit.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(into = "SavedEnd", try_from = "SavedEnd")]
+#[derive(Debug)]
 pub struct MsgQueue {
     slot: Arc<()>,
     queue: Arc<Queue>,
@@ -99,9 +100,21 @@ pub struct MsgQueue {
 /// Checkpoint copy. It must not follow later changes to the live queue.
 impl Clone for MsgQueue {
     fn clone(&self) -> Self {
-        let mut copy = Self::restore(SavedEnd::from(self));
-        copy.apply(&self.link());
-        copy
+        let mut state = self.queue.lock().clone();
+        state.readers = u16::from(self.read_access);
+        state.writers = u16::from(!self.read_access);
+        Self {
+            slot: Arc::new(()),
+            queue: Arc::new(Queue {
+                identity: self.queue.identity,
+                name: self.queue.name.clone(),
+                flags: self.queue.flags,
+                max_messages: self.queue.max_messages,
+                max_message_size: self.queue.max_message_size,
+                state: Mutex::new(state),
+            }),
+            read_access: self.read_access,
+        }
     }
 }
 
@@ -264,117 +277,6 @@ impl MsgQueue {
             writers: state.writers,
         }
     }
-
-    fn link(&self) -> SavedLink {
-        let state = self.queue.lock();
-        SavedLink {
-            identity: self.queue.identity,
-            flags: self.queue.flags,
-            alerts: state.alerts as u32,
-            peak: state.peak,
-            writer_seen: state.writer_seen,
-        }
-    }
-
-    fn apply(&mut self, link: &SavedLink) {
-        // Only called on an end that has not been shared yet.
-        let Some(queue) = Arc::get_mut(&mut self.queue) else {
-            return;
-        };
-        queue.identity = link.identity;
-        queue.flags = link.flags;
-        let state = queue.state.get_mut().unwrap_or_else(|e| e.into_inner());
-        state.alerts = (link.alerts as usize).min(state.messages.len());
-        state.peak = link.peak.max(state.messages.len() as u32);
-        state.writer_seen |= link.writer_seen;
-    }
-}
-
-/// Payload of the original snapshot record. Keep its field order.
-#[derive(Serialize, Deserialize)]
-struct SavedEnd {
-    name: Option<String>,
-    max_messages: u32,
-    max_message_size: u32,
-    read_access: bool,
-    messages: VecDeque<Vec<u8>>,
-}
-impl From<&MsgQueue> for SavedEnd {
-    fn from(end: &MsgQueue) -> Self {
-        Self {
-            name: end.queue.name.clone(),
-            max_messages: end.queue.max_messages,
-            max_message_size: end.queue.max_message_size,
-            read_access: end.read_access,
-            messages: end.queue.lock().messages.clone(),
-        }
-    }
-}
-impl From<MsgQueue> for SavedEnd {
-    fn from(end: MsgQueue) -> Self {
-        Self::from(&end)
-    }
-}
-impl TryFrom<SavedEnd> for MsgQueue {
-    type Error = &'static str;
-    fn try_from(saved: SavedEnd) -> Result<Self, Self::Error> {
-        let count = saved.messages.len();
-        if count > MAX_ENTRIES || (saved.max_messages != 0 && count > saved.max_messages as usize) {
-            return Err("message queue exceeds entry limit");
-        }
-        let mut remaining = MAX_QUEUED_BYTES;
-        for message in &saved.messages {
-            if message.len() > saved.max_message_size as usize || message.len() > remaining {
-                return Err("message queue exceeds payload limit");
-            }
-            remaining -= message.len();
-        }
-        Ok(Self::restore(saved))
-    }
-}
-impl MsgQueue {
-    fn restore(saved: SavedEnd) -> Self {
-        let end = Self::new(
-            saved.name,
-            QueueOptions {
-                flags: 0,
-                max_messages: saved.max_messages,
-                max_message_size: saved.max_message_size,
-                read_access: saved.read_access,
-            },
-        );
-        let mut state = end.queue.lock();
-        state.bytes = saved.messages.iter().map(Vec::len).sum();
-        state.peak = saved.messages.len() as u32;
-        state.messages = saved.messages;
-        drop(state);
-        end
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-struct SavedLink {
-    identity: (u32, u32),
-    flags: u32,
-    alerts: u32,
-    peak: u32,
-    writer_seen: bool,
-}
-
-/// Optional snapshot record. Older snapshots restore independent queues.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct QueueLinks(BTreeMap<u32, SavedLink>);
-impl QueueLinks {
-    pub fn capture(queues: &HashMap<u32, MsgQueue>) -> Self {
-        Self(queues.iter().map(|(&h, end)| (h, end.link())).collect())
-    }
-    pub fn apply(&self, queues: &mut HashMap<u32, MsgQueue>) {
-        for (handle, link) in &self.0 {
-            if let Some(end) = queues.get_mut(handle) {
-                end.apply(link);
-            }
-        }
-    }
 }
 
 /// Every open end on the device, by process and handle.
@@ -399,6 +301,9 @@ impl Directory {
     }
     fn register(&mut self, slot: (u32, u32), end: &MsgQueue) {
         self.0.retain(|_, queue| queue.owner.strong_count() != 0);
+        self.insert(slot, end);
+    }
+    fn insert(&mut self, slot: (u32, u32), end: &MsgQueue) {
         self.0.insert(
             slot,
             Slot {
@@ -443,21 +348,6 @@ impl Directory {
     }
     pub(crate) fn close(&mut self, slot: (u32, u32)) {
         self.0.remove(&slot);
-    }
-    /// Reconnect restored ends that belonged to one queue. All processes were
-    /// saved at one checkpoint, so their copies hold the same messages.
-    pub(crate) fn relink(&mut self, pid: u32, queues: &mut HashMap<u32, MsgQueue>) {
-        for (&handle, end) in queues.iter_mut() {
-            let identity = end.queue.identity;
-            let live = (identity != (0, 0))
-                .then(|| self.live().find(|queue| queue.identity == identity))
-                .flatten()
-                .filter(|queue| !Arc::ptr_eq(queue, &end.queue));
-            if let Some(queue) = live {
-                *end = MsgQueue::connect(queue, end.read_access);
-            }
-            self.register((pid, handle), end);
-        }
     }
 }
 
@@ -539,8 +429,9 @@ mod tests {
         for (index, (queues, links)) in saved.iter_mut().enumerate() {
             let bytes = serde_json::to_vec(queues).unwrap();
             *queues = serde_json::from_slice(&bytes).unwrap();
-            links.apply(queues);
-            restored.relink(index as u32 + 1, queues);
+            let pid = index as u32 + 1;
+            links.prepare(pid, queues, 2).unwrap();
+            restored.relink(pid, queues).unwrap();
         }
         let (reader, writer) = (&saved[0].0[&1], &saved[1].0[&1]);
         assert_eq!((reader.info().readers, reader.info().writers), (1, 1));
@@ -575,15 +466,5 @@ mod tests {
             queue.pop();
             queue.push(Vec::new(), false).unwrap();
         }
-    }
-
-    #[test]
-    fn restore_checks_entry_and_payload_limits() {
-        let mut saved = SavedEnd::from(MsgQueue::new(None, READ));
-        saved.messages = VecDeque::from([vec![0; 5]]);
-        assert!(MsgQueue::try_from(saved).is_err());
-        let mut saved = SavedEnd::from(MsgQueue::new(None, READ));
-        saved.messages = VecDeque::from([vec![], vec![], vec![]]);
-        assert!(MsgQueue::try_from(saved).is_err());
     }
 }

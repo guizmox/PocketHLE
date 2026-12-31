@@ -266,9 +266,9 @@ pub struct KernelSnapshot {
     0x0902, 2 => pocketpc_processor: Option<Box<processor_info::Identity>>;
     0x0903, 1 => legacy_winsock: desktop_services::LegacyWinsock;
     0x0904, 1 => winsock_last_errors: HashMap<usize, u32>;
-    0x0905, 1 => msg_queues: HashMap<u32, MsgQueue>;
+    0x0905, 1 => msg_queues: HashMap<u32, MsgQueue>, decode = message_queue::read_queues;
     0x0906, 1 => next_msg_queue_handle: u32;
-    0x090d, 1 => msg_queue_links: message_queue::QueueLinks = Default::default();
+    0x090d, 1 => msg_queue_links: message_queue::QueueLinks = message_queue::QueueLinks::legacy();
     0x0907, 1 => registry_notifications: registry::QueueNotifications;
     0x0908, 1 => power_notifications: power::Notifications;
     0x0909, 1 => device_notification_queues: HashMap<u32, u32>;
@@ -481,6 +481,7 @@ impl KernelState {
         internet.validate_notifications(&self.internet.notifications)?;
         validate_gprs_ras_entry(self.internet.gprs_ras_entry.as_deref())?;
         let ce_services = self.object_handles.services.capture()?;
+        let msg_queues = self.msg_queues.clone();
         Ok(KernelSnapshot {
             heap: self.heap.capture_snapshot(),
             vfs: self.vfs.capture_file_snapshot_with_mappings(
@@ -685,8 +686,8 @@ impl KernelState {
             notification_icons: self.notification_icons.clone(),
             winsock_last_errors: self.winsock_last_errors.clone(),
             gz_files: self.gz_files.clone(),
-            msg_queues: self.msg_queues.clone(),
-            msg_queue_links: message_queue::QueueLinks::capture(&self.msg_queues),
+            msg_queue_links: message_queue::QueueLinks::capture(&msg_queues),
+            msg_queues,
             next_msg_queue_handle: self.next_msg_queue_handle,
             registry_notifications: self.registry_notifications.clone(),
             power_notifications: self.power_notifications.clone(),
@@ -833,6 +834,11 @@ impl KernelSnapshot {
 
         let ipv4 = std::mem::take(&mut self.ipv4).into_state()?;
         self.validate_restore(state, domain)?;
+        self.msg_queue_links.prepare(
+            self.process_id(),
+            &mut self.msg_queues,
+            self.next_msg_queue_handle,
+        )?;
         self.install(state, domain, ipv4)
     }
 }

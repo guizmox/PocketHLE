@@ -299,12 +299,31 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x090c` | 1 | Optional | Devices and notifications | `ipv4` |
 | `0x090d` | 1 | Optional | Devices and notifications | `msg_queue_links` |
 
-Record `0x0905` retains the original per-handle payload layout. Optional
-record `0x090d` associates each handle with its creator process and original
-handle, queue flags, alert prefix length, peak depth and writer history.
-Older snapshots without these links restore independent endpoints. Peers
-from one checkpoint share a queue again when their process contexts attach.
-The runtime recomputes payload byte counts and reader/writer counts.
+### CE point-to-point message queues
+
+Record `0x0905` keeps the original per-handle payload layout. Optional record
+`0x090d` holds the creator PID and original handle, flags, alert prefix length,
+peak depth and writer history. Both records retain version 1. Capture takes
+the metadata from the same detached copy as the messages.
+
+- Without `0x090d`, each endpoint receives its own process and handle identity.
+  Matching names alone cannot establish that legacy queues were shared.
+  A standalone `(0, 0)` identity receives the same treatment.
+- A present link record must cover exactly the saved handles, including when
+  the map is empty. Duplicate handles, partially zero identities and a next
+  handle that could overwrite an existing one fail restoration.
+- The alert prefix must fit the pending messages. The peak must cover the
+  current depth and respect the guest and host limits. A saved writer requires
+  writer history. Payload lengths and byte counts follow the
+  [runtime limits](WINCE-RUNTIME.md#ce-point-to-point-message-queues).
+- The creator may already have exited. All copies with the same identity
+  must agree on name, limits, flags, ordered payloads, alerts, peak and writer
+  history. The directory compares the whole incoming process before publishing
+  its handles. Reader and writer counts come from the restored endpoints.
+
+See the [queue codec and relinking checks](../crates/pocket-kernel/src/message_queue_snapshot.rs),
+[archive tests](../crates/pocket-kernel/src/message_queue_snapshot_tests.rs)
+and [two-process cold restore](../crates/pocket-core/src/snapshot.rs).
 
 ## Validation sources
 

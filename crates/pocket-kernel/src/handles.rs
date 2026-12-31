@@ -204,8 +204,11 @@ impl HandleTable {
         apply(&mut domain.queues, self.pid)
     }
 
-    pub(crate) fn relink_queues(&self, queues: &mut HashMap<u32, crate::MsgQueue>) {
-        self.with_queues(|directory, pid| directory.relink(pid, queues));
+    pub(crate) fn relink_queues(
+        &self,
+        queues: &mut HashMap<u32, crate::MsgQueue>,
+    ) -> Result<(), String> {
+        self.with_queues(|directory, pid| directory.relink(pid, queues))
     }
 
     pub(crate) fn set_broadcast_window(&self, hwnd: u32, eligible: bool) {
