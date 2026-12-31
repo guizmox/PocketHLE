@@ -1,4 +1,5 @@
 //! Runtime allocation state. Snapshot tags remain independent of these types.
+use super::message_queue::{QueueHandleError, QueueOptions};
 use super::{
     vfs::FindEntry, LoadedModule, MODULE_REGION_BASE, MODULE_REGION_END, MODULE_REGION_STRIDE,
 };
@@ -124,31 +125,47 @@ impl super::KernelState {
     pub fn unsubscribe_device(&mut self, handle: u32) -> bool {
         self.device_subscriptions.queues.remove(&handle).is_some()
     }
+    /// Reserve zero for failure and keep the next handle above all live
+    /// handles, including after a checkpoint restore. Publish only on success.
+    fn queue_handle_pair(&self) -> Result<(u32, u32), QueueHandleError> {
+        let handle = self.next_msg_queue_handle;
+        let next = handle.checked_add(1).ok_or(QueueHandleError::Exhausted)?;
+        Ok((handle, next))
+    }
+
     /// Create a message queue, or join the live one of that name. The flag
     /// reports that it already existed.
     pub fn create_message_queue(
         &mut self,
         name: Option<String>,
-        options: crate::message_queue::QueueOptions,
-    ) -> (u32, bool) {
-        let handle = self.next_msg_queue_handle;
+        options: QueueOptions,
+    ) -> Result<(u32, bool), QueueHandleError> {
+        let (handle, next) = self.queue_handle_pair()?;
         let (end, existed) = self
             .object_handles
             .with_queues(|queues, pid| queues.create((pid, handle), name, options));
-        self.next_msg_queue_handle = handle.wrapping_add(1);
+        self.next_msg_queue_handle = next;
         self.msg_queues.insert(handle, end);
-        (handle, existed)
+        Ok((handle, existed))
     }
+
     /// Open an end of the queue behind `source`, a handle of process `pid`.
-    pub fn open_message_queue(&mut self, pid: u32, source: u32, read_access: bool) -> Option<u32> {
-        let handle = self.next_msg_queue_handle;
+    pub fn open_message_queue(
+        &mut self,
+        pid: u32,
+        source: u32,
+        read_access: bool,
+    ) -> Result<u32, QueueHandleError> {
+        let (handle, next) = self.queue_handle_pair()?;
         let end = self
             .object_handles
-            .with_queues(|queues, own| queues.open((own, handle), (pid, source), read_access))?;
-        self.next_msg_queue_handle = handle.wrapping_add(1);
+            .with_queues(|queues, own| queues.open((own, handle), (pid, source), read_access))
+            .ok_or(QueueHandleError::InvalidSource)?;
+        self.next_msg_queue_handle = next;
         self.msg_queues.insert(handle, end);
-        Some(handle)
+        Ok(handle)
     }
+
     pub fn close_message_queue(&mut self, handle: u32) -> bool {
         if self.msg_queues.remove(&handle).is_none() {
             return false;
@@ -199,15 +216,17 @@ mod tests {
     fn closing_a_queue_drops_only_its_subscriptions() {
         let mut state = crate::test_support::fresh_kernel();
         let mut register = || {
-            let (h, _) = state.create_message_queue(
-                None,
-                crate::message_queue::QueueOptions {
-                    flags: 0,
-                    max_messages: 1,
-                    max_message_size: 4,
-                    read_access: true,
-                },
-            );
+            let (h, _) = state
+                .create_message_queue(
+                    None,
+                    crate::message_queue::QueueOptions {
+                        flags: 0,
+                        max_messages: 1,
+                        max_message_size: 4,
+                        read_access: true,
+                    },
+                )
+                .unwrap();
             (h, state.subscribe_device(h).unwrap())
         };
         let (a, first) = register();

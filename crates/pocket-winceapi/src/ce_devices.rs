@@ -255,15 +255,18 @@ mod native_tests {
             managed_runtime: None,
         };
         let mut process = Process::map_into(image, &mut cpu, &crate::resolve_ordinal, &d).unwrap();
-        let (queue, _) = process.state.create_message_queue(
-            None,
-            pocket_kernel::message_queue::QueueOptions {
-                flags: 0,
-                max_messages: 4,
-                max_message_size: 36,
-                read_access: true,
-            },
-        );
+        let (queue, _) = process
+            .state
+            .create_message_queue(
+                None,
+                pocket_kernel::message_queue::QueueOptions {
+                    flags: 0,
+                    max_messages: 4,
+                    max_message_size: 36,
+                    read_access: true,
+                },
+            )
+            .unwrap();
         process
             .state
             .power_notifications

@@ -682,15 +682,17 @@ pub(crate) mod tests {
             .state
             .attach_handle_context(state.child_handle_context(child_handle).unwrap())
             .unwrap();
-        let (reader, _) = state.create_message_queue(
-            None,
-            pocket_kernel::message_queue::QueueOptions {
-                flags: 0,
-                max_messages: 4,
-                max_message_size: 16,
-                read_access: true,
-            },
-        );
+        let (reader, _) = state
+            .create_message_queue(
+                None,
+                pocket_kernel::message_queue::QueueOptions {
+                    flags: 0,
+                    max_messages: 4,
+                    max_message_size: 16,
+                    read_access: true,
+                },
+            )
+            .unwrap();
         let section_handle = state.object_handles.reserve().unwrap();
         let section = FileMapping::anonymous(section_handle, 4096, None).unwrap();
         state.object_handles.insert_mapping(

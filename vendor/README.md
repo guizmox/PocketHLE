@@ -48,8 +48,8 @@ The manifest declares LGPL-3.0-or-later. See [COPYING](newtua-nsis/COPYING) and
 
 ## Cabinet decoder
 
-`cab` checks MSZIP stream completion, decoded length and optional Adler-32
-trailers before updating the decompression dictionary. See the [fork notes](cab/POCKETHLE.md)
+`cab` validates MSZIP streams and folder bounds and exposes the member
+offset used by the MSI scanner. See the [fork notes](cab/POCKETHLE.md)
 and [MIT license](cab/LICENSE).
 
 ## MP3 playback and snapshots

@@ -60,21 +60,14 @@ pub(super) fn extract(
     }
     // Validate each package independently, even after a valid sibling.
     super::qualify_names(&mut media, depth, source);
-    for cabinet in media {
-        if out.iter().any(|other| other.bytes == cabinet.bytes) {
-            continue;
-        }
-        if out.len() >= super::MAX_CABINETS {
-            return Err("Too many embedded cabinets".into());
-        }
-        out.push(cabinet);
-    }
+    super::merge_cabinets(out, media)?;
     Ok(true)
 }
 
 /// MSI File keys can hide a CAB even when a sibling has a .cab extension.
 /// Opening a member can replay its entire solid folder. Bound both the number
-/// of probes and the cumulative declared data preceding them.
+/// of probes and the cumulative seeks using the same offsets as read_file.
+/// Folder members need not be contiguous or listed in stream order.
 pub(super) fn component_cabinets(
     archive: &mut cab::Cabinet<Cursor<&[u8]>>,
     budget: &mut usize,
@@ -83,7 +76,6 @@ pub(super) fn component_cabinets(
     let mut probes = Vec::new();
     let mut work = super::LIMIT as u64;
     for folder in archive.folder_entries() {
-        let mut offset = 0u64;
         for entry in folder.file_entries() {
             // The CAB reader opens members by name and returns the first match.
             if !names.insert(entry.name()) {
@@ -95,11 +87,10 @@ pub(super) fn component_cabinets(
                     return Err("Too many MSI cabinet components".into());
                 }
                 work = work
-                    .checked_sub(offset)
+                    .checked_sub(u64::from(entry.uncompressed_offset()))
                     .ok_or("MSI cabinet scan exceeds size limit")?;
                 probes.push((entry.name().to_owned(), size));
             }
-            offset += size;
         }
     }
     let mut cabinets = Vec::new();

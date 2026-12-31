@@ -71,7 +71,8 @@ enum Command {
     },
     /// Run a PE file in the emulator.
     ///
-    /// A Pocket PC `.exe`, `.cab`, or `.zip` may be supplied directly.
+    /// Accepts a Pocket PC EXE, CAB, ZIP, RAR or MSI. Use the graphical
+    /// importer when an installer requires a choice.
     /// ARM PE files use `--cpu unicorn`; MIPS Pocket PC PE files use
     /// `--cpu mips`. Archives are auto-extracted and mounted at
     /// `\\Application\\` so the guest can load its resources.
@@ -660,9 +661,7 @@ fn cmd_run(
 
     let ce_launch = run_support::CeLaunch::prepare(&mut emu, ce, path, rom_dir, module_path)?;
 
-    // Resolve `path` into the actual PE to load. For `.cab` / `.zip`
-    // archives this auto-extracts into a temp dir held alive by
-    // `_launcher` for the duration of cmd_run.
+    // Keep extracted files and temporary library mounts alive for the run.
     let _launcher = archive::prepare(path)
         .with_context(|| format!("preparing {} for execution", path.display()))?;
     println!("{}", _launcher.origin);

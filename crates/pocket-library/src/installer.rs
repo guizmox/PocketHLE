@@ -211,6 +211,19 @@ fn layer(
     pe_layer(b, name, depth, budget, out)
 }
 
+fn merge_cabinets(out: &mut Vec<Cabinet>, media: Vec<Cabinet>) -> Result<()> {
+    for cabinet in media {
+        if out.iter().any(|other| other.bytes == cabinet.bytes) {
+            continue;
+        }
+        if out.len() >= MAX_CABINETS {
+            return Err("Too many embedded cabinets".into());
+        }
+        out.push(cabinet);
+    }
+    Ok(())
+}
+
 enum CabinetSource<'a> {
     File(&'a str),
     MsiStream(&'a str),
@@ -251,7 +264,9 @@ fn cabinet_layer(
         return Ok(true);
     }
     if !is_ce {
-        let previous = out.len();
+        // Decide whether this is a wrapper before deduplicating against
+        // siblings. A repeated payload still identifies a desktop wrapper.
+        let mut media = Vec::new();
         let mut entries = Vec::new();
         for child in names.iter().filter(|n| {
             let name = n.replace('\\', "/").to_ascii_lowercase();
@@ -274,12 +289,13 @@ fn cabinet_layer(
         }
         if let Some(rebuilt) = sharedparts::extract(&entries, budget)? {
             for cabinet in rebuilt {
-                layer(&cabinet.bytes, &cabinet.name, depth + 1, budget, out)?;
+                layer(&cabinet.bytes, &cabinet.name, depth + 1, budget, &mut media)?;
             }
         } else {
-            archive_layers(entries, depth, budget, out)?;
+            archive_layers(entries, depth, budget, &mut media)?;
         }
-        if out.len() > previous {
+        if !media.is_empty() {
+            merge_cabinets(out, media)?;
             return Ok(true);
         }
     }
@@ -550,6 +566,20 @@ mod tests {
                 .map(|(b, m)| b.rotate_left(4) ^ m),
         );
         (pe, mobile)
+    }
+
+    #[test]
+    fn repeated_payload_never_promotes_its_desktop_wrapper() {
+        let (wrapper, mobile) = desktop_installer();
+        for order in [[&mobile, &wrapper], [&wrapper, &mobile]] {
+            let mut out = Vec::new();
+            let mut budget = LIMIT;
+            for member in order {
+                layer(member, "member", 1, &mut budget, &mut out).unwrap();
+            }
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].bytes, mobile);
+        }
     }
 
     #[test]

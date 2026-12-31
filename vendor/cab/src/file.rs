@@ -23,7 +23,7 @@ pub struct FileEntry {
     uncompressed_size: u32,
     attributes: u16,
     pub(crate) folder_index: u16,
-    pub(crate) uncompressed_offset: u32,
+    uncompressed_offset: u32,
 }
 
 /// A reader for reading decompressed data from a cabinet file.
@@ -67,6 +67,11 @@ impl FileEntry {
     /// Returns the total size of the file when decompressed, in bytes.
     pub fn uncompressed_size(&self) -> u32 {
         self.uncompressed_size
+    }
+
+    /// Returns the start of this file in the decompressed folder stream.
+    pub fn uncompressed_offset(&self) -> u32 {
+        self.uncompressed_offset
     }
 
     /// Returns true if this file has the "read-only" attribute set.

@@ -306,6 +306,32 @@ Treat synthetic handles as opaque values.
 
 ## 4. Loading and IAT strategies
 
+### Installer detection and extraction
+
+The [library importer](../crates/pocket-library/src/installer.rs) scans staged
+ZIP/RAR members together to retain volume paths. The installer scan allows
+4,096 outer files, six levels below the archive and 32 distinct cabinets.
+Its 256 MiB budget counts staged contents and nested decoding after archive
+extraction. MSI detection checks the compound file class and up to 4,096
+root entries. Desktop MSI cabinets use signature probes for extensionless
+keys. Each cabinet allows 256 probes with a separate 256 MiB budget for
+the sum of folder offsets. Exceeding a scan limit fails the import before
+variant selection.
+
+[Game archive extraction](../crates/pocket-library/src/archive_path.rs) normalizes
+both separators, repeated separators, single dots and trailing NUL padding.
+It preserves the first directory spelling under ASCII case folding and
+rejects rooted paths, parent components, embedded NULs, reserved names and
+file collisions, including nested CLI ZIP overwrites. Backup restore and
+adding data use separate rules.
+
+[MSZIP](../vendor/cab/POCKETHLE.md) requires complete blocks even with a valid
+checksum. For supported CAB setup DLLs naming zlib-compressed `.cmp` assets,
+only complete streams are published, preserving existing files. Limits are
+128 MiB per asset and 256 MiB per import.
+
+### CAB paths and renderer selection
+
 CAB import reads both `_setup.xml` and the MSCE directory table. A declared
 install path such as `%CE1%\App\..\Vendor\App` resolves inside `\Program Files`
 before mount selection. The catalogue migration updates the guest installation
@@ -327,6 +353,8 @@ CAB registry setup can execute ARM and Thumb callbacks with a staged registry
 and read-only package files. Check the dispatched API, since an installer can
 import functions it never invokes. Commit registry changes only after the
 callbacks complete successfully.
+
+### Process mapping and imports
 
 [`Process::map_into_with_ce_layout`](../crates/pocket-kernel/src/lib.rs) calls
 the [process mapper](../crates/pocket-kernel/src/process_mapping.rs) in this order.

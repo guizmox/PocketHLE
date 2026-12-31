@@ -26,11 +26,18 @@ and transfers the decoded vector directly. No missing bytes are synthesized.
 The separate installation fallback for stale checksums in uncompressed
 cabinets is unchanged.
 
+## Folder offsets
+
+The [MSI scanner](../../crates/pocket-library/src/installer/msi.rs) and
+`Cabinet::read_file` use `FileEntry::uncompressed_offset()` for the same
+folder position. Seeking to the end is valid. Seeking beyond it or decoding
+a block with an inconsistent length returns `InvalidData`.
+
 ## Maintenance
 
-Five signatures explicitly spell out borrowed lifetimes to keep Rust 1.90
-warning-free. Keep changes outside the MSZIP decoder limited to the error
-propagation, lifetime annotations and manifest adjustments described above.
+Keep explicit borrowed lifetimes for Rust 1.90. Run
+`cargo test --locked -p pocket-library --lib installer::msi` to cover
+component scanning and folder boundaries.
 
 Run `cargo test --locked -p pocket-cab` from the workspace. Its MSZIP tests
 build cabinets with valid checksums, including a second block that references

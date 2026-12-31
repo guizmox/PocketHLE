@@ -20,10 +20,39 @@ fn restore_checks_entry_and_payload_limits() {
 }
 
 #[test]
+fn restored_queue_handles_cannot_wrap_or_publish_a_failed_open() {
+    let mut source = fresh_kernel();
+    source.next_msg_queue_handle = u32::MAX - 1;
+    assert_eq!(
+        source.open_message_queue(1, 0, true),
+        Err(QueueHandleError::InvalidSource)
+    );
+    let (reader, _) = source.create_message_queue(None, READ).unwrap();
+    assert_eq!(reader, u32::MAX - 1);
+    let mut restored = fresh_kernel();
+    source
+        .capture_snapshot()
+        .unwrap()
+        .restore(&mut restored)
+        .unwrap();
+    assert_eq!(
+        restored.open_message_queue(1, reader, false),
+        Err(QueueHandleError::Exhausted)
+    );
+    assert_eq!(
+        restored.create_message_queue(None, READ),
+        Err(QueueHandleError::Exhausted)
+    );
+    assert_eq!(restored.next_msg_queue_handle, u32::MAX);
+    assert_eq!(restored.msg_queues.len(), 1);
+    assert_eq!(restored.msg_queues[&reader].info().writers, 0);
+}
+
+#[test]
 fn legacy_kernel_archive_keeps_equal_names_independent() {
     let mut source = fresh_kernel();
-    let (a, _) = source.create_message_queue(None, READ);
-    let (b, _) = source.create_message_queue(None, READ);
+    let (a, _) = source.create_message_queue(None, READ).unwrap();
+    let (b, _) = source.create_message_queue(None, READ).unwrap();
     for handle in [a, b] {
         source
             .msg_queues

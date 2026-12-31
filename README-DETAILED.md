@@ -126,49 +126,23 @@ For separate manual or video CABs, see [Manuals and video add-ons](docs/FRONTEND
 
 ### Pocket PC installers
 
-The Pocket PC importer supports these installer and archive families:
+Select the original package. The importer reads the following layouts
+without launching the Windows setup program.
 
-* standalone Windows CE CABs and supported embedded CABs in Windows executables.
-* Windows Installer packages (`.msi`) with embedded Pocket PC CABs. Select the MSI
-  in **Import** or use `pockethle import game.msi`. If multiple variants are
-  available, use the graphical importer to select one. The importer reads the
-  embedded cabinets without running Windows Installer actions. External media,
-  patches and transforms are unsupported.
-* ZIP and RAR bundles containing supported installers, including nested MSI files
-  and renamed CABs. A playable guest executable in the outer archive takes
-  priority. For multiple distinct CAB variants, choose one in **Import**.
-* ZIP self-extracting archives and supported RAR 3 self-extracting archives.
-* InstallShield 5 and 6–13 cabinet sets, including supported InstallShield 5
-  CabWiz INF layouts without a prebuilt CE CAB. If a set contains a second
-  Windows installer instead of a CE CAB, PocketHLE-Reborn can inspect it recursively.
-  For **Geopod 1.0**, select the original `Geopod1.0.exe` in **Import**.
-* InstallShield PackageForTheWeb (PFTW) executables with an encoded outer
-  Microsoft cabinet containing a Windows CE CAB. Select the original Windows
-  `.exe` in **Import**. PocketHLE-Reborn extracts the CAB without running Windows
-  Setup. Import and reimport were verified with **Harry Putters Crazy Golf v1.0**.
-* NSIS installers, including supported solid and legacy bzip2 variants.
-* Inno Setup 2.0.11 and 3.0.5 installers with internal zlib payloads.
-  Supported 3.0.5 layouts can also supply loose files and a CabWiz INF.
-  The importer uses the CEAppMgr cabinet list, when present, to offer the
-  packaged CPU variants without running the Windows installer.
-* Supported Wise sequential DEFLATE and VISE ESIV installers.
-* PocketSetup PS2 and EC2 installers with supported file catalogues.
+| Package | Supported payloads |
+| --- | --- |
+| CAB, MSI | Standalone or embedded CE cabinets. MSI support covers embedded streams only. External media, patches and transforms are unsupported. |
+| ZIP, RAR | Installed games or nested installers, including MSI and renamed cabinets. Self-extracting ZIP and supported RAR 3 executables are also recognized. |
+| InstallShield | Versions 5 and 6–13, including nested installers such as **Geopod 1.0**. Version 5 also supports some loose CabWiz INF layouts. |
+| PackageForTheWeb | Encoded outer Microsoft cabinet containing a CE CAB, as in **Harry Putters Crazy Golf v1.0**. |
+| NSIS | Supported solid and legacy bzip2 variants. |
+| Inno Setup | 2.0.11 and 3.0.5 internal zlib payloads. Some 3.0.5 layouts supply loose files and a CabWiz INF. The CEAppMgr cabinet list identifies packaged variants when present. |
+| Wise, VISE, PocketSetup | Wise sequential DEFLATE, VISE ESIV and supported PS2 or EC2 catalogues. |
 
-A VGA or WVGA package label can set the initial Pocket PC resolution.
-[Automatic screen detection](docs/FRONTENDS.md#how-the-initial-resolution-is-chosen)
-also checks the executable for likely WVGA layouts. Change the resolution
-in the game settings or override it with `--screen` for a CLI run.
-
-Support depends on the actual installer variant and its payload. Keep matching
-header and volume files together in the archive when the installer uses a set.
-
-For CAB setup DLLs that embed zlib and name compressed assets, PocketHLE-Reborn
-streams supported `.cmp` resources to temporary files. It publishes only
-complete streams and keeps existing files. Limits are 128 MiB per resource
-and 256 MiB of decoded assets per import.
-
-The PocketSetup installer for **Siberian Strike X** includes both **STRONGARM**
-and **MIPS4000** CABs. Both have been verified through import.
+See [import choices](docs/FRONTENDS.md#import-a-game-collection-or-operating-system)
+for multi-file packages and updates, [screen selection](docs/FRONTENDS.md#how-the-initial-resolution-is-chosen)
+for VGA and WVGA labels, and [import limits](docs/AGENTS.md#installer-detection-and-extraction)
+for decoding and path checks.
 
 ### Command-line runs
 
@@ -192,8 +166,28 @@ pockethle pe-info /tmp/pockethle/Asphalt4.exe
 pockethle run /tmp/pockethle/Asphalt4.exe --cpu unicorn
 ```
 
-The CLI also supports `.exe` and `.zip` inputs. Use `--cpu stub` for trace-only and loader tests; it does not execute real game instructions.
+Use `pockethle import` to install into the library. It accepts updates,
+defaults ambiguous platforms to Pocket PC and selects the first executable
+when offered a choice. Use the graphical importer to choose between CABs.
+Windows CE filesystem imports require `--ce-version`.
 
+For a single game, `run` accepts a guest EXE, CAB, MSI, ZIP or RAR. MSI
+and installer bundles without a directly launchable guest use a temporary
+library and require a single game without CAB or executable choices.
+Use `--cpu stub` only for tracing and loader tests.
+
+#### Child processes in native CLI runs
+
+Native Pocket PC children inherit mounts, screen and graphics settings.
+Each has a separate CPU and slice budget. A [published child](docs/WINCE-RUNTIME.md#concurrent-child-startup)
+can outlive its launcher. Input, screenshots and frame limits follow the
+foreground process. Child audio and traces use separate files such as
+`sound.process-2.wav`. Closing the window or reaching the frame limit
+stops the entire run.
+
+The guest receives launch failures and can query child exit codes.
+Worker panics and execution errors fail the CLI run. This path excludes
+synchronous `SDCreateProcess` handoff, Windows CE image sessions and Gizmondo.
 
 ### Steam Deck (Proton)
 

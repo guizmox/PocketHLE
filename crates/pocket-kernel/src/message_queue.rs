@@ -25,6 +25,12 @@ pub struct QueueOptions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueHandleError {
+    Exhausted,
+    InvalidSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushError {
     TooLarge,
     Full,
@@ -49,8 +55,9 @@ struct State {
     /// Alert messages form a prefix of `messages`.
     alerts: usize,
     peak: u32,
-    readers: u16,
-    writers: u16,
+    // Every live end holds an Arc. Narrow only at the MSGQUEUEINFO boundary.
+    readers: usize,
+    writers: usize,
     writer_seen: bool,
 }
 
@@ -101,8 +108,8 @@ pub struct MsgQueue {
 impl Clone for MsgQueue {
     fn clone(&self) -> Self {
         let mut state = self.queue.lock().clone();
-        state.readers = u16::from(self.read_access);
-        state.writers = u16::from(!self.read_access);
+        state.readers = usize::from(self.read_access);
+        state.writers = usize::from(!self.read_access);
         Self {
             slot: Arc::new(()),
             queue: Arc::new(Queue {
@@ -126,7 +133,7 @@ impl Drop for MsgQueue {
         } else {
             &mut state.writers
         };
-        *side = side.saturating_sub(1);
+        *side -= 1;
     }
 }
 
@@ -152,9 +159,9 @@ impl MsgQueue {
     fn connect(queue: Arc<Queue>, read_access: bool) -> Self {
         let mut state = queue.lock();
         if read_access {
-            state.readers = state.readers.saturating_add(1);
+            state.readers += 1;
         } else {
-            state.writers = state.writers.saturating_add(1);
+            state.writers += 1;
             state.writer_seen = true;
         }
         drop(state);
@@ -273,8 +280,8 @@ impl MsgQueue {
             max_message_size: self.queue.max_message_size,
             messages: state.messages.len() as u32,
             peak_messages: state.peak,
-            readers: state.readers,
-            writers: state.writers,
+            readers: u16::try_from(state.readers).unwrap_or(u16::MAX),
+            writers: u16::try_from(state.writers).unwrap_or(u16::MAX),
         }
     }
 }
@@ -365,6 +372,30 @@ mod tests {
         read_access: false,
         ..READ
     };
+
+    #[test]
+    fn closing_excess_endpoints_keeps_the_last_peer_connected() {
+        let reader = MsgQueue::new(None, READ);
+        let writer = MsgQueue::connect(reader.queue.clone(), false);
+        for read_access in [true, false] {
+            let extra: Vec<_> = (0..u16::MAX)
+                .map(|_| MsgQueue::connect(reader.queue.clone(), read_access))
+                .collect();
+            let info = reader.info();
+            assert_eq!(
+                if read_access {
+                    info.readers
+                } else {
+                    info.writers
+                },
+                u16::MAX
+            );
+            drop(extra);
+            let info = reader.info();
+            assert_eq!((info.readers, info.writers), (1, 1));
+            assert!(!writer.disconnected() && !reader.disconnected());
+        }
+    }
 
     #[test]
     fn named_ends_share_messages_across_processes_and_report_a_lost_peer() {

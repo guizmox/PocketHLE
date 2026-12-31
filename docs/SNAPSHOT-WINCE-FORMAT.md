@@ -92,6 +92,36 @@ Version 1 loads with an empty private table. Existing allocations and the
 legacy process handle keep their original meaning. Older builds that only
 understand version 1 cannot open a newly written version 2 record.
 
+## Pending foreground transfer
+
+Optional `0x0519` records a concurrent child's pending claim on its parent's
+display. The parent PID must be nonzero and smaller than the child's, even
+if the parent has exited. A consumed or absent claim restores as `None`.
+The device saves the foreground owner separately. Frontends rebuild input
+ownership locally. See [transfer rules](WINCE-RUNTIME.md#foreground-ownership-across-processes).
+
+## CE point-to-point message queues
+
+Record `0x0905` stores per-handle payloads. The next handle (`0x0906`) must
+be nonzero and greater than every saved handle. At `u32::MAX` existing
+handles remain usable but no new handles can be issued.
+
+Optional `0x090d` links endpoints by creator PID and original handle. Capture
+uses the same detached copy for messages and metadata. Without links, or
+with a standalone `(0, 0)` identity, each handle remains independent even
+when names match. The creator may have exited.
+
+[Restore](../crates/pocket-kernel/src/message_queue_snapshot.rs) checks the
+whole process before publishing endpoints.
+
+- Links must cover exactly the saved handles. Duplicate handles and partially
+  zero identities are invalid.
+- Peers must agree on name, limits, flags, ordered payloads, alert prefix,
+  peak depth and writer history. Live counts come from restored handles.
+- The alert prefix must fit the queue, the peak must cover its depth and a
+  saved writer requires writer history. [Queue limits](WINCE-RUNTIME.md#ce-point-to-point-message-queues)
+  apply to depth, peak, message lengths and total bytes.
+
 ## Permanent record registry
 
 The source of truth is `KernelSnapshot` in
@@ -299,44 +329,6 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x090b` | 1 | Required | Devices and notifications | `battery_alerts` |
 | `0x090c` | 1 | Optional | Devices and notifications | `ipv4` |
 | `0x090d` | 1 | Optional | Devices and notifications | `msg_queue_links` |
-
-### Pending foreground transfer
-
-Optional record `0x0519` contains the launching parent's process ID while a
-concurrent child awaits its first display. Device process IDs increase with
-creation order. The parent ID must be nonzero and smaller than the child's
-ID, even if the parent has since exited. After the first display or explicit
-activation the value is `None`. Older checkpoints omit this record and keep
-their saved foreground selection without a new automatic transfer.
-
-The device archive retains the current foreground separately. The frontend
-rebuilds its input ownership observation locally after restore.
-
-### CE point-to-point message queues
-
-Record `0x0905` keeps the original per-handle payload layout. Optional record
-`0x090d` holds the creator PID and original handle, flags, alert prefix length,
-peak depth and writer history. Both records retain version 1. Capture takes
-the metadata from the same detached copy as the messages.
-
-- Without `0x090d`, each endpoint receives its own process and handle identity.
-  Matching names alone cannot establish that legacy queues were shared.
-  A standalone `(0, 0)` identity receives the same treatment.
-- A present link record must cover exactly the saved handles, including when
-  the map is empty. Duplicate handles, partially zero identities and a next
-  handle that could overwrite an existing one fail restoration.
-- The alert prefix must fit the pending messages. The peak must cover the
-  current depth and respect the guest and host limits. A saved writer requires
-  writer history. Payload lengths and byte counts follow the
-  [runtime limits](WINCE-RUNTIME.md#ce-point-to-point-message-queues).
-- The creator may already have exited. All copies with the same identity
-  must agree on name, limits, flags, ordered payloads, alerts, peak and writer
-  history. The directory compares the whole incoming process before publishing
-  its handles. Reader and writer counts come from the restored endpoints.
-
-See the [queue codec and relinking checks](../crates/pocket-kernel/src/message_queue_snapshot.rs),
-[archive tests](../crates/pocket-kernel/src/message_queue_snapshot_tests.rs)
-and [two-process cold restore](../crates/pocket-core/src/snapshot.rs).
 
 ## Validation sources
 

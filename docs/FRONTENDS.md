@@ -150,10 +150,8 @@ state. About returns to its originating page without discarding a settings draft
 Library Backup/Restore is separate from game snapshots and is unavailable during
 a game or import.
 
-A confirmed update of an existing game keeps its save directory, custom
-settings and snapshot file. Restoring that snapshot still requires a compatible
-executable. Launcher-wide preferences are saved to the active profile's config
-file independently of the shared game catalogue.
+Launcher-wide preferences belong to the active profile, independently of
+the shared game catalogue.
 
 PocketHLE-Reborn recovers an interrupted import, removal or catalogue edit when the
 library is next opened. It rolls back to the last completed state, including
@@ -189,53 +187,17 @@ game or, when idle, the selected game.
 
 ### Import a game, collection or operating system
 
-For a [supported Windows installer](../README-DETAILED.md#pocket-pc-installers)
-such as **Harry Putters Crazy Golf v1.0** (PackageForTheWeb) or **Geopod 1.0** (nested InstallShield),
-select the original `.exe` in **Import**. PocketHLE-Reborn extracts the game directly.
+Select the original game, archive or [supported installer](../README-DETAILED.md#pocket-pc-installers)
+in **Import**. Keep matching InstallShield headers and volumes together.
+In a ZIP or RAR, a launchable guest executable takes priority over installers.
 
-MSZIP-compressed CABs require complete blocks. If a packer truncated a block,
-import stops even when the stored checksum is valid. Obtain an intact copy
-of the installer. Missing data cannot be recovered from that checksum.
-The existing installation remains in place.
+If several CABs appear, choose the build for the handheld. Identical cabinets
+appear once. Check the directory when different builds share a filename.
+You can retry a failed selection or cancel before installation. If an MSZIP
+block is incomplete, obtain an intact copy of the package.
 
-For a Windows Installer package, select the original `.msi` file. Desktop,
-Android and `pockethle import` use the shared library importer. It checks the
-compound file's installer class and inspects root CAB streams. MSI file keys
-can omit extensions, so members of a desktop MSI cabinet are checked by
-signature. Ordinary CAB imports retain their existing selection rules.
-The reader limits root entries to 4,096 and probes at most 256 components
-per desktop cabinet. It rejects over-budget scans instead of offering a
-partial choice. A single supported variant follows the usual import flow.
-For multiple variants, the CLI directs the user to the graphical selector.
-
-For ZIP and RAR bundles, a launchable guest executable in the outer archive
-takes priority over installer files. Otherwise the importer inspects the
-staged members together, preserving directory names for InstallShield volumes.
-Identical cabinets appear once. Distinct cabinets with the same filename in
-different directories remain separate choices. The installer scan accepts up
-to 4,096 outer files, six levels below the outer archive and 32 distinct
-cabinets. Its 256 MiB decoding budget includes outer file contents and nested
-decoding. These limits apply to installer detection after archive extraction.
-
-Selecting a cabinet prepares a private installation. If selection fails,
-you can try another candidate. Cancelling an update leaves the current game
-and its saves in place. For a single unambiguous installer, `pockethle run`
-can use a temporary library for an MSI or a ZIP/RAR bundle. Use the graphical
-importer when the package requires a choice.
-
-Ordinary ZIP and RAR game imports and the CLI use the same staged extraction
-in `pocket_library::archive_path`. Both slash styles separate directories.
-Repeated separators and single-dot components are normalized. Trailing NUL
-padding is allowed, but embedded NULs, rooted paths, parent components and
-non-portable Windows names stop extraction. Directory spelling follows the
-first occurrence under ASCII case folding. Two files cannot claim the same
-destination. Nested CLI ZIPs cannot replace files already staged by the package.
-The caller discards the temporary tree on failure. Backup restore and adding
-data to an existing game keep their separate validation and publication rules.
-
-Follow the prompts that apply to your file. PocketHLE-Reborn skips choices it can
-resolve automatically. You can cancel before installation. Replacing an
-installation requires explicit confirmation.
+The graphical importer skips choices it can resolve and asks before replacing
+an installation.
 
 ```mermaid
 flowchart TD
@@ -264,9 +226,12 @@ For CAB imports, PocketHLE-Reborn identifies the application by its declared nam
 publisher and installation directory. The installer filename can change.
 Without a declared name, only an identical CAB matches.
 
-Updates keep saves, settings and the previous name. Cancelling a rename keeps
-the suggested name and the installed entry. For a collection or split card,
-confirm each name in turn. Use **Rename** later to change it.
+An update preserves the name, saves, settings and snapshot. Restoring the
+snapshot still requires a compatible executable. Cancelling a rename keeps
+the installed entry and its suggested name.
+
+For a collection or split card, confirm each name in turn. You can use
+**Rename** later.
 
 ### PocketPC/WinMobile compatibility
 
@@ -281,7 +246,7 @@ stick to navigate and the south button to select.
   that includes a GPU. Change it later in the game's **Settings**.
   Manage [custom devices](HW_PROFILES.md) under **Platforms → Hardware profiles**.
 - **Orientation** and **Resolution** set the dimensions the game sees.
-  **Auto** estimates a portrait size from the executable. If the image is cropped, try an explicit resolution. Choosing landscape switches
+  If **Auto** crops the image, try an explicit resolution. Landscape switches
   to a matching explicit size when available. If only the picture is sideways,
   use the rotation button during play. It leaves the game dimensions unchanged.
 - **OpenGL ES profile** appears when detection leaves the driver choice open.
@@ -290,43 +255,24 @@ stick to navigate and the south button to select.
 
 #### How the initial resolution is chosen
 
-For a new Pocket PC game, a single VGA or WVGA label in the package filename
-can set the initial resolution. For example, `game-WVGA.cab` selects 480×800
-and `game_800x480.zip` selects landscape. A selected CAB takes precedence
-over the enclosing archive. An unlabelled member inherits the outer hint.
-Multiple conflicting labels or a smaller panel label disable that hint.
-Updates keep the saved resolution, including **Auto**. You can change it
-in **Settings**. The CLI accepts `--screen WIDTHxHEIGHT` as an override.
+New Pocket PC games start with **Auto** unless the package name suggests a
+specific screen. For example, `game-WVGA.cab` selects 480×800 and
+`game_800x480.zip` selects landscape. A selected CAB takes precedence over
+the outer name. An unlabelled CAB inherits the outer hint. Conflicting
+labels or a smaller panel label suppress the hint. Updates retain the saved
+setting, including **Auto**.
 
-**Auto** uses the launch executable. For native ARM Windows CE programs,
-four nearby pairs of 480 and 800 in executable code can suggest WVGA.
-The estimate is skipped for Thumb and managed images, or when the scanner
-finds evidence of another layout. Constants can have other uses, so this
-estimate does not establish which screens a game supports. Without a WVGA
-estimate, a positive `CEUX/HI_RES_AWARE` flag selects VGA (480×640).
-Otherwise the default is QVGA (240×320). An explicit resolution bypasses
-the estimate. Gizmondo keeps its own display rules.
+**Auto** examines the launch executable in this order.
 
-### Child processes in native CLI runs
+1. For native ARM Windows CE GUI programs, the [A32 scanner](../crates/pocket-pe/src/panel.rs)
+   looks for at least four pairs of 480 and 800 in nearby instructions.
+   Conflicting layout evidence rules out WVGA. Unrelated constants can
+   still produce a false match.
+2. A positive `CEUX/HI_RES_AWARE` flag selects VGA (480×640).
+3. Otherwise the default is QVGA (240×320).
 
-With `pockethle run`, a native Pocket PC launcher can start another
-executable through `CreateProcessW`. Each child has its own CPU, thread
-and slice budget. It inherits the mounted guest paths, screen size and
-graphics settings. A child waits until the caller has published its
-handles. If the caller exits first, the CLI cancels that pending start.
-Already released children can outlive their launcher.
-
-Input, frame limits and screenshots follow the foreground process. A
-background helper does not take focus merely by starting. The host window
-stays on the main thread. Closing it or reaching the frame limit stops the
-whole run. Audio and trace files have separate names for each child, such
-as `sound.process-2.wav` alongside `sound.wav`.
-
-A rejected executable returns a launch error to the guest. The caller can
-also inspect a child's nonzero exit code. A worker panic or emulator
-execution error stops the run and reports a CLI error. Windows CE images
-use the session runner. Native CLI runs do not expose the synchronous
-`SDCreateProcess` handoff, and Gizmondo keeps its existing launch path.
+Choose a resolution in **Settings** or pass `--screen WIDTHxHEIGHT` for a
+CLI run to bypass detection. Gizmondo uses its own display rules.
 
 ### Switch an executable or add files
 

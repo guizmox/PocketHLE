@@ -1,7 +1,7 @@
 //! `CreateMsgQueue` and its companions. The queue itself is shared by every
 //! process and lives in `pocket_kernel::message_queue`.
 use super::*;
-use pocket_kernel::message_queue::{PushError, QueueOptions, ReadResult};
+use pocket_kernel::message_queue::{PushError, QueueHandleError, QueueOptions, ReadResult};
 
 const ERROR_OUTOFMEMORY: u32 = 14;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
@@ -39,6 +39,19 @@ fn read_options(ctx: &mut CallCtx<'_>, ptr: u32) -> Result<Option<QueueOptions>,
     }))
 }
 
+fn handle_error(
+    ctx: &mut CallCtx<'_>,
+    error: QueueHandleError,
+) -> Result<DispatchOutcome, KernelError> {
+    fail(
+        ctx,
+        match error {
+            QueueHandleError::Exhausted => ERROR_OUTOFMEMORY,
+            QueueHandleError::InvalidSource => ERROR_INVALID_HANDLE,
+        },
+    )
+}
+
 pub(super) fn create_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, KernelError> {
     let name = ctx.arg_u32(0)?;
     let options = ctx.arg_u32(1)?;
@@ -57,7 +70,10 @@ pub(super) fn create_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome,
         Some(value)
     };
     log::debug!("CreateMsgQueue({name:?}, {options:?})");
-    let (handle, existed) = ctx.kernel.create_message_queue(name, options);
+    let (handle, existed) = match ctx.kernel.create_message_queue(name, options) {
+        Ok(created) => created,
+        Err(error) => return handle_error(ctx, error),
+    };
     set_thread_error(ctx, if existed { ERROR_ALREADY_EXISTS } else { 0 });
     Ok(DispatchOutcome::ReturnedR0(handle))
 }
@@ -69,13 +85,15 @@ pub(super) fn open_msg_queue(ctx: &mut CallCtx<'_>) -> Result<DispatchOutcome, K
     let Some(options) = read_options(ctx, options)? else {
         return fail(ctx, ERROR_INVALID_PARAMETER);
     };
-    let opened = process_handles::process_namespace(ctx.kernel, process).and_then(|pid| {
-        ctx.kernel
-            .open_message_queue(pid, source, options.read_access)
-    });
-    match opened {
-        Some(handle) => Ok(DispatchOutcome::ReturnedR0(handle)),
-        None => fail(ctx, ERROR_INVALID_HANDLE),
+    let Some(pid) = process_handles::process_namespace(ctx.kernel, process) else {
+        return fail(ctx, ERROR_INVALID_HANDLE);
+    };
+    match ctx
+        .kernel
+        .open_message_queue(pid, source, options.read_access)
+    {
+        Ok(handle) => Ok(DispatchOutcome::ReturnedR0(handle)),
+        Err(error) => handle_error(ctx, error),
     }
 }
 

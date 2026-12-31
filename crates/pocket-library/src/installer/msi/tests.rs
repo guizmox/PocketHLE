@@ -159,6 +159,61 @@ fn stream_labels_decode_packed_pairs_and_single_characters() {
     assert_eq!(stream_name("Data1.cab"), "Data1.cab");
 }
 
+fn single_component() -> (Vec<u8>, usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = dir.path().join("wrapper.cab");
+    write_test_cab(&wrapper, &[("File", b"data")]);
+    let bytes = fs::read(wrapper).unwrap();
+    // CFHEADER.coffFiles points to the first CFFILE (size, folder offset).
+    let first = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+    (bytes, first)
+}
+
+#[test]
+fn component_scan_accounts_for_the_actual_folder_offset_before_opening() {
+    let (mut bytes, first) = single_component();
+    let offset = installer::LIMIT as u32 + 1;
+    bytes[first + 4..first + 8].copy_from_slice(&offset.to_le_bytes());
+    let mut archive = cab::Cabinet::new(Cursor::new(bytes.as_slice())).unwrap();
+    let mut budget = installer::LIMIT;
+    assert_eq!(
+        component_cabinets(&mut archive, &mut budget).unwrap_err(),
+        "MSI cabinet scan exceeds size limit"
+    );
+    assert_eq!(budget, installer::LIMIT);
+}
+
+#[test]
+fn cabinet_seeks_accept_eof_and_reject_offsets_past_the_folder() {
+    let (mut bytes, first) = single_component();
+    bytes[first..first + 4].copy_from_slice(&0u32.to_le_bytes());
+    for offset in [4u32, 5] {
+        bytes[first + 4..first + 8].copy_from_slice(&offset.to_le_bytes());
+        let mut archive = cab::Cabinet::new(Cursor::new(bytes.as_slice())).unwrap();
+        let result = archive.read_file("File");
+        if offset == 4 {
+            assert!(result.is_ok());
+        } else {
+            assert_eq!(
+                result.err().unwrap().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+        }
+    }
+}
+
+#[test]
+fn stored_block_length_is_checked_even_without_a_checksum() {
+    let (mut bytes, _) = single_component();
+    // This fixture has a 36-byte CFHEADER and a single CFFOLDER.
+    let block = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    bytes[block..block + 4].fill(0);
+    bytes[block + 6..block + 8].copy_from_slice(&5u16.to_le_bytes());
+    let mut archive = cab::Cabinet::new(Cursor::new(bytes.as_slice())).unwrap();
+    let error = archive.read_file("File").err().unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+}
+
 #[test]
 fn over_limit_components_abort_instead_of_returning_partial_choices() {
     let dir = tempfile::tempdir().unwrap();

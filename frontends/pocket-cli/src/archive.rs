@@ -1,16 +1,5 @@
-//! Auto-extraction of `.cab`, `.zip`, and `.rar` archives so that
-//! `pockethle run game.cab` (or `game.zip` / `game.rar`) just works.
-//!
-//! Pocket PC titles are almost always shipped as a single `.cab` that
-//! contains the executable, helper DLLs and game assets, or as a
-//! `.zip` or `.rar` snapshot of an already-installed program. Both shapes need
-//! the same handling: extract everything into a sandboxed directory,
-//! locate the ARM PE that is the actual game, and mount the directory
-//! as the guest's `\Application\` so `CreateFileW` can find the
-//! resources next to the binary.
-//!
-//! Returned [`Launcher`] keeps the temp directory alive — drop it and
-//! the extracted files are removed.
+//! Resolve a CLI input to a guest executable and its mounts. The returned
+//! [`Launcher`] owns any temporary extraction or library until the run ends.
 
 use std::fs::File;
 use std::io::Read;
@@ -22,7 +11,7 @@ use tempfile::TempDir;
 
 /// Result of preparing an archive (or a plain `.exe`) for emulation.
 pub struct Launcher {
-    /// Absolute path to the PE32 ARM executable to load.
+    /// Path to the guest executable to load.
     pub exe: PathBuf,
     /// If we extracted an archive, the directory holding all
     /// extracted files. Mount this as `\Application\` so the guest's
@@ -70,15 +59,9 @@ pub struct Launcher {
     _tempdir: Option<TempDir>,
 }
 
-/// Inspect `path` and produce a [`Launcher`].
-///
-/// * `.cab` — extract via [`pocket_core::cab::extract_with_header`]
-///   and pick the largest ARM or MIPS PE.
-/// * `.zip` / `.rar` — extract every entry, pick the largest ARM or MIPS PE.
-/// * anything else — treated as a PE on disk, no extraction.
-///
-/// Returns an error if no ARM PE is found. The user can still call
-/// `pockethle pe-info` for diagnostics on a single file.
+/// Run a PE directly or prepare a CAB or recognized InstallShield package.
+/// ZIP and RAR prefer a guest executable. Without one they use the same
+/// temporary library as MSI inputs, which must resolve without user choices.
 pub fn prepare(path: &Path) -> Result<Launcher> {
     let kind = ArchiveKind::detect(path);
     match kind {

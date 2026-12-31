@@ -131,12 +131,18 @@ impl<'a, R: Read + Seek> FolderReader<'a, R> {
         if new_offset > 0 {
             // TODO: If folder is uncompressed, we should just jump straight to
             // the correct block without "decompressing" those in between.
-            while self.data_blocks[self.current_block_index].cumulative_size
-                < new_offset
+            while self.current_block_index < self.num_data_blocks
+                && self.data_blocks[self.current_block_index].cumulative_size
+                    < new_offset
             {
                 self.current_block_index += 1;
                 self.load_block()?;
             }
+        }
+        if self.current_block_index == self.num_data_blocks
+            && new_offset > self.current_block_start()
+        {
+            invalid_data!("File offset exceeds cabinet folder length");
         }
         debug_assert!(new_offset >= self.current_block_start());
         self.current_offset_within_block =
@@ -214,6 +220,9 @@ impl<'a, R: Read + Seek> FolderReader<'a, R> {
         self.current_block_data = self
             .decompressor
             .decompress(compressed_data, block.uncompressed_size as usize)?;
+        if self.current_block_data.len() != block.uncompressed_size as usize {
+            invalid_data!("Cabinet block length differs from its declaration");
+        }
         Ok(())
     }
 }

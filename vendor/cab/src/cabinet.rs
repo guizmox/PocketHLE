@@ -156,7 +156,7 @@ impl<R: Read + Seek> Cabinet<R> {
             Some(file_entry) => {
                 let folder_index = file_entry.folder_index as usize;
                 let file_start_in_folder =
-                    file_entry.uncompressed_offset as u64;
+                    file_entry.uncompressed_offset() as u64;
                 let size = file_entry.uncompressed_size() as u64;
                 let mut folder_reader = self.read_folder(folder_index)?;
                 folder_reader

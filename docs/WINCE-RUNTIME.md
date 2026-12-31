@@ -64,56 +64,41 @@ does not by itself restrict export availability.
   by a CER1 module also constrain the heap and thread stacks before the DLL is
   loaded. Runtime mapping validates and charges each range.
 
-- Child applications run with separate CPU, heaps and GUI state and share
-  the device VFS, registry and service context. CreateProcess separates the
-  resolved executable from the WinMain arguments. When PROCESS_INFORMATION
-  is absent, the executor closes the unused handles before releasing the
-  startup gate. Exited child processes become signaled after host teardown.
-
 ### Concurrent child startup
 
-For a regular session launch, the runner acknowledges a loaded image while
-the child waits at its startup gate. On re-entry, `CreateProcessW` checks the
-guest stack and output again. It writes the four `PROCESS_INFORMATION`
-fields before publishing the handles and opening the gate. `ShellExecuteEx`
-uses the same publication path and only retains a process handle when
-`SEE_MASK_NOCLOSEPROCESS` is set. A missing child mapping fails with
-`ERROR_INVALID_HANDLE`. If publication fails, the caller requests termination
-of a still-held child before releasing its gate. Image allocation failures
-propagate through the normal kernel error path.
+Each child has its own CPU, heaps and GUI. Processes share the device VFS,
+registry and services. `LaunchQueue` holds one pending request and a separate
+suspended child. A busy slot fails with `ERROR_BUSY` before handle allocation.
+A restored child takes priority over a pending request.
 
-The gate and the guest thread's suspend count have separate lifetimes.
-`CREATE_SUSPENDED` keeps the primary thread suspended after publication.
-An ordinary launch lets both processes proceed. PocketHLE does not wait for
-the child to execute a first quantum, open a queue or reach a blocking call.
-The runner's loading timeout protects the host during setup. It does not
-choose which guest runs next. No specific ordering between the parent's next
-instruction and the child's first instruction is assumed.
+The [launch handler](../crates/pocket-winceapi/src/coredll/child_launch.rs)
+keeps the loaded child behind a gate while publishing the result.
 
-Waits and exit-code queries consult the same shared exit state. Primary
-thread exit can be observed while the host is still releasing the child's
-resources. Process completion becomes visible after that teardown.
+1. `CreateProcessW` separates the executable from the WinMain arguments.
+   On re-entry it rechecks the stack and writes all four fields if the
+   caller supplied `PROCESS_INFORMATION`. `ShellExecuteEx` retains a process
+   handle only for `SEE_MASK_NOCLOSEPROCESS`.
+2. The caller closes unused handles before release. Missing child mappings
+   yield `ERROR_INVALID_HANDLE`. Failed publication requests termination of
+   a still-held child. Image allocation errors follow the kernel error path.
+3. Opening the gate preserves the primary thread's `CREATE_SUSPENDED` count.
+   Otherwise either process can run next. The host loading timeout imposes
+   no guest scheduling order.
 
-See the [launch code](../crates/pocket-winceapi/src/coredll/child_launch.rs)
-and [guest API tests](../crates/pocket-winceapi/src/coredll/child_launch_tests.rs).
+Waits and exit-code queries share exit state. Primary thread exit can be
+visible before process completion, which follows host teardown.
 
 ### Foreground ownership across processes
 
-Desktop and Android keep the launching process in front while a concurrent
-child loads. A background helper can open queues and service requests without
-interrupting held input. The first visible window intersecting the screen,
-completed graphics presentation or direct framebuffer transfer gives the
-child one opportunity to take the foreground from its parent. A backlight
-change or host refresh alone leaves ownership unchanged.
+Loading a concurrent child leaves the parent in front. A visible window
+intersecting the screen, completed presentation or direct framebuffer
+transfer gives the child one chance to claim the display from that parent.
+A sibling already in front keeps it. Explicit activation observed by the
+child consumes the opportunity. Backlight changes and host refreshes alone
+do not qualify. Inline launches transfer control while the parent is suspended.
 
-The transfer succeeds only while the launching parent still owns the
-foreground. Explicit activation consumes the opportunity. A sibling that
-already owns the display keeps it, and repainting cannot repeat the transfer.
-The frontend checks ownership before polling input and clears held keys,
-pointer capture, repeats and motion state on observed focus loss. Inline
-launches still transfer control while the parent is suspended.
-
-This is PocketHLE's session policy. See the [child lifecycle tests](../crates/pocket-session/src/launch/child_tests.rs)
+Desktop and Android clear held input on observed focus loss. See the
+[child lifecycle tests](../crates/pocket-session/src/launch/child_tests.rs)
 and [checkpoint format](SNAPSHOT-WINCE-FORMAT.md#pending-foreground-transfer).
 
 ### Image and thread lifetimes
@@ -288,44 +273,40 @@ nonlocal return distinct when changing an owner.
 
 ### COREDLL C++ imports and RTTI
 
-The [COREDLL ordinal table](../crates/pocket-winceapi/data/coredll-ordinals.json)
-gives names to imports. A CE image's ordinal table takes precedence, including
-missing entries. Resolving a name alone does not establish API support.
-Callable exports use the [dispatch policy](../crates/pocket-winceapi/src/dispatch_policy.rs).
-A missing handler can use an available native implementation where the loader
-permits it. Otherwise the normal unimplemented-call policy applies. The two
-private `type_info` copy operations (bundled 1568 and 1569) have no HLE
-implementation. Bundled 1825 now uses the existing `SetStretchBltMode` handler.
+A CE image's ordinal table takes precedence over the [bundled names](../crates/pocket-winceapi/data/coredll-ordinals.json),
+including missing entries. [Dispatch](../crates/pocket-winceapi/src/dispatch_policy.rs)
+uses a handler or an allowed native implementation, then the unimplemented-call
+policy. The private `type_info` copies (1568–1569) lack HLE handlers.
 
-The [C++ runtime](../crates/pocket-winceapi/src/cpp_runtime.rs) binds the
-main image's static `std::exception` and `type_info` vtable imports as data
-(bundled 1579 and 1580). It uses the architecture's ordinal lookup before
-applying image overrides. A missing runtime service fails binding. Dynamic
-data lookup through `GetProcAddress` is outside this binding path. Each
-exception owns its copied message. Assignment prepares the new copy before
-releasing the old one. A borrowed message stays borrowed. Simple decorated
-names can be displayed as basic or qualified types. Complex templates retain
+The [C++ runtime](../crates/pocket-winceapi/src/cpp_runtime.rs) binds static
+main-image imports for the `std::exception` and `type_info` vtables (1579–1580)
+as data. Binding requires the runtime service and excludes dynamic
+`GetProcAddress` lookup. Assignment copies owned messages before releasing
+old storage and preserves borrowed messages. Complex type names retain
 their decorated spelling.
 
-[RTTI](../crates/pocket-winceapi/src/cpp_runtime/rtti.rs) uses legacy 32-bit
-MSVC absolute descriptors, the source subobject and its signed vfptr delta,
-and preorder base ranges. A public target must be unique for that source.
-Repeated paths to one virtual subobject can share an address. Inaccessible
-paths are excluded. The walker accepts up to 4096 descriptors and requires
-a NUL within 4096 bytes for a type name or message. Unreadable displacements,
-malformed ranges and allocation errors reach the session diagnostic.
-A normal failed pointer cast returns null. A failed reference cast raises
-`std::bad_cast` and null `typeid` raises `std::bad_typeid`.
+[RTTI](../crates/pocket-winceapi/src/cpp_runtime/rtti.rs) reads legacy 32-bit
+MSVC absolute descriptors. The source subobject, signed vfptr delta and
+preorder base ranges identify a unique accessible target. Paths to one
+virtual subobject can share an address. The walker accepts 4,096 descriptors.
+Names and messages require a NUL within 4,096 bytes.
 
-Each generated throw has separate guest storage. The legacy ARM language
-handler runs the recorded destructor after the catch. Its private destructor
-releases both the message and the synthetic object. The ordinary destructor
-leaves caller-owned storage intact. `uncaught_exception` observes active
-C++ cleanup and catch-copy callbacks on the calling thread, excluding the
-catch body and final destruction. The callback phases and guest data live
-in existing snapshot roots. Older callback phases can resume, but lack the
-new propagation marker. No MIPS exception unwinder is provided. SEH trace
-collection skips unavailable registers and cannot abort dispatch.
+| Condition | Result |
+| --- | --- |
+| Ordinary cast failure | Null for a pointer, `std::bad_cast` for a reference |
+| Null operand to `typeid` | `std::bad_typeid` |
+| Unreadable displacements, malformed ranges or allocation failure | Session diagnostic |
+
+Generated throws own separate guest storage. The ARM handler runs the
+recorded destructor after the catch. Only the private destructor frees the
+synthetic object itself. Catch matching uses throw metadata. The synthetic
+vtables lack complete-object locators for subsequent RTTI queries.
+
+`uncaught_exception` tracks cleanup and catch-copy callbacks on the calling
+thread, excluding the catch body and final destruction. Existing snapshot
+roots retain callback phases and guest data. Older phases lack the propagation
+marker. MIPS exception unwinding is unsupported. SEH tracing skips unavailable
+registers without interrupting dispatch.
 
 ## VFS and stores
 
@@ -525,33 +506,21 @@ keeps record `0x081d`, version 1, one raw `u32` independent of focus.
 
 #### Showing a secondary window
 
-For a native secondary top-level window on the calling thread, an activating
-`ShowWindow` sends `WM_ACTIVATE(WA_INACTIVE)` to the previous local window
-and `WM_ACTIVATE(WA_ACTIVE)` to the new one. Each message identifies the
-other window in `lParam`. The [WM_ACTIVATE contract](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-activate)
-describes the order for a shared input queue. PocketHLE uses the owning
-thread as the boundary for synchronous delivery. This path does not implement
-asynchronous activation between input queues.
+When `ShowWindow` changes the active window, the [activation handler](../crates/pocket-winceapi/src/coredll/window_activation.rs)
+sends `WM_ACTIVATE` to the previous window if it still exists on the calling
+thread (`WA_INACTIVE`), then to the eligible secondary top-level window
+(`WA_ACTIVE`). Each receives the other HWND in `lParam`. Cross-queue
+asynchronous activation is unsupported.
 
-After either callback the target must still be active, visible, enabled and
-owned by the calling thread. Focus inside the new window does not suppress
-its activation message. A control that received focus during either callback
-keeps it. Otherwise the existing `SetFocus` path delivers the focus change
-before return. Repeating the show of an active window preserves a cleared
-focus. Main-window startup and the dialog manager retain their own sequences.
+After each callback the target must remain active, visible, enabled and
+owned by the caller. Focus already inside the target is preserved. Otherwise
+`SetFocus` runs before return. Showing an already active window preserves
+cleared focus. Main-window startup and dialogs have separate sequences.
+Invalid callback phases or missing services release the shared callback
+frame and report a dispatch failure.
 
-The [activation handler](../crates/pocket-winceapi/src/coredll/window_activation.rs)
-uses the shared WinCE callback frame. It needs no additional snapshot record.
-A missing service or invalid activation phase releases the frame and surfaces
-the dispatch failure to the session. Ordinary guest pointer errors keep the
-existing API error policy.
-
-For native windows, repeating `MoveWindow` with unchanged bounds does not add
-another paint request. Existing invalidations remain pending.
-
-Run `cargo test --locked -p pocket-winceapi --lib window_activation_tests`
-for the dispatch order, callback interruptions, focus ownership, error cleanup
-and repaint checks.
+For native windows, `MoveWindow` with unchanged bounds preserves pending
+invalidations without requesting another repaint.
 
 ## Bitmap transfers and compatibility responses
 
@@ -587,8 +556,8 @@ on output memory or state after an apparent success.
 | `CacheSync` | `1` | Compatibility hint. Test code modification and translation invalidation. |
 
 The SIP handlers validate the keyboard identifier and return status 1.
-SetROP2 and SetStretchBltMode track valid selections per DC and return the
-previous mode. SaveDC and RestoreDC include those selections. Disk snapshots
+`SetROP2` and `SetStretchBltMode` (bundled ordinal 1825 for the latter)
+track valid selections per DC and return the previous mode. SaveDC and RestoreDC include those selections. Disk snapshots
 retain the previous schema and restore default modes. The rasterizer does
 not yet implement every selected operation or filter.
 
@@ -647,32 +616,28 @@ results where their backing service is missing.
 
 ### CE point-to-point message queues
 
-Each handle identifies a reader or a writer in its owning process. A named
-`CreateMsgQueue` joins a live queue on the same emulated device and reports
-`ERROR_ALREADY_EXISTS`. The first creator sets the limits. `OpenMsgQueue`
-uses a process and a live source handle to select the queue, then takes the
-access direction from the supplied options. Closing an endpoint or exiting
-its process invalidates that handle even while peers retain the queue.
+Each process owns [reader or writer handles](../crates/pocket-kernel/src/message_queue.rs).
+`CreateMsgQueue` joins a live device queue by name, retains its original
+limits and reports `ERROR_ALREADY_EXISTS`. `OpenMsgQueue` selects a live
+source by PID and handle, then uses the requested direction. Closing a
+handle or exiting its process leaves other endpoints intact.
 
-Alerts precede regular messages, with FIFO order within each group. A short
-buffer or a failed guest copy leaves the message pending. After the last
-writer exits, readers can drain pending messages before receiving
-`ERROR_PIPE_NOT_CONNECTED`. A reader that has never seen a writer can wait
-for service notifications. `MSGQUEUE_ALLOW_BROKEN` allows absent peers.
-A full guest queue uses the caller's timeout. A zero timeout polls, finite
-waits retain a single deadline across retries, and `INFINITE` has no deadline.
+Alerts precede regular messages, FIFO within each group. A short buffer or
+failed copy leaves the message pending. Readers can await service notifications
+before the first writer. After the last writer leaves they drain the queue,
+then receive `ERROR_PIPE_NOT_CONNECTED` unless `MSGQUEUE_ALLOW_BROKEN` allows
+absent peers. Zero timeout polls, finite waits retain one deadline across
+retries and `INFINITE` has no deadline.
 
-PocketHLE expects a 20-byte `MSGQUEUEOPTIONS` and a 28-byte `MSGQUEUEINFO`
-with initialized size fields. Invalid layouts, inaccessible argument ranges
-and a zero creation message size return `ERROR_INVALID_PARAMETER` under the
-emulator's validation policy. Lazy image allocation failures propagate to the
-kernel. The precise error mapping for malformed structures has not been
-verified on a CE device.
+| Emulator validation | Result |
+| --- | --- |
+| Invalid argument range, incorrect size field (20-byte `MSGQUEUEOPTIONS`, 28-byte `MSGQUEUEINFO`) or zero message size at creation | `ERROR_INVALID_PARAMETER` |
+| Guest count limit reached | Wait according to timeout. Zero count means unlimited. |
+| Host limits exceeded (65,536 entries including empty messages, 64 MiB payload per queue) or handle space exhausted | `ERROR_OUTOFMEMORY` |
+| More than 65,535 readers or writers | Clamp the corresponding 16-bit info field only. Keep exact live counts. |
 
-Zero maximum message count means no guest count limit. Host safeguards cap
-each queue at 65,536 entries and 64 MiB of payload, including queues with a
-guest count limit. Empty messages consume an entry. Exceeding a host limit
-returns `ERROR_OUTOFMEMORY`. These bounds do not model CE physical memory.
+Lazy image allocation errors propagate to the kernel. Malformed-input error
+codes have not been verified on CE hardware.
 
 ### PocketPC device identity
 
@@ -716,14 +681,10 @@ does not exercise media playback. Unit fixtures exercise
 PE, VFS, handles, callbacks, memory and restore independently of image
 availability. See [validation evidence](testing/README.md) for test scope.
 
-### Input and child process ownership
+### Input ownership
 
 ShellKeyboard keeps a deferred show request across temporary loss of focus.
 Dismissing the panel cancels that request. A touch that dismissed the panel
 still owns the matching pointer release. WindowAux pairs a low-level keyboard
 hook with its desktop registration and matches callback returns by thread,
 thunk and saved stack pointer, even after unregistration.
-
-LaunchQueue has one pending slot and a separate suspended child. A second
-launch while the slot is occupied fails with ERROR_BUSY before allocating
-handles. A restored child retains priority over a pending request.
