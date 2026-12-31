@@ -146,6 +146,7 @@ pub struct KernelSnapshot {
     0x050d, 1 => gapi_keys_queried: bool;
     0x050e, 1 => gapi_action_key: u16;
     0x050f, 1 => shell_toolbars: HashMap<u32, shell_menu::Toolbar> = HashMap::new();
+    0x0519, 1 => pending_foreground_parent: Option<u32> = None;
     // Scheduler and continuations.
     0x0601, 1 => schedule: ScheduleSnapshot;
     0x0602, 1 => timed_send: crate::timed_send::State = crate::timed_send::State::default();
@@ -583,6 +584,7 @@ impl KernelState {
             hardware_keyboard_disabled: self.hardware_keyboard_disabled,
             gx_draw_active: self.display_sync.drawing,
             gx_draw_thread: self.display_sync.owner,
+            pending_foreground_parent: self.display_sync.pending_foreground_parent,
             gx_explicit_present: self.display_sync.explicit_present,
             gx_guest_signature: self.display_sync.signature,
             gles_strings: self.gles_strings.clone(),

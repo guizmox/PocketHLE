@@ -18,6 +18,58 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Track observed ownership locally. Only the outstanding first display
+/// belongs to the guest checkpoint, in DisplaySync.
+#[derive(Default)]
+pub(super) struct DisplayClaim {
+    owned: bool,
+}
+
+impl DisplayClaim {
+    /// Called before draining host input. Report a loss exactly once, so the
+    /// frontend can also discard its process-local motion state.
+    pub(super) fn update(
+        &mut self,
+        state: &mut KernelState,
+        pid: u32,
+        foreground: &AtomicU32,
+    ) -> bool {
+        let mut owner = foreground.load(Ordering::Acquire);
+        if let Some(parent) = state.display_sync.pending_foreground_parent {
+            if owner == pid {
+                // Explicit activation already selected this process.
+                state.display_sync.pending_foreground_parent = None;
+            } else if shows_output(state) {
+                // A later foreground selection wins, even if the child took
+                // a long time to draw. Repainting never retries a lost claim.
+                state.display_sync.pending_foreground_parent = None;
+                owner = match foreground.compare_exchange(
+                    parent,
+                    pid,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => pid,
+                    Err(current) => current,
+                };
+            }
+        }
+        let lost = self.owned && owner != pid;
+        self.owned = owner == pid;
+        if lost {
+            state.reset_foreground_input();
+        }
+        lost
+    }
+}
+
+fn shows_output(state: &KernelState) -> bool {
+    // A dirty revision can also mean a backlight change or a host refresh.
+    state.display_sync.direct_frames() != 0
+        || state.framebuffer.presentation_stats.completed() != 0
+        || crate::ce::has_visible_window(state)
+}
+
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const INVALID_IMAGE: u32 = 0xc0000135;
 
@@ -251,7 +303,7 @@ pub fn dispatch<H: ChildHost>(
         }
     };
     if request.concurrent {
-        let result = start_concurrent(host, state, &request, parent, foreground, context, child);
+        let result = start_concurrent(host, &request, parent, foreground, context, child);
         publish_launch(state, &request, result);
     } else {
         run_inline(host, state, &request, parent, &foreground, context, child);
@@ -260,7 +312,6 @@ pub fn dispatch<H: ChildHost>(
 
 fn start_concurrent<H: ChildHost>(
     host: &mut H,
-    state: &mut KernelState,
     request: &ProcessLaunch,
     parent: u32,
     foreground: Arc<AtomicU32>,
@@ -269,33 +320,22 @@ fn start_concurrent<H: ChildHost>(
 ) -> Result<u32, u32> {
     let table = child.handles.table.clone();
     let (tx, rx) = mpsc::channel();
-    child.startup = Some(ProcessStartup::new(
-        table.clone(),
-        request.command_line.clone(),
-        Some(tx),
-    ));
+    let mut startup = ProcessStartup::new(table.clone(), request.command_line.clone(), Some(tx));
+    startup.foreground_parent = Some(parent);
+    child.startup = Some(startup);
     let clock = match H::FRONTEND {
         Frontend::Desktop => Clock::Inherit,
         Frontend::Android => Clock::Host,
     };
     let mut hook = host.new_child_hook();
-    let job = spawn_job(
-        table.clone(),
-        parent,
-        foreground.clone(),
-        clock,
-        move || hook.run_child(context, child),
-    );
+    let job = spawn_job(table.clone(), parent, foreground, clock, move || {
+        hook.run_child(context, child)
+    });
     match job {
         Ok(job) => {
             // Even failed or timed-out children remain owned until joined.
             host.track_child(job);
-            wait_ready(&table, rx, START_TIMEOUT).map(|()| {
-                foreground.store(table.process_id(), Ordering::Release);
-                state.reset_foreground_input();
-                host.reset_child_input();
-                request.process_handle
-            })
+            wait_ready(&table, rx, START_TIMEOUT).map(|()| request.process_handle)
         }
         Err(_) => {
             table.set_exit(None, 0xc0000017);

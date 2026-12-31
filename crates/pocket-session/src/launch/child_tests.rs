@@ -160,6 +160,7 @@ impl ChildHost for Host {
     }
     fn run_child(&mut self, _: (), child: ChildProcess) -> ((), u32) {
         let mut startup = child.startup.unwrap();
+        assert_eq!(startup.foreground_parent, Some(1));
         assert!(startup.ready(&AtomicBool::new(false)));
         ((), 9)
     }
@@ -185,7 +186,7 @@ fn scheduled_worker_is_tracked_before_release_and_joined() {
     let foreground = Arc::new(AtomicU32::new(parent));
     dispatch(&mut host, &mut state, req, parent, foreground.clone());
     assert_eq!(host.jobs.len(), 1);
-    assert_eq!(host.resets, 1);
+    assert_eq!(host.resets, 0);
     assert!(table.start_allowed());
     assert!(!pocket_core::child_jobs::finish(
         &mut host.jobs,
@@ -249,5 +250,103 @@ fn concurrent_requests_and_inline_fallback_are_dispatched_once() {
         assert_eq!(ready.concurrent, concurrent);
         assert!(launched && !deferred);
         assert!(state.take_process_launch().is_none());
+    }
+}
+
+fn pending_child() -> KernelState {
+    let mut parent = fresh_kernel();
+    let (handle, _) = parent.object_handles.new_child().unwrap();
+    let mut child = fresh_kernel();
+    child
+        .attach_handle_context(parent.child_handle_context(handle).unwrap())
+        .unwrap();
+    child.display_sync.pending_foreground_parent = Some(1);
+    child
+}
+
+#[test]
+fn first_visible_window_transfers_focus_and_releases_input_once() {
+    let foreground = AtomicU32::new(1);
+    let mut parent = fresh_kernel();
+    let mut child = pending_child();
+    let mut parent_display = DisplayClaim::default();
+    let mut display = DisplayClaim::default();
+    parent.pressed_keys[37] = true;
+    assert!(!parent_display.update(&mut parent, 1, &foreground));
+    child.framebuffer.set_backlight_level(14);
+    child.framebuffer.mark_dirty();
+    for (visible, rect) in [
+        (false, (0, 0, 10, 10)),
+        (true, (0, 0, 0, 10)),
+        (true, (-20, 0, 10, 10)),
+        (true, (i32::MAX, 0, 10, 10)),
+    ] {
+        child.window_rects.insert(5, rect);
+        child.window_visibility.insert(5, visible);
+        assert!(!display.update(&mut child, 2, &foreground));
+        assert_eq!(foreground.load(Ordering::Acquire), 1);
+        assert!(parent.pressed_keys[37]);
+    }
+    child.window_rects.insert(5, (-1, 0, 10, 10));
+    assert!(!display.update(&mut child, 2, &foreground));
+    assert_eq!(foreground.load(Ordering::Acquire), 2);
+    assert!(parent_display.update(&mut parent, 1, &foreground));
+    assert!(!parent.pressed_keys[37]);
+    assert!(!parent_display.update(&mut parent, 1, &foreground));
+    foreground.store(1, Ordering::Release);
+    assert!(display.update(&mut child, 2, &foreground));
+    assert!(!display.update(&mut child, 2, &foreground));
+    assert_eq!(foreground.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn first_graphics_output_can_claim_once_but_cannot_replace_a_sibling() {
+    for direct in [true, false] {
+        for owner in [1, 2, 3] {
+            let foreground = AtomicU32::new(owner);
+            let mut child = pending_child();
+            let mut display = DisplayClaim::default();
+            if direct {
+                child.display_sync.count_direct_frame();
+            } else {
+                child.framebuffer.presentation_stats.record_present();
+            }
+            display.update(&mut child, 2, &foreground);
+            assert_eq!(
+                foreground.load(Ordering::Acquire),
+                if owner == 1 { 2 } else { owner }
+            );
+            assert_eq!(child.display_sync.pending_foreground_parent, None);
+            foreground.store(1, Ordering::Release);
+            display.update(&mut child, 2, &foreground);
+            assert_eq!(foreground.load(Ordering::Acquire), 1);
+        }
+    }
+}
+
+#[test]
+fn restore_distinguishes_first_output_from_returned_focus() {
+    let mut child = pending_child();
+    let foreground = AtomicU32::new(1);
+    for expected in [2, 1] {
+        let saved = child.capture_snapshot().unwrap();
+        let mut restored = fresh_kernel();
+        saved.restore(&mut restored).unwrap();
+        restored.framebuffer.presentation_stats.record_present();
+        DisplayClaim::default().update(&mut restored, 2, &foreground);
+        assert_eq!(foreground.load(Ordering::Acquire), expected);
+        foreground.store(1, Ordering::Release);
+        child = restored;
+    }
+}
+
+#[test]
+fn invalid_foreground_parent_fails_restore() {
+    for pid in [0, 2, 3] {
+        let mut child = pending_child();
+        child.display_sync.pending_foreground_parent = Some(pid);
+        let saved = child.capture_snapshot().unwrap();
+        let error = saved.restore(&mut fresh_kernel()).err().unwrap();
+        assert!(error.contains("foreground parent"), "{error}");
     }
 }

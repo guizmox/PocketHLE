@@ -97,6 +97,25 @@ resources. Process completion becomes visible after that teardown.
 See the [launch code](../crates/pocket-winceapi/src/coredll/child_launch.rs)
 and [guest API tests](../crates/pocket-winceapi/src/coredll/child_launch_tests.rs).
 
+### Foreground ownership across processes
+
+Desktop and Android keep the launching process in front while a concurrent
+child loads. A background helper can open queues and service requests without
+interrupting held input. The first visible window intersecting the screen,
+completed graphics presentation or direct framebuffer transfer gives the
+child one opportunity to take the foreground from its parent. A backlight
+change or host refresh alone leaves ownership unchanged.
+
+The transfer succeeds only while the launching parent still owns the
+foreground. Explicit activation consumes the opportunity. A sibling that
+already owns the display keeps it, and repainting cannot repeat the transfer.
+The frontend checks ownership before polling input and clears held keys,
+pointer capture, repeats and motion state on observed focus loss. Inline
+launches still transfer control while the parent is suspended.
+
+This is PocketHLE's session policy. See the [child lifecycle tests](../crates/pocket-session/src/launch/child_tests.rs)
+and [checkpoint format](SNAPSHOT-WINCE-FORMAT.md#pending-foreground-transfer).
+
 ### Image and thread lifetimes
 
 The ARM EXE loader reserves pages and completes aliases and IAT fixups before

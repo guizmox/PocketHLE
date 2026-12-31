@@ -13,6 +13,8 @@ use std::time::Duration;
 use std::{fs, io};
 
 pub struct ProcessStartup {
+    /// Only concurrent launches defer ownership until the first display.
+    pub(super) foreground_parent: Option<u32>,
     ack: Option<Sender<Result<(), u32>>>,
     table: HandleTable,
     command_line: String,
@@ -26,6 +28,7 @@ impl ProcessStartup {
         ack: Option<Sender<Result<(), u32>>>,
     ) -> Self {
         Self {
+            foreground_parent: None,
             table,
             command_line,
             ack,
@@ -123,6 +126,7 @@ impl NativeLaunch<'_> {
         process.state.launches.enable();
         let pid = process.state.object_handles.process_id();
         if let Some(child) = startup {
+            process.state.display_sync.pending_foreground_parent = child.foreground_parent;
             emu.set_startup_command_line(&child.command_line)
                 .map_err(|error| {
                     let message = match program.frontend {

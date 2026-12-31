@@ -3,6 +3,9 @@
 use std::collections::HashMap;
 #[derive(Default)]
 pub struct DisplaySync {
+    /// A concurrent child can take the foreground from its launching parent
+    /// once, on first visible output. Inline launches already own the display.
+    pub pending_foreground_parent: Option<u32>,
     /// How many frames the guest has presented by writing the raw
     /// framebuffer with a `memcpy` we caught synchronously, rather
     /// than with the plain stores that only the polling read-back in

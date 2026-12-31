@@ -173,6 +173,7 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x0516` | 1 | Optional | Graphics | `all_keys` |
 | `0x0517` | 1 | Optional | Graphics | `hardware_keyboard_disabled` |
 | `0x0518` | 1 | Optional | Graphics | `main_panel_lock` |
+| `0x0519` | 1 | Optional | Graphics | `pending_foreground_parent` |
 | `0x0601` | 1 | Required | Scheduler and continuations | `schedule` |
 | `0x0602` | 1 | Optional | Scheduler and continuations | `timed_send` |
 | `0x0603` | 1 | Optional | Scheduler and continuations | `fibers` |
@@ -298,6 +299,18 @@ See [`snapshot_fields!`](../crates/pocket-snapshot/src/fields.rs) for flag handl
 | `0x090b` | 1 | Required | Devices and notifications | `battery_alerts` |
 | `0x090c` | 1 | Optional | Devices and notifications | `ipv4` |
 | `0x090d` | 1 | Optional | Devices and notifications | `msg_queue_links` |
+
+### Pending foreground transfer
+
+Optional record `0x0519` contains the launching parent's process ID while a
+concurrent child awaits its first display. Device process IDs increase with
+creation order. The parent ID must be nonzero and smaller than the child's
+ID, even if the parent has since exited. After the first display or explicit
+activation the value is `None`. Older checkpoints omit this record and keep
+their saved foreground selection without a new automatic transfer.
+
+The device archive retains the current foreground separately. The frontend
+rebuilds its input ownership observation locally after restore.
 
 ### CE point-to-point message queues
 

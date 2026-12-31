@@ -37,6 +37,7 @@ pub struct Lifecycle {
     pub startup_exit: ExitPhase,
     pub runtime_error: Option<String>,
     launched_child: bool,
+    display: super::child::DisplayClaim,
 }
 impl Default for Lifecycle {
     fn default() -> Self {
@@ -46,6 +47,7 @@ impl Default for Lifecycle {
             startup_exit: ExitPhase::Normal,
             runtime_error: None,
             launched_child: false,
+            display: Default::default(),
         }
     }
 }
@@ -75,6 +77,7 @@ impl Lifecycle {
             failure,
             exit: &mut self.startup_exit,
             launched_child: &mut self.launched_child,
+            display: &mut self.display,
             synchronous_launch,
             has_image,
         }
@@ -112,6 +115,7 @@ pub struct Runtime<'a> {
     pub failure: &'a SessionFailure,
     pub exit: &'a mut ExitPhase,
     pub launched_child: &'a mut bool,
+    display: &'a mut super::child::DisplayClaim,
     /// None when the frontend does not install a synchronous checkpoint handler.
     pub synchronous_launch: Option<&'a mut bool>,
     pub has_image: bool,
@@ -131,15 +135,22 @@ pub fn run_pending_child<H: Host>(hook: &mut H, state: &mut KernelState) {
     super::child::dispatch(hook, state, request, parent, foreground);
 }
 
-/// Snapshot the environment before reaping children. Read focus afterwards
-/// because a completed child can return ownership to its parent.
-pub fn frame_environment<H: Host>(hook: &mut H, state: &KernelState) -> Option<Environment> {
+/// Resolve display ownership before either frontend polls for input.
+/// A completed child can return ownership again while being reaped.
+pub fn frame_environment<H: Host>(hook: &mut H, state: &mut KernelState) -> Option<Environment> {
     let runtime = hook.runtime();
-    runtime
+    let pid = *runtime.pid;
+    let environment = runtime
         .environment
         .as_ref()
-        .filter(|env| env.active_for(*runtime.pid, state))
-        .cloned()
+        .filter(|env| env.active_for(pid, state))
+        .cloned();
+    if !runtime.stop.load(std::sync::atomic::Ordering::Acquire)
+        && runtime.display.update(state, pid, runtime.foreground)
+    {
+        hook.reset_child_input();
+    }
+    environment
 }
 
 pub fn pumps_frame_input(

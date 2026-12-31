@@ -447,13 +447,12 @@ fn is_service(pid: u32) -> bool {
     pid & 0x8000_0000 != 0
 }
 
-#[cfg(feature = "snapshots")]
-fn has_visible_window(state: &KernelState) -> bool {
+pub(crate) fn has_visible_window(state: &KernelState) -> bool {
     state
         .controls
         .panel_handles()
-        .any(|h| state.controls.panel(h).is_some_and(|p| p.visible))
-        || state.window_rects.keys().any(|&h| {
+        .chain(state.window_rects.keys().copied())
+        .any(|h| {
             state.window_tree_visible(h, |_| false)
                 && state
                     .native_window_screen_rect(h)

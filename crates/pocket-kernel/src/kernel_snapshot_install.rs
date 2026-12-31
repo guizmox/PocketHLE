@@ -134,6 +134,7 @@ impl KernelSnapshot {
         };
         // A cold host has no outstanding upload, even if the guest was drawing.
         state.display_sync = crate::DisplaySync {
+            pending_foreground_parent: self.pending_foreground_parent,
             pending_copy: false,
             direct_frames: self.direct_fb_frames,
             column_major: self.gapi_column_major,

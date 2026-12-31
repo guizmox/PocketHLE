@@ -716,6 +716,7 @@ pub(crate) mod tests {
         }
         .unwrap();
         let child_state = &mut child.process.as_mut().unwrap().state;
+        child_state.display_sync.pending_foreground_parent = Some(1);
         let writer = child_state.open_message_queue(1, reader, false).unwrap();
         child_state.msg_queues[&writer]
             .push(b"ordinary".to_vec(), false)
@@ -855,6 +856,7 @@ pub(crate) mod tests {
                     .unwrap()
                     .signalled
             );
+            assert_eq!(state.display_sync.pending_foreground_parent, Some(1));
             state.msg_queues[&writer]
                 .push(b"resumed".to_vec(), false)
                 .unwrap();
@@ -896,7 +898,9 @@ pub(crate) mod tests {
             .signalled = true;
         barrier.wait();
         peer.join().unwrap();
-        let queue = &parent.process.as_ref().unwrap().state.msg_queues[&reader];
+        let state = &parent.process.as_ref().unwrap().state;
+        assert_eq!(state.display_sync.pending_foreground_parent, None);
+        let queue = &state.msg_queues[&reader];
         assert_eq!(queue.info().peak_messages, 3);
         assert_eq!(queue.pop(), Some((b"urgent".to_vec(), true)));
         assert_eq!(queue.pop(), Some((b"ordinary".to_vec(), false)));

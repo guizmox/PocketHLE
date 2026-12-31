@@ -8,6 +8,14 @@ impl KernelSnapshot {
         state: &KernelState,
         domain: Option<&DeviceRestoreDomain>,
     ) -> Result<(), String> {
+        // Process IDs are allocated monotonically within the device. A parent
+        // can exit before a child's first window appears.
+        if self
+            .pending_foreground_parent
+            .is_some_and(|parent| parent == 0 || parent >= self.process_id())
+        {
+            return Err("invalid saved foreground parent".into());
+        }
         self.validate_thread_bindings(state)?;
         self.validate_document_lists()?;
         self.validate_window_aux()?;
